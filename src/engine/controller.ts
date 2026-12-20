@@ -56,6 +56,7 @@ import {
   applyZappedElements,
   clearZappedStyles,
   createElementZapper,
+  highlightSelectorTemporarily,
 } from './zapper.ts';
 
 const IGNORED_STORAGE_KEYS = new Set<string>([
@@ -815,7 +816,7 @@ export function createContentEngine(options: ContentEngineOptions) {
       },
     );
 
-    // Lightweight page-context responder for Popup Whitelist detection
+    // Lightweight page-context & selector-test responder for Popup / Options
     pageContextListener = (message, sender, sendResponse) => {
       if (
         sender.id !== undefined &&
@@ -824,19 +825,22 @@ export function createContentEngine(options: ContentEngineOptions) {
       ) {
         return undefined;
       }
-      if (
-        typeof message === 'object' &&
-        message !== null &&
-        'kind' in message &&
-        (message as { kind?: unknown }).kind === 'FL_PAGE_CONTEXT_REQUEST'
-      ) {
-        const identifiers = detectCurrentIdentifiers(adapter.platform, doc, win);
-        const primary = pickPrimaryPageIdentity(adapter.platform, identifiers);
-        sendResponse({
-          platform: adapter.platform,
-          identifiers,
-          primary,
-        });
+      if (typeof message === 'object' && message !== null && 'kind' in message) {
+        const msg = message as { kind?: unknown; cssSelector?: unknown };
+        if (msg.kind === 'FL_PAGE_CONTEXT_REQUEST') {
+          const identifiers = detectCurrentIdentifiers(adapter.platform, doc, win);
+          const primary = pickPrimaryPageIdentity(adapter.platform, identifiers);
+          sendResponse({
+            platform: adapter.platform,
+            identifiers,
+            primary,
+          });
+        } else if (
+          msg.kind === 'FL_HIGHLIGHT_SELECTOR' &&
+          typeof msg.cssSelector === 'string'
+        ) {
+          sendResponse(highlightSelectorTemporarily(msg.cssSelector, doc));
+        }
       }
       return undefined;
     };

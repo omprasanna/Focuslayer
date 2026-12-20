@@ -4,6 +4,7 @@
   color-scheme: light dark;
 
   --fl-bg: #ffffff;
+  --fl-surface-low: #f4f4f5;
   --fl-surface: #f4f4f5;
   --fl-surface-elevated: #fafafa;
   --fl-surface-hover: #e4e4e7;
@@ -18,6 +19,9 @@
   --fl-warning: #d97706;
   --fl-warning-subtle: rgba(217, 119, 6, 0.1);
   --fl-warning-border: rgba(217, 119, 6, 0.4);
+  --fl-error: #dc2626;
+  --fl-error-subtle: rgba(220, 38, 38, 0.08);
+  --fl-error-border: rgba(220, 38, 38, 0.35);
   --fl-switch-off-track: #d4d4d8;
   --fl-switch-off-border: #a1a1aa;
   --fl-switch-off-thumb: #ffffff;
@@ -31,6 +35,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --fl-bg: #09090b;
+    --fl-surface-low: #0e0e11;
     --fl-surface: #111113;
     --fl-surface-elevated: #18181b;
     --fl-surface-hover: #27272a;
@@ -45,6 +50,9 @@
     --fl-warning: #f59e0b;
     --fl-warning-subtle: rgba(245, 158, 11, 0.1);
     --fl-warning-border: rgba(245, 158, 11, 0.4);
+    --fl-error: #ef4444;
+    --fl-error-subtle: rgba(239, 68, 68, 0.1);
+    --fl-error-border: rgba(239, 68, 68, 0.35);
     --fl-switch-off-track: #27272a;
     --fl-switch-off-border: #3f3f46;
     --fl-switch-off-thumb: #71717a;
@@ -59,6 +67,7 @@
 @supports (color: light-dark(white, black)) {
   :root {
     --fl-bg: light-dark(#ffffff, #09090b);
+    --fl-surface-low: light-dark(#f4f4f5, #0e0e11);
     --fl-surface: light-dark(#f4f4f5, #111113);
     --fl-surface-elevated: light-dark(#fafafa, #18181b);
     --fl-surface-hover: light-dark(#e4e4e7, #27272a);
@@ -73,6 +82,9 @@
     --fl-warning: light-dark(#d97706, #f59e0b);
     --fl-warning-subtle: light-dark(rgba(217, 119, 6, 0.1), rgba(245, 158, 11, 0.1));
     --fl-warning-border: light-dark(rgba(217, 119, 6, 0.4), rgba(245, 158, 11, 0.4));
+    --fl-error: light-dark(#dc2626, #ef4444);
+    --fl-error-subtle: light-dark(rgba(220, 38, 38, 0.08), rgba(239, 68, 68, 0.1));
+    --fl-error-border: light-dark(rgba(220, 38, 38, 0.35), rgba(239, 68, 68, 0.35));
     --fl-switch-off-track: light-dark(#d4d4d8, #27272a);
     --fl-switch-off-border: light-dark(#a1a1aa, #3f3f46);
     --fl-switch-off-thumb: light-dark(#ffffff, #71717a);
@@ -106,11 +118,61 @@ html {
   }
 }
 
+details.fl-accordion > summary {
+  list-style: none;
+}
+
+details.fl-accordion > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.fl-accordion[open] > summary .fl-chevron {
+  transform: rotate(180deg);
+}
+
+details.fl-accordion::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.fl-accordion:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.fl-accordion > summary .fl-chevron {
+    transition: transform 150ms ease;
+  }
+  details.fl-accordion::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 180ms;
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+  }
+}
+
+dialog.fl-dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  max-width: min(440px, calc(100vw - 32px));
+}
+
+dialog.fl-dialog:modal::backdrop {
+  overscroll-behavior: contain;
+  background: rgba(9, 9, 11, 0.72);
+  backdrop-filter: blur(4px);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-:where(button, select, input, a):focus-visible {
+:where(button, select, input, textarea, summary, a):focus-visible {
   outline: 2px solid var(--fl-accent);
   outline-offset: 2px;
 }

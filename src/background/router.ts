@@ -20,6 +20,7 @@ import { createSerialQueue } from '../utils/serialQueue.ts';
 import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 import {
   BG_FRICTION_STATE_KEY,
+  PLATFORM_URL_PATTERNS,
   resolvePlatformFromUrl,
 } from './constants.ts';
 import type { FocusScheduler } from './scheduler.ts';
@@ -41,8 +42,15 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'ACTIVATE_PROFILE',
   'UPDATE_RULE',
   'UPSERT_PROFILE',
+  'DELETE_PROFILE',
   'UPSERT_SCHEDULE',
   'UPDATE_SITE_LIMIT',
+  'SAVE_KEYWORDS',
+  'SAVE_WHITELIST',
+  'SAVE_ZAPPED_ELEMENTS',
+  'TEST_ZAPPED_SELECTOR',
+  'UPDATE_INTENTIONALITY',
+  'RESET_ALL_SETTINGS',
   'START_FRICTION_CHALLENGE',
   'VERIFY_FRICTION_UNLOCK',
   'START_ZAPPER_MODE',
@@ -244,11 +252,10 @@ function isSettingsLocked(settings: GlobalSettings, nowMs: number): boolean {
 }
 
 /**
- * Registers handlers for all 17 internal request endpoints (the 13 endpoints
- * in `docs/schema_and_api.md` §2.2 plus `START_FRICTION_CHALLENGE`,
- * `OPEN_OPTIONS_PAGE`, `SET_PAUSED`, and `TOGGLE_WHITELIST`), enforcing
- * Friction Locks, sender restrictions, and broadcasting `STATE_UPDATED` to all
- * matching open tabs on mutations.
+ * Registers handlers for all 24 internal request endpoints (the 13 endpoints
+ * in `docs/schema_and_api.md` §2.2 plus the 11 popup/options/friction/rules
+ * endpoints), enforcing Friction Locks, sender restrictions, and broadcasting
+ * `STATE_UPDATED` to all matching open tabs on mutations.
  */
 export function registerBackgroundMessageRouter(
   deps: BackgroundRouterDeps,
@@ -812,6 +819,239 @@ export function registerBackgroundMessageRouter(
       await deps.analytics.scheduleMidnightAlarm(currentTime);
       await publishCurrentState();
       return { ok: true, data: result.data };
+    }),
+
+    DELETE_PROFILE: guard('DELETE_PROFILE', async ({ profileId }) => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before deleting a profile.',
+        };
+      }
+
+      const result = await deps.store.deleteProfile(profileId);
+      if (!result.ok) return result;
+      await deps.scheduler.evaluateSchedules(currentTime);
+      await publishCurrentState();
+      return result;
+    }),
+
+    SAVE_KEYWORDS: guard('SAVE_KEYWORDS', async ({ keywords }) => {
+      const currentTime = now();
+      const [settings, existing] = await Promise.all([
+        deps.store.getSettings(),
+        deps.store.getKeywords(),
+      ]);
+      const isKeywordScopeNarrowed = (
+        prevPlatforms: readonly string[],
+        nextPlatforms: readonly string[],
+      ): boolean => {
+        if (nextPlatforms[0] === 'ALL') return false;
+        if (prevPlatforms[0] === 'ALL') return true;
+        return prevPlatforms.some((p) => !nextPlatforms.includes(p));
+      };
+      const nextById = new Map(keywords.map((k) => [k.id, k]));
+      const isLoosening = existing.some((prev) => {
+        if (!prev.enabled) return false;
+        const next = nextById.get(prev.id);
+        return (
+          !next ||
+          !next.enabled ||
+          next.pattern !== prev.pattern ||
+          next.isRegex !== prev.isRegex ||
+          isKeywordScopeNarrowed(prev.platforms, next.platforms)
+        );
+      });
+      if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before disabling or removing keyword filters.',
+        };
+      }
+
+      const saved = await deps.store.saveKeywords(keywords);
+      await publishCurrentState();
+      return { ok: true, data: saved };
+    }),
+
+    SAVE_WHITELIST: guard('SAVE_WHITELIST', async ({ entries }) => {
+      const currentTime = now();
+      const [settings, existing] = await Promise.all([
+        deps.store.getSettings(),
+        deps.store.getWhitelist(),
+      ]);
+      const isLoosening = entries.some((next) => {
+        const prev = existing.find(
+          (entry) =>
+            entry.platform === next.platform &&
+            whitelistIdentifiersMatch(entry.identifier, next.identifier),
+        );
+        if (!prev) return true;
+        const prevRules = new Set(prev.exemptRules);
+        return next.exemptRules.some((rule) => !prevRules.has(rule));
+      });
+      if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before adding whitelist entries or exemptions.',
+        };
+      }
+
+      const saved = await deps.store.saveWhitelist(entries);
+      await publishCurrentState();
+      return { ok: true, data: saved };
+    }),
+
+    SAVE_ZAPPED_ELEMENTS: guard('SAVE_ZAPPED_ELEMENTS', async ({ entries }) => {
+      const currentTime = now();
+      const [settings, existing] = await Promise.all([
+        deps.store.getSettings(),
+        deps.store.getZappedElements(),
+      ]);
+      const nextById = new Map(entries.map((entry) => [entry.id, entry]));
+      const isLoosening = existing.some((prev) => {
+        if (!prev.enabled) return false;
+        const next = nextById.get(prev.id);
+        return (
+          !next ||
+          !next.enabled ||
+          next.cssSelector !== prev.cssSelector ||
+          next.platform !== prev.platform ||
+          next.hostname !== prev.hostname
+        );
+      });
+      if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before disabling or deleting zapped elements.',
+        };
+      }
+
+      const saved = await deps.store.saveZappedElements(entries);
+      await publishCurrentState();
+      return { ok: true, data: saved };
+    }),
+
+    TEST_ZAPPED_SELECTOR: guard(
+      'TEST_ZAPPED_SELECTOR',
+      async ({ platform, hostname, cssSelector }) => {
+        const bareTarget = hostname.trim().toLowerCase().replace(/^www\./, '');
+        let tabs: Browser.tabs.Tab[] = [];
+        try {
+          tabs = await browser.tabs.query({
+            url: [...PLATFORM_URL_PATTERNS[platform]],
+          });
+        } catch {
+          tabs = [];
+        }
+
+        const matchingTabs = tabs.filter((tab) => {
+          if (typeof tab.id !== 'number' || !tab.url) return false;
+          try {
+            const tabHost = new URL(tab.url).hostname
+              .trim()
+              .toLowerCase()
+              .replace(/^www\./, '');
+            return (
+              tabHost === bareTarget || tabHost.endsWith(`.${bareTarget}`)
+            );
+          } catch {
+            return false;
+          }
+        });
+
+        let matchedCount = 0;
+        let openTabsCount = 0;
+        for (const tab of matchingTabs) {
+          try {
+            const response = (await browser.tabs.sendMessage(tab.id!, {
+              kind: 'FL_HIGHLIGHT_SELECTOR',
+              cssSelector,
+            })) as
+              | { valid?: boolean; matchedCount?: number; error?: string }
+              | undefined;
+            if (!response) continue;
+            openTabsCount += 1;
+            if (response.valid === false) {
+              return {
+                ok: true,
+                data: {
+                  valid: false,
+                  openTabsCount,
+                  matchedCount: 0,
+                  error: response.error ?? 'Invalid CSS selector syntax.',
+                },
+              };
+            }
+            matchedCount += response.matchedCount ?? 0;
+          } catch {
+            // Tab has no active content script listener; skip cleanly.
+          }
+        }
+
+        return {
+          ok: true,
+          data: { valid: true, openTabsCount, matchedCount },
+        };
+      },
+    ),
+
+    UPDATE_INTENTIONALITY: guard(
+      'UPDATE_INTENTIONALITY',
+      async ({ intentionality }) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev = settings.intentionality;
+        const removedPlatform = prev.platforms.some(
+          (pid) => !intentionality.platforms.includes(pid),
+        );
+        const isLoosening =
+          (prev.enabled && !intentionality.enabled) ||
+          intentionality.delaySeconds < prev.delaySeconds ||
+          removedPlatform;
+
+        if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message: 'Unlock Friction Lock before loosening Intentionality Prompt settings.',
+          };
+        }
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          intentionality,
+          updatedAt: currentTime.toISOString(),
+        });
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    RESET_ALL_SETTINGS: guard('RESET_ALL_SETTINGS', async () => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before resetting all settings.',
+        };
+      }
+
+      await writeFrictionState({ ...DEFAULT_FRICTION_STATE });
+      const resetSettings = await deps.store.resetAllSettings(currentTime);
+      await deps.timeTracker.resetMidnight(currentTime);
+      await deps.scheduler.evaluateSchedules(currentTime);
+      await deps.analytics.scheduleMidnightAlarm(currentTime);
+      await publishCurrentState();
+      return { ok: true, data: resetSettings };
     }),
   });
 }

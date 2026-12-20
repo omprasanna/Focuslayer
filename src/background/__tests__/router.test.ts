@@ -569,4 +569,170 @@ describe('background message router', () => {
       expect(removeAliasOk.data.entries).toHaveLength(0);
     }
   });
+
+  it('enforces Friction Lock on DELETE_PROFILE, SAVE_KEYWORDS, SAVE_WHITELIST, SAVE_ZAPPED_ELEMENTS, UPDATE_INTENTIONALITY, RESET_ALL_SETTINGS, and handles TEST_ZAPPED_SELECTOR', async () => {
+    mountRouter();
+
+    // Seed data while unlocked
+    await store.saveKeywords([
+      {
+        id: 'kw-1',
+        pattern: 'spoiler',
+        isRegex: false,
+        platforms: ['ALL'],
+        enabled: true,
+        createdAt: fixedNow.toISOString(),
+      },
+    ]);
+    const zapped = await store.addZappedElement({
+      platform: 'youtube',
+      hostname: 'www.youtube.com',
+      cssSelector: '#ad',
+      label: 'Ad',
+    });
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      intentionality: {
+        ...settings.intentionality,
+        enabled: true,
+        delaySeconds: 5,
+      },
+      frictionLock: {
+        pinHash: await sha256Hex('7777'),
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    // All loosening mutations blocked while locked
+    expect((await sendRequest('DELETE_PROFILE', { profileId: 'custom-x' })).ok).toBe(false);
+    expect((await sendRequest('SAVE_KEYWORDS', { keywords: [] })).ok).toBe(false);
+    // Changing enabled keyword pattern or narrowing scope while locked -> LOCKED_BY_FRICTION
+    expect(
+      (
+        await sendRequest('SAVE_KEYWORDS', {
+          keywords: [
+            {
+              id: 'kw-1',
+              pattern: 'zzz-never-matches',
+              isRegex: false,
+              platforms: ['ALL'],
+              enabled: true,
+              createdAt: fixedNow.toISOString(),
+            },
+          ],
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await sendRequest('SAVE_KEYWORDS', {
+          keywords: [
+            {
+              id: 'kw-1',
+              pattern: 'spoiler',
+              isRegex: false,
+              platforms: ['tiktok'],
+              enabled: true,
+              createdAt: fixedNow.toISOString(),
+            },
+          ],
+        })
+      ).ok,
+    ).toBe(false);
+    // Retargeting an existing whitelist entry ID to another identifier while locked -> LOCKED_BY_FRICTION
+    await store.saveWhitelist([
+      {
+        id: 'w-existing',
+        platform: 'youtube',
+        identifier: '@safe',
+        label: '@safe',
+        exemptRules: ['hide_comments'],
+        createdAt: fixedNow.toISOString(),
+      },
+    ]);
+    expect(
+      (
+        await sendRequest('SAVE_WHITELIST', {
+          entries: [
+            {
+              id: 'w-existing',
+              platform: 'youtube',
+              identifier: '@other-channel',
+              label: '@other-channel',
+              exemptRules: ['hide_comments'],
+              createdAt: fixedNow.toISOString(),
+            },
+          ],
+        })
+      ).ok,
+    ).toBe(false);
+    // Mutating an enabled zapped element's cssSelector while locked -> LOCKED_BY_FRICTION
+    expect(
+      (
+        await sendRequest('SAVE_ZAPPED_ELEMENTS', {
+          entries: [{ ...zapped, cssSelector: '#never-matches' }],
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await sendRequest('SAVE_WHITELIST', {
+          entries: [
+            {
+              id: 'w1',
+              platform: 'youtube',
+              identifier: '@edu',
+              label: '@edu',
+              exemptRules: ['*'],
+              createdAt: fixedNow.toISOString(),
+            },
+          ],
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await sendRequest('SAVE_ZAPPED_ELEMENTS', { entries: [] })).ok).toBe(false);
+    expect(
+      (
+        await sendRequest('UPDATE_INTENTIONALITY', {
+          intentionality: { ...settings.intentionality, enabled: false },
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await sendRequest('RESET_ALL_SETTINGS')).ok).toBe(false);
+
+    // TEST_ZAPPED_SELECTOR queries matching tabs and aggregates matches
+    vi.spyOn(fakeBrowser.tabs, 'query').mockImplementation(
+      (async () => [
+        { id: 1, url: 'https://www.youtube.com/watch?v=1' } as Browser.tabs.Tab,
+      ]) as typeof fakeBrowser.tabs.query,
+    );
+    vi.spyOn(fakeBrowser.tabs, 'sendMessage').mockImplementation(
+      (async () => ({ valid: true, matchedCount: 3 })) as typeof fakeBrowser.tabs.sendMessage,
+    );
+    const testRes = await sendRequest('TEST_ZAPPED_SELECTOR', {
+      platform: 'youtube',
+      hostname: zapped.hostname,
+      cssSelector: zapped.cssSelector,
+    });
+    expect(testRes.ok).toBe(true);
+    if (testRes.ok) {
+      expect(testRes.data).toEqual({
+        valid: true,
+        openTabsCount: 1,
+        matchedCount: 3,
+      });
+    }
+
+    // Unlock and verify RESET_ALL_SETTINGS clears state back to defaults
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '7777' })).ok,
+    ).toBe(true);
+    const resetRes = await sendRequest('RESET_ALL_SETTINGS');
+    expect(resetRes.ok).toBe(true);
+    expect(await store.getKeywords()).toHaveLength(0);
+    expect(await store.getZappedElements()).toHaveLength(0);
+  });
 });

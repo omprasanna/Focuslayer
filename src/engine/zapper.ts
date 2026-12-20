@@ -341,8 +341,87 @@ export function applyZappedElements(options: ApplyZappedOptions): number {
 }
 
 export function clearZappedStyles(doc: Document = document): void {
+  const prevTimer = activeHighlightTimers.get(doc);
+  if (prevTimer !== undefined) {
+    clearTimeout(prevTimer);
+    activeHighlightTimers.delete(doc);
+  }
+  doc.getElementById(ZAPPER_TEST_HIGHLIGHT_STYLE_ID)?.remove();
   doc.getElementById(ZAPPED_STYLES_ID)?.remove();
   clearCountedByRule(ZAPPER_RULE_KEY, doc);
+}
+
+export const ZAPPER_TEST_HIGHLIGHT_STYLE_ID = 'focuslayer-zapper-test-highlight';
+
+export interface HighlightSelectorResult {
+  valid: boolean;
+  matchedCount: number;
+  error?: string;
+}
+
+const activeHighlightTimers = new WeakMap<
+  Document,
+  ReturnType<typeof setTimeout>
+>();
+
+/**
+ * Validates `cssSelector` against `doc`, scrolls the first match into view,
+ * and temporarily outlines all matches with a crisp emerald highlight overlay
+ * so users can test zapped rules from the Options inspector.
+ */
+export function highlightSelectorTemporarily(
+  cssSelector: string,
+  doc: Document = document,
+  durationMs: number = 2500,
+): HighlightSelectorResult {
+  const selector = cssSelector.trim();
+  if (!selector) {
+    return { valid: false, matchedCount: 0, error: 'Selector is empty.' };
+  }
+
+  let matched: NodeListOf<Element>;
+  try {
+    matched = doc.querySelectorAll(selector);
+  } catch (err) {
+    return {
+      valid: false,
+      matchedCount: 0,
+      error: err instanceof Error ? err.message : 'Invalid CSS selector syntax.',
+    };
+  }
+
+  const prevTimer = activeHighlightTimers.get(doc);
+  if (prevTimer !== undefined) {
+    clearTimeout(prevTimer);
+    activeHighlightTimers.delete(doc);
+  }
+  doc.getElementById(ZAPPER_TEST_HIGHLIGHT_STYLE_ID)?.remove();
+
+  if (matched.length === 0) {
+    return { valid: true, matchedCount: 0 };
+  }
+
+  const styleEl = doc.createElement('style');
+  styleEl.id = ZAPPER_TEST_HIGHLIGHT_STYLE_ID;
+  styleEl.textContent = `${selector} {\n  display: revert !important;\n  outline: 2px solid #10b981 !important;\n  outline-offset: 2px !important;\n  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22) !important;\n}`;
+  getStyleParent(doc)?.appendChild(styleEl);
+
+  const first = matched[0];
+  if (first && typeof first.scrollIntoView === 'function') {
+    try {
+      first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch {
+      // Ignore in test environments lacking scrollIntoView options support.
+    }
+  }
+
+  const timer = setTimeout(() => {
+    doc.getElementById(ZAPPER_TEST_HIGHLIGHT_STYLE_ID)?.remove();
+    activeHighlightTimers.delete(doc);
+  }, durationMs);
+  activeHighlightTimers.set(doc, timer);
+
+  return { valid: true, matchedCount: matched.length };
 }
 
 function isOwnOverlayEvent(event: Event): boolean {

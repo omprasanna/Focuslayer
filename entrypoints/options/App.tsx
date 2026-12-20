@@ -1,30 +1,862 @@
-import { SlidersHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
+  Clock,
+  Crosshair,
+  Layers,
+  LayoutGrid,
+  Lock,
+  Settings,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import { browser, type Browser } from 'wxt/browser';
+import {
+  computeWeeklySummary,
+  type WeeklyAnalyticsSummary,
+} from '../../src/background/analytics.ts';
+import { onBroadcastEvent, sendRequest } from '../../src/messaging/bus.ts';
+import { BUILT_IN_PROFILE_IDS } from '../../src/storage/defaults.ts';
+import {
+  storageStore as defaultStorageStore,
+  type StorageStore,
+} from '../../src/storage/store.ts';
+import { createAllOffPlatformRules } from '../../src/storage/switchRegistry.ts';
+import {
+  PLATFORM_IDS,
+  type AppMode,
+  type ContextProfile,
+  type EffectiveState,
+  type FocusLayerExportV1,
+  type FocusSchedule,
+  type GlobalSettings,
+  type IntentionalityConfig,
+  type KeywordFilter,
+  type PlatformId,
+  type VisualModifierKey,
+  type WhitelistEntry,
+  type ZappedElement,
+} from '../../src/types/index.ts';
+import { BackupSettingsTab } from './components/BackupSettingsTab.tsx';
+import { ControlsTab } from './components/ControlsTab.tsx';
+import { PlaceholderTab } from './components/PlaceholderTab.tsx';
+import { ProfilesTab } from './components/ProfilesTab.tsx';
+import { RulesZapperTab } from './components/RulesZapperTab.tsx';
+import {
+  OPTIONS_TABS,
+  resolveTabFromHash,
+  type OptionsTabId,
+  type RulesSubSection,
+} from './tabs.ts';
 
-export default function App() {
+export interface OptionsAppProps {
+  storageStore?: StorageStore;
+  now?: () => Date;
+}
+
+interface OptionsNotice {
+  kind: 'error' | 'warning' | 'success';
+  message: string;
+  isFrictionLock?: boolean;
+}
+
+const DEFAULT_NOW = (): Date => new Date();
+
+function getTabIcon(id: OptionsTabId) {
+  switch (id) {
+    case 'controls':
+      return SlidersHorizontal;
+    case 'profiles':
+      return LayoutGrid;
+    case 'keywords':
+      return Crosshair;
+    case 'schedules':
+      return Clock;
+    case 'friction':
+      return Lock;
+    case 'reports':
+      return BarChart3;
+    case 'settings':
+      return Settings;
+  }
+}
+
+export function OptionsApp({
+  storageStore = defaultStorageStore,
+  now = DEFAULT_NOW,
+}: OptionsAppProps = {}) {
+  const editingSelectId = useId();
+  const nowRef = useRef(now);
+  nowRef.current = now;
+  const snapshotEpochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const initialRoute = resolveTabFromHash(
+    typeof window !== 'undefined' ? window.location.hash : '',
+  );
+
+  const [activeTab, setActiveTab] = useState<OptionsTabId>(initialRoute.tab);
+  const [rulesSubSection, setRulesSubSection] = useState<RulesSubSection>(
+    initialRoute.subSection ?? 'all',
+  );
+  const [loading, setLoading] = useState(true);
+  const [settings, setSettings] = useState<GlobalSettings | null>(null);
+  const [profiles, setProfiles] = useState<Record<string, ContextProfile>>({});
+  const [schedules, setSchedules] = useState<FocusSchedule[]>([]);
+  const [keywords, setKeywords] = useState<KeywordFilter[]>([]);
+  const [whitelist, setWhitelist] = useState<WhitelistEntry[]>([]);
+  const [zapped, setZapped] = useState<ZappedElement[]>([]);
+  const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
+    null,
+  );
+  const [weeklySummary, setWeeklySummary] = useState<WeeklyAnalyticsSummary>({
+    startDateKey: '',
+    endDateKey: '',
+    totalHidden: 0,
+    totalRedirectsBlocked: 0,
+    estimatedSecondsReclaimed: 0,
+    estimatedMinutesReclaimed: 0,
+    label: 'This week: 0 hidden',
+    byPlatform: {
+      youtube: 0,
+      facebook: 0,
+      instagram: 0,
+      x: 0,
+      reddit: 0,
+      linkedin: 0,
+      tiktok: 0,
+    },
+    byContentType: {
+      shorts: 0,
+      reels: 0,
+      stories: 0,
+      ads: 0,
+      recommendations: 0,
+      keywords: 0,
+      zapped: 0,
+      redirect: 0,
+    },
+  });
+  const [storageBytes, setStorageBytes] = useState(0);
+  const [editingProfileId, setEditingProfileId] = useState<string>(
+    BUILT_IN_PROFILE_IDS.DEFAULT,
+  );
+  const [notice, setNotice] = useState<OptionsNotice | null>(null);
+
+  const showNotice = useCallback((next: OptionsNotice) => {
+    setNotice(next);
+  }, []);
+
+  const showError = useCallback(
+    (message: string, errorCode?: string) => {
+      showNotice({
+        kind: errorCode === 'LOCKED_BY_FRICTION' ? 'warning' : 'error',
+        message,
+        isFrictionLock: errorCode === 'LOCKED_BY_FRICTION',
+      });
+    },
+    [showNotice],
+  );
+
+  const loadSnapshot = useCallback(async () => {
+    const epoch = ++snapshotEpochRef.current;
+    const currentNow = nowRef.current();
+    const [
+      nextSettings,
+      nextProfiles,
+      nextSchedules,
+      nextKeywords,
+      nextWhitelist,
+      nextZapped,
+      nextAnalytics,
+    ] = await Promise.all([
+      storageStore.getSettings(),
+      storageStore.getProfiles(),
+      storageStore.getSchedules(),
+      storageStore.getKeywords(),
+      storageStore.getWhitelist(),
+      storageStore.getZappedElements(),
+      storageStore.getAnalytics(),
+    ]);
+
+    const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
+    const nextEffective = effectiveRes.ok
+      ? effectiveRes.data
+      : await storageStore.getEffectiveState({ now: currentNow });
+
+    if (!mountedRef.current || epoch !== snapshotEpochRef.current) {
+      return;
+    }
+
+    setSettings(nextSettings);
+    setProfiles(nextProfiles);
+    setSchedules(nextSchedules);
+    setKeywords(nextKeywords);
+    setWhitelist(nextWhitelist);
+    setZapped(nextZapped);
+    setEffectiveState(nextEffective);
+    setWeeklySummary(computeWeeklySummary(nextAnalytics, currentNow));
+
+    setEditingProfileId((prev) =>
+      Object.prototype.hasOwnProperty.call(nextProfiles, prev)
+        ? prev
+        : nextEffective.effectiveProfileId,
+    );
+
+    try {
+      const serialized = JSON.stringify({
+        nextSettings,
+        nextProfiles,
+        nextSchedules,
+        nextKeywords,
+        nextWhitelist,
+        nextZapped,
+        nextAnalytics,
+      });
+      setStorageBytes(serialized.length);
+    } catch {
+      setStorageBytes(0);
+    }
+  }, [storageStore]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        await loadSnapshot();
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
+    const unsubState = onBroadcastEvent('STATE_UPDATED', ({ effectiveState: next }) => {
+      if (cancelled) return;
+      setEffectiveState(next);
+      void loadSnapshot();
+    });
+
+    const handleStorageChanged = (
+      changes: Record<string, Browser.storage.StorageChange>,
+      areaName: string,
+    ) => {
+      if (areaName !== 'local' || cancelled) return;
+      const relevant = Object.keys(changes).some((key) => key.startsWith('fl:'));
+      if (!relevant) return;
+      void loadSnapshot();
+    };
+    browser.storage.onChanged.addListener(handleStorageChanged);
+
+    const handleHashChange = () => {
+      const resolved = resolveTabFromHash(window.location.hash);
+      setActiveTab(resolved.tab);
+      if (resolved.subSection) {
+        setRulesSubSection(resolved.subSection);
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+
+    return () => {
+      cancelled = true;
+      unsubState();
+      browser.storage.onChanged.removeListener(handleStorageChanged);
+      window.removeEventListener('hashchange', handleHashChange);
+    };
+  }, [loadSnapshot]);
+
+  const navigateTab = (tabId: OptionsTabId) => {
+    const def = OPTIONS_TABS.find((t) => t.id === tabId);
+    setActiveTab(tabId);
+    if (tabId === 'keywords') {
+      setRulesSubSection('all');
+    }
+    if (def && typeof window !== 'undefined') {
+      window.history.replaceState(null, '', `#${def.hash}`);
+    }
+  };
+
+  const handleActivateProfile = async (profileId: string) => {
+    setNotice(null);
+    const res = await sendRequest('ACTIVATE_PROFILE', { profileId });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return;
+    }
+    setEditingProfileId(profileId);
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: `Activated profile "${profiles[profileId]?.name ?? profileId}".`,
+    });
+  };
+
+  const handleToggleRule = async (
+    profileId: string,
+    platform: PlatformId,
+    ruleKey: string,
+    enabled: boolean,
+  ) => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_RULE', {
+      profileId,
+      platform,
+      ruleKey,
+      enabled,
+    });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return;
+    }
+    await loadSnapshot();
+  };
+
+  const handleUpsertProfile = async (
+    updated: ContextProfile,
+    successMessage?: string,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPSERT_PROFILE', { profile: updated });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    if (successMessage) {
+      showNotice({ kind: 'success', message: successMessage });
+    }
+    return true;
+  };
+
+  const handleToggleVisualModifier = async (
+    profile: ContextProfile,
+    key: VisualModifierKey,
+    enabled: boolean,
+  ) => {
+    await handleUpsertProfile({
+      ...profile,
+      visualModifiers: {
+        ...profile.visualModifiers,
+        [key]: enabled,
+      },
+      updatedAt: now().toISOString(),
+    });
+  };
+
+  const handleUpdateRedirect = async (
+    profile: ContextProfile,
+    platform: PlatformId,
+    targetPath: string,
+  ) => {
+    const nextRedirects = { ...profile.defaultRedirects };
+    if (targetPath) {
+      nextRedirects[platform] = targetPath;
+    } else {
+      delete nextRedirects[platform];
+    }
+    await handleUpsertProfile({
+      ...profile,
+      defaultRedirects: nextRedirects,
+      updatedAt: now().toISOString(),
+    });
+  };
+
+  const handleResetPlatform = async (
+    profile: ContextProfile,
+    platform: PlatformId,
+  ) => {
+    const allOff = createAllOffPlatformRules()[platform];
+    await handleUpsertProfile(
+      {
+        ...profile,
+        rules: {
+          ...profile.rules,
+          [platform]: allOff,
+        },
+        updatedAt: now().toISOString(),
+      },
+      `Reset ${platform} switches to OFF.`,
+    );
+  };
+
+  const handleCreateProfile = async (input: {
+    name: string;
+    baseMode: AppMode;
+    cloneFromId: string;
+  }): Promise<boolean> => {
+    const source =
+      profiles[input.cloneFromId] ?? profiles[BUILT_IN_PROFILE_IDS.DEFAULT];
+    const timestamp = now().toISOString();
+    const id = `custom-${crypto.randomUUID().slice(0, 8)}`;
+    const nextProfile: ContextProfile = {
+      id,
+      name: input.name,
+      baseMode: input.baseMode,
+      isBuiltIn: false,
+      visualModifiers: source
+        ? { ...source.visualModifiers }
+        : { stopAutoplay: false, blurThumbnails: false, grayscaleMode: false },
+      defaultRedirects: source ? { ...source.defaultRedirects } : {},
+      rules: source ? structuredClone(source.rules) : createAllOffPlatformRules(),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const ok = await handleUpsertProfile(
+      nextProfile,
+      `Created profile "${input.name}".`,
+    );
+    if (ok) {
+      setEditingProfileId(id);
+    }
+    return ok;
+  };
+
+  const handleCloneProfile = async (source: ContextProfile) => {
+    const timestamp = now().toISOString();
+    const id = `custom-${crypto.randomUUID().slice(0, 8)}`;
+    const copyName = `${source.name} (Copy)`;
+    const ok = await handleUpsertProfile(
+      {
+        ...structuredClone(source),
+        id,
+        name: copyName,
+        isBuiltIn: false,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      },
+      `Cloned "${source.name}".`,
+    );
+    if (ok) {
+      setEditingProfileId(id);
+    }
+  };
+
+  const handleRenameProfile = async (
+    profile: ContextProfile,
+    nextName: string,
+  ): Promise<boolean> => {
+    return handleUpsertProfile(
+      { ...profile, name: nextName, updatedAt: now().toISOString() },
+      `Renamed profile to "${nextName}".`,
+    );
+  };
+
+  const handleDeleteProfile = async (profileId: string) => {
+    setNotice(null);
+    const res = await sendRequest('DELETE_PROFILE', { profileId });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return;
+    }
+    if (editingProfileId === profileId) {
+      setEditingProfileId(BUILT_IN_PROFILE_IDS.DEFAULT);
+    }
+    await loadSnapshot();
+    showNotice({ kind: 'success', message: 'Profile deleted.' });
+  };
+
+  const handleSaveKeywords = async (
+    next: KeywordFilter[],
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('SAVE_KEYWORDS', { keywords: next });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleSaveWhitelist = async (
+    next: WhitelistEntry[],
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('SAVE_WHITELIST', { entries: next });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleSaveZapped = async (
+    next: ZappedElement[],
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('SAVE_ZAPPED_ELEMENTS', { entries: next });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleUpdateIntentionality = async (
+    next: IntentionalityConfig,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_INTENTIONALITY', {
+      intentionality: next,
+    });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleExportJson = async (
+    includeAnalytics: boolean,
+  ): Promise<FocusLayerExportV1 | null> => {
+    setNotice(null);
+    if (includeAnalytics) {
+      try {
+        return await storageStore.exportConfig({
+          includeAnalytics: true,
+          now: now(),
+        });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    }
+    const res = await sendRequest('EXPORT_CONFIG');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return null;
+    }
+    return res.data;
+  };
+
+  const handleImportJson = async (
+    payload: FocusLayerExportV1,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('IMPORT_CONFIG', { payload });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Backup imported and applied to all open tabs.',
+    });
+    return true;
+  };
+
+  const handleResetAllSwitchesOff = async () => {
+    const profile =
+      profiles[effectiveState?.effectiveProfileId ?? BUILT_IN_PROFILE_IDS.DEFAULT];
+    if (!profile) return;
+    await handleUpsertProfile(
+      {
+        ...profile,
+        visualModifiers: {
+          stopAutoplay: false,
+          blurThumbnails: false,
+          grayscaleMode: false,
+        },
+        rules: createAllOffPlatformRules(),
+        updatedAt: now().toISOString(),
+      },
+      'All switches and visual modifiers turned OFF.',
+    );
+  };
+
+  const handleResetAllSettings = async () => {
+    setNotice(null);
+    const res = await sendRequest('RESET_ALL_SETTINGS');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return;
+    }
+    setEditingProfileId(BUILT_IN_PROFILE_IDS.DEFAULT);
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'All FocusLayer settings restored to defaults.',
+    });
+  };
+
+  const editingProfile =
+    profiles[editingProfileId] ??
+    profiles[effectiveState?.effectiveProfileId ?? BUILT_IN_PROFILE_IDS.DEFAULT] ??
+    profiles[BUILT_IN_PROFILE_IDS.DEFAULT];
+
+  const enabledLimitsCount = effectiveState
+    ? PLATFORM_IDS.filter((pid) => effectiveState.limits[pid].enabled).length
+    : 0;
+
   return (
-    <main className="min-h-screen bg-neutral-950 px-6 py-10 text-neutral-100">
-      <div className="mx-auto max-w-2xl rounded-lg border border-neutral-800 bg-neutral-900/60 p-6">
-        <header className="flex items-center gap-3 border-b border-neutral-800 pb-4">
-          <SlidersHorizontal
-            className="h-5 w-5 text-neutral-200"
-            aria-hidden="true"
-          />
-          <div>
-            <h1 className="text-base font-semibold tracking-tight">
-              FocusLayer Settings
-            </h1>
-            <p className="text-xs text-neutral-400">
-              Local-first distraction blocker — Options dashboard scaffold
-            </p>
+    <div
+      className="flex min-h-screen"
+      style={{
+        backgroundColor: 'var(--fl-bg)',
+        color: 'var(--fl-text)',
+      }}
+    >
+      {/* Left Sidebar */}
+      <aside
+        className="sticky top-0 flex h-screen w-60 shrink-0 flex-col justify-between border-r"
+        style={{
+          backgroundColor: 'var(--fl-surface-low)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-col">
+          {/* Brand */}
+          <div
+            className="flex h-14 items-center justify-between gap-2 border-b px-4"
+            style={{ borderColor: 'var(--fl-border)' }}
+          >
+            <div className="flex items-center gap-2">
+              <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="text-sm font-semibold tracking-tight">
+                FocusLayer
+              </span>
+            </div>
+            <span
+              className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text-muted)',
+              }}
+            >
+              LOCAL ONLY
+            </span>
           </div>
-        </header>
 
-        <section className="pt-4 text-sm leading-relaxed text-neutral-300">
-          The WXT, React, TypeScript, and Tailwind CSS scaffold is ready.
-          Granular platform toggles, profiles, schedules, limits, and local
-          analytics will be implemented in later steps.
-        </section>
-      </div>
-    </main>
+          {/* Nav Links */}
+          <nav
+            aria-label="Dashboard Navigation"
+            className="flex flex-col gap-1 p-3"
+          >
+            {OPTIONS_TABS.map((tab) => {
+              const Icon = getTabIcon(tab.id);
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => navigateTab(tab.id)}
+                  className="relative flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-left text-xs font-medium transition-colors"
+                  style={{
+                    backgroundColor: isActive
+                      ? 'var(--fl-surface-hover)'
+                      : 'transparent',
+                    color: isActive ? 'var(--fl-text)' : 'var(--fl-text-muted)',
+                  }}
+                >
+                  {isActive ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full"
+                      style={{ backgroundColor: 'var(--fl-accent)' }}
+                    />
+                  ) : null}
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 truncate">{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Bottom Editing Profile Switcher */}
+        <div
+          className="border-t p-3"
+          style={{ borderColor: 'var(--fl-border)' }}
+        >
+          <div
+            className="flex flex-col gap-1.5 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <div className="flex items-center gap-1.5">
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: 'var(--fl-accent)' }}
+                aria-hidden="true"
+              />
+              <label
+                htmlFor={editingSelectId}
+                className="font-mono text-[10px] uppercase tracking-wider"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Editing profile
+              </label>
+            </div>
+            <select
+              id={editingSelectId}
+              value={editingProfile?.id ?? BUILT_IN_PROFILE_IDS.DEFAULT}
+              onChange={(e) => setEditingProfileId(e.target.value)}
+              className="h-7 w-full cursor-pointer rounded border px-1.5 text-xs font-medium"
+              style={{
+                backgroundColor: 'var(--fl-surface-low)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            >
+              {Object.values(profiles).map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="min-w-0 flex-1">
+        <div className="mx-auto flex max-w-4xl flex-col gap-6 px-8 py-8">
+          {/* Status / Error Banner */}
+          {notice ? (
+            <div
+              role={notice.kind === 'success' ? 'status' : 'alert'}
+              className="flex items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-xs"
+              style={{
+                backgroundColor:
+                  notice.kind === 'success'
+                    ? 'var(--fl-accent-subtle)'
+                    : notice.kind === 'warning'
+                      ? 'var(--fl-warning-subtle)'
+                      : 'var(--fl-error-subtle)',
+                borderColor:
+                  notice.kind === 'success'
+                    ? 'var(--fl-accent-border)'
+                    : notice.kind === 'warning'
+                      ? 'var(--fl-warning-border)'
+                      : 'var(--fl-error-border)',
+                color:
+                  notice.kind === 'success'
+                    ? 'var(--fl-accent)'
+                    : notice.kind === 'warning'
+                      ? 'var(--fl-warning)'
+                      : 'var(--fl-error)',
+              }}
+            >
+              <div className="flex items-center gap-2">
+                {notice.kind === 'success' ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>{notice.message}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {notice.isFrictionLock ? (
+                  <button
+                    type="button"
+                    onClick={() => navigateTab('friction')}
+                    className="cursor-pointer font-semibold underline underline-offset-2"
+                  >
+                    Open Friction Locks
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label="Dismiss message"
+                  onClick={() => setNotice(null)}
+                  className="cursor-pointer opacity-75 hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {loading || !settings || !effectiveState || !editingProfile ? (
+            <div
+              className="rounded-md border p-8 text-center text-sm"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text-muted)',
+              }}
+            >
+              Loading FocusLayer settings…
+            </div>
+          ) : activeTab === 'controls' ? (
+            <ControlsTab
+              profile={editingProfile}
+              isProfileActive={
+                effectiveState.effectiveProfileId === editingProfile.id
+              }
+              onActivateProfile={handleActivateProfile}
+              onToggleRule={handleToggleRule}
+              onToggleVisualModifier={handleToggleVisualModifier}
+              onUpdateRedirect={handleUpdateRedirect}
+              onResetPlatform={handleResetPlatform}
+            />
+          ) : activeTab === 'profiles' ? (
+            <ProfilesTab
+              profiles={profiles}
+              schedules={schedules}
+              activeProfileId={effectiveState.activeProfileId}
+              effectiveProfileId={effectiveState.effectiveProfileId}
+              onActivateProfile={handleActivateProfile}
+              onCustomizeProfile={(profileId) => {
+                setEditingProfileId(profileId);
+                navigateTab('controls');
+              }}
+              onCreateProfile={handleCreateProfile}
+              onCloneProfile={handleCloneProfile}
+              onRenameProfile={handleRenameProfile}
+              onDeleteProfile={handleDeleteProfile}
+            />
+          ) : activeTab === 'keywords' ? (
+            <RulesZapperTab
+              key={rulesSubSection}
+              keywords={keywords}
+              whitelist={whitelist}
+              zapped={zapped}
+              initialSubSection={rulesSubSection}
+              onSaveKeywords={handleSaveKeywords}
+              onSaveWhitelist={handleSaveWhitelist}
+              onSaveZapped={handleSaveZapped}
+            />
+          ) : activeTab === 'settings' ? (
+            <BackupSettingsTab
+              settings={settings}
+              isFrictionLocked={effectiveState.isFrictionLocked}
+              storageBytesEstimate={storageBytes}
+              onUpdateIntentionality={handleUpdateIntentionality}
+              onExportJson={handleExportJson}
+              onImportJson={handleImportJson}
+              onResetAllSwitchesOff={handleResetAllSwitchesOff}
+              onResetAllSettings={handleResetAllSettings}
+            />
+          ) : (
+            <PlaceholderTab
+              tab={activeTab}
+              scheduleCount={schedules.length}
+              enabledLimitsCount={enabledLimitsCount}
+              frictionLocked={effectiveState.isFrictionLocked}
+              weeklyHidden={weeklySummary.totalHidden}
+              weeklyMinutesReclaimed={weeklySummary.estimatedMinutesReclaimed}
+            />
+          )}
+        </div>
+      </main>
+    </div>
   );
 }
+
+export default OptionsApp;

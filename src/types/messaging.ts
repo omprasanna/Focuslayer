@@ -5,7 +5,11 @@ import {
   ContextProfileSchema,
   EffectiveStateSchema,
   FocusScheduleSchema,
+  IntentionalityConfigSchema,
+  KeywordFilterSchema,
   PlatformIdSchema,
+  WhitelistEntrySchema,
+  ZappedElementSchema,
   type AppMode,
   type ContextProfile,
   type DailySiteLimit,
@@ -13,6 +17,8 @@ import {
   type FocusLayerExportV1,
   type FocusSchedule,
   type GlobalSettings,
+  type IntentionalityConfig,
+  type KeywordFilter,
   type PlatformId,
   type WhitelistEntry,
   type ZappedElement,
@@ -92,6 +98,9 @@ export const RequestPayloadSchemas = {
   UPSERT_PROFILE: z.object({
     profile: ContextProfileSchema,
   }),
+  DELETE_PROFILE: z.object({
+    profileId: z.string().min(1),
+  }),
   UPSERT_SCHEDULE: z.object({
     schedule: FocusScheduleSchema,
   }),
@@ -100,12 +109,30 @@ export const RequestPayloadSchemas = {
     dailyLimitMinutes: z.number().int().min(1).max(1440),
     enabled: z.boolean(),
   }),
+  SAVE_KEYWORDS: z.object({
+    keywords: z.array(KeywordFilterSchema),
+  }),
+  SAVE_WHITELIST: z.object({
+    entries: z.array(WhitelistEntrySchema),
+  }),
   SAVE_ZAPPED_ELEMENT: z.object({
     platform: PlatformIdSchema,
     hostname: z.string().min(1),
     cssSelector: z.string().min(1),
     label: z.string().min(1),
   }),
+  SAVE_ZAPPED_ELEMENTS: z.object({
+    entries: z.array(ZappedElementSchema),
+  }),
+  TEST_ZAPPED_SELECTOR: z.object({
+    platform: PlatformIdSchema,
+    hostname: z.string().min(1),
+    cssSelector: z.string().min(1),
+  }),
+  UPDATE_INTENTIONALITY: z.object({
+    intentionality: IntentionalityConfigSchema,
+  }),
+  RESET_ALL_SETTINGS: z.void(),
   RECORD_ANALYTICS_BATCH: z.object({
     events: z.array(AnalyticsBatchEventSchema),
   }),
@@ -152,18 +179,29 @@ export interface RequestPayloadMap {
     enabled: boolean;
   };
   UPSERT_PROFILE: { profile: ContextProfile };
+  DELETE_PROFILE: { profileId: string };
   UPSERT_SCHEDULE: { schedule: FocusSchedule };
   UPDATE_SITE_LIMIT: {
     platform: PlatformId;
     dailyLimitMinutes: number;
     enabled: boolean;
   };
+  SAVE_KEYWORDS: { keywords: KeywordFilter[] };
+  SAVE_WHITELIST: { entries: WhitelistEntry[] };
   SAVE_ZAPPED_ELEMENT: {
     platform: PlatformId;
     hostname: string;
     cssSelector: string;
     label: string;
   };
+  SAVE_ZAPPED_ELEMENTS: { entries: ZappedElement[] };
+  TEST_ZAPPED_SELECTOR: {
+    platform: PlatformId;
+    hostname: string;
+    cssSelector: string;
+  };
+  UPDATE_INTENTIONALITY: { intentionality: IntentionalityConfig };
+  RESET_ALL_SETTINGS: void;
   RECORD_ANALYTICS_BATCH: {
     events: AnalyticsBatchEvent[];
   };
@@ -189,9 +227,21 @@ export interface RequestResponseMap {
   ACTIVATE_PROFILE: GlobalSettings;
   UPDATE_RULE: ContextProfile;
   UPSERT_PROFILE: ContextProfile;
+  DELETE_PROFILE: void;
   UPSERT_SCHEDULE: FocusSchedule[];
   UPDATE_SITE_LIMIT: DailySiteLimit;
+  SAVE_KEYWORDS: KeywordFilter[];
+  SAVE_WHITELIST: WhitelistEntry[];
   SAVE_ZAPPED_ELEMENT: ZappedElement;
+  SAVE_ZAPPED_ELEMENTS: ZappedElement[];
+  TEST_ZAPPED_SELECTOR: {
+    valid: boolean;
+    openTabsCount: number;
+    matchedCount: number;
+    error?: string;
+  };
+  UPDATE_INTENTIONALITY: GlobalSettings;
+  RESET_ALL_SETTINGS: GlobalSettings;
   RECORD_ANALYTICS_BATCH: void;
   START_FRICTION_CHALLENGE: {
     challengeId: string;

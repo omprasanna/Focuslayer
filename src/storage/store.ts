@@ -1248,6 +1248,11 @@ export function createStorageStore(
     getEffectiveState,
     exportConfig,
     importConfig,
+    resetAllSettings: exclusive(async (now: Date = new Date()): Promise<GlobalSettings> => {
+      const defaults = createDefaultStorageState(now);
+      await storageArea.set({ ...defaults });
+      return defaults[STORAGE_KEYS.SETTINGS];
+    }),
   };
 }
 
