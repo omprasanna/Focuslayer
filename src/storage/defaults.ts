@@ -293,6 +293,7 @@ export function createDefaultGlobalSettings(
     schemaVersion: CURRENT_SCHEMA_VERSION,
     activeMode: 'USER',
     activeProfileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+    isPaused: false,
     intentionality: {
       enabled: false,
       delaySeconds: 3,

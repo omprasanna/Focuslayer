@@ -474,4 +474,99 @@ describe('background message router', () => {
     expect(summary.totalHidden).toBe(5);
     expect(summary.label).toBe('This week: 5 hidden');
   });
+
+  it('gates SET_PAUSED and TOGGLE_WHITELIST additions behind Friction Lock while allowing resume/removal', async () => {
+    mountRouter();
+
+    const pinHash = await sha256Hex('4321');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      isPaused: false,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    // Pausing is blocked when locked
+    const pauseLocked = await sendRequest('SET_PAUSED', { paused: true });
+    expect(pauseLocked.ok).toBe(false);
+    if (!pauseLocked.ok) expect(pauseLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    // Adding a whitelist entry (loosening) is blocked when locked
+    const addWlLocked = await sendRequest('TOGGLE_WHITELIST', {
+      platform: 'youtube',
+      identifier: '@veritasium',
+      label: '@veritasium',
+    });
+    expect(addWlLocked.ok).toBe(false);
+    if (!addWlLocked.ok) expect(addWlLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    // Unlock via PIN
+    const unlockRes = await sendRequest('VERIFY_FRICTION_UNLOCK', {
+      method: 'PIN',
+      value: '4321',
+    });
+    expect(unlockRes.ok).toBe(true);
+
+    // Now pausing and whitelisting succeed
+    const pauseOk = await sendRequest('SET_PAUSED', { paused: true });
+    expect(pauseOk.ok).toBe(true);
+    if (pauseOk.ok) expect(pauseOk.data.isPaused).toBe(true);
+
+    const addWlOk = await sendRequest('TOGGLE_WHITELIST', {
+      platform: 'youtube',
+      identifier: '@veritasium',
+      label: '@veritasium',
+    });
+    expect(addWlOk.ok).toBe(true);
+    if (addWlOk.ok) expect(addWlOk.data.whitelisted).toBe(true);
+
+    // Re-lock settings: resuming (paused: false) and removing whitelist (tightening) are STILL permitted
+    const afterUnlock = await store.getSettings();
+    await store.saveSettings({
+      ...afterUnlock,
+      frictionLock: {
+        ...afterUnlock.frictionLock,
+        unlockedUntil: null,
+      },
+    });
+
+    const resumeOk = await sendRequest('SET_PAUSED', { paused: false });
+    expect(resumeOk.ok).toBe(true);
+    if (resumeOk.ok) expect(resumeOk.data.isPaused).toBe(false);
+
+    const removeWlOk = await sendRequest('TOGGLE_WHITELIST', {
+      platform: 'youtube',
+      identifier: '@veritasium',
+      label: '@veritasium',
+    });
+    expect(removeWlOk.ok).toBe(true);
+    if (removeWlOk.ok) expect(removeWlOk.data.whitelisted).toBe(false);
+
+    // Canonical alias matching: stored "typescript" is recognized & removed as "r/typescript" while locked
+    await store.saveWhitelist([
+      {
+        id: 'wl-ts',
+        platform: 'reddit',
+        identifier: 'typescript',
+        label: 'typescript',
+        exemptRules: ['*'],
+        createdAt: fixedNow.toISOString(),
+      },
+    ]);
+    const removeAliasOk = await sendRequest('TOGGLE_WHITELIST', {
+      platform: 'reddit',
+      identifier: 'r/typescript',
+      label: 'r/typescript',
+    });
+    expect(removeAliasOk.ok).toBe(true);
+    if (removeAliasOk.ok) {
+      expect(removeAliasOk.data.whitelisted).toBe(false);
+      expect(removeAliasOk.data.entries).toHaveLength(0);
+    }
+  });
 });

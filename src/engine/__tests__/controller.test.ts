@@ -204,4 +204,62 @@ describe('contentEngine live toggling integration', () => {
     await wait(40);
     expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
   });
+
+  it('releases muted zapped media and avoids whitelist re-apply loops during Master Pause', async () => {
+    window.history.replaceState({}, '', '/@veritasium');
+    const zapTarget = document.createElement('div');
+    zapTarget.id = 'zapped-promo';
+    const video = document.createElement('video');
+    video.muted = false;
+    vi.spyOn(video, 'pause').mockImplementation(() => {});
+    zapTarget.appendChild(video);
+    document.body.appendChild(zapTarget);
+
+    await store.addZappedElement({
+      platform: 'youtube',
+      hostname: window.location.hostname,
+      cssSelector: '#zapped-promo',
+      label: 'Zapped promo',
+    });
+    await store.saveWhitelist([
+      {
+        id: 'wl-veritasium',
+        platform: 'youtube',
+        identifier: '@veritasium',
+        label: '@veritasium',
+        exemptRules: ['*'],
+        createdAt: '2026-12-20T10:00:00.000Z',
+      },
+    ]);
+
+    const onStateApplied = vi.fn();
+    const adapter: SiteAdapter = {
+      ...youtubeStubAdapter,
+      onStateApplied,
+    };
+
+    engine = createContentEngine({
+      adapter,
+      storageStore: store,
+      throttleMs: 10,
+    });
+    await engine.start();
+    await wait(40);
+
+    expect(video.muted).toBe(true);
+
+    // Pause FocusLayer -> zapped media must be unmuted & mutations must not re-apply state
+    await store.setPaused(true);
+    engine.applyState(await store.getEffectiveState());
+    await wait(30);
+
+    expect(video.muted).toBe(false);
+    const appliedAfterPause = onStateApplied.mock.calls.length;
+
+    const mutationNode = document.createElement('div');
+    document.body.appendChild(mutationNode);
+    await wait(50);
+
+    expect(onStateApplied.mock.calls.length).toBe(appliedAfterPause);
+  });
 });

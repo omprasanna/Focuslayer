@@ -14,6 +14,7 @@ import {
   type FocusSchedule,
   type GlobalSettings,
   type PlatformId,
+  type WhitelistEntry,
   type ZappedElement,
 } from './domain.ts';
 
@@ -69,6 +70,15 @@ export const RequestPayloadSchemas = {
   }),
   SET_MODE: z.object({
     mode: AppModeSchema,
+  }),
+  SET_PAUSED: z.object({
+    paused: z.boolean(),
+  }),
+  TOGGLE_WHITELIST: z.object({
+    platform: PlatformIdSchema,
+    identifier: z.string().min(1),
+    label: z.string().min(1),
+    exemptRules: z.array(z.string().min(1)).optional(),
   }),
   ACTIVATE_PROFILE: z.object({
     profileId: z.string().min(1),
@@ -127,6 +137,13 @@ export type RequestType = keyof typeof RequestPayloadSchemas;
 export interface RequestPayloadMap {
   GET_EFFECTIVE_STATE: { platform?: PlatformId };
   SET_MODE: { mode: AppMode };
+  SET_PAUSED: { paused: boolean };
+  TOGGLE_WHITELIST: {
+    platform: PlatformId;
+    identifier: string;
+    label: string;
+    exemptRules?: string[];
+  };
   ACTIVATE_PROFILE: { profileId: string };
   UPDATE_RULE: {
     profileId: string;
@@ -167,6 +184,8 @@ export interface RequestPayloadMap {
 export interface RequestResponseMap {
   GET_EFFECTIVE_STATE: EffectiveState;
   SET_MODE: GlobalSettings;
+  SET_PAUSED: GlobalSettings;
+  TOGGLE_WHITELIST: { whitelisted: boolean; entries: WhitelistEntry[] };
   ACTIVATE_PROFILE: GlobalSettings;
   UPDATE_RULE: ContextProfile;
   UPSERT_PROFILE: ContextProfile;

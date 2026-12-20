@@ -17,6 +17,7 @@ import type {
 } from '../types/index.ts';
 import type { AnalyticsEngine } from './analytics.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
+import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 import {
   BG_FRICTION_STATE_KEY,
   resolvePlatformFromUrl,
@@ -35,6 +36,8 @@ export const PHRASE_ALPHABET =
 
 export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'SET_MODE',
+  'SET_PAUSED',
+  'TOGGLE_WHITELIST',
   'ACTIVATE_PROFILE',
   'UPDATE_RULE',
   'UPSERT_PROFILE',
@@ -241,10 +244,11 @@ function isSettingsLocked(settings: GlobalSettings, nowMs: number): boolean {
 }
 
 /**
- * Registers handlers for all 15 internal request endpoints (the 13 endpoints
- * in `docs/schema_and_api.md` §2.2 plus `START_FRICTION_CHALLENGE` and
- * `OPEN_OPTIONS_PAGE`), enforcing Friction Locks, sender restrictions, and
- * broadcasting `STATE_UPDATED` to all matching open tabs on mutations.
+ * Registers handlers for all 17 internal request endpoints (the 13 endpoints
+ * in `docs/schema_and_api.md` §2.2 plus `START_FRICTION_CHALLENGE`,
+ * `OPEN_OPTIONS_PAGE`, `SET_PAUSED`, and `TOGGLE_WHITELIST`), enforcing
+ * Friction Locks, sender restrictions, and broadcasting `STATE_UPDATED` to all
+ * matching open tabs on mutations.
  */
 export function registerBackgroundMessageRouter(
   deps: BackgroundRouterDeps,
@@ -312,6 +316,56 @@ export function registerBackgroundMessageRouter(
       await publishCurrentState();
       return { ok: true, data: updated };
     }),
+
+    SET_PAUSED: guard('SET_PAUSED', async ({ paused }) => {
+      if (paused) {
+        const current = await deps.store.getSettings();
+        if (isSettingsLocked(current, now().getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message: 'Unlock Friction Lock before pausing FocusLayer.',
+          };
+        }
+      }
+
+      const updated = await deps.store.setPaused(paused);
+      await publishCurrentState();
+      return { ok: true, data: updated };
+    }),
+
+    TOGGLE_WHITELIST: guard(
+      'TOGGLE_WHITELIST',
+      async ({ platform, identifier, label, exemptRules }) => {
+        const [settings, existing] = await Promise.all([
+          deps.store.getSettings(),
+          deps.store.getWhitelist(),
+        ]);
+        const alreadyWhitelisted = existing.some(
+          (entry) =>
+            entry.platform === platform &&
+            whitelistIdentifiersMatch(entry.identifier, identifier),
+        );
+
+        if (!alreadyWhitelisted && isSettingsLocked(settings, now().getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before whitelisting a channel or account.',
+          };
+        }
+
+        const result = await deps.store.toggleWhitelistEntry({
+          platform,
+          identifier,
+          label,
+          ...(exemptRules !== undefined ? { exemptRules } : {}),
+        });
+        await publishCurrentState();
+        return { ok: true, data: result };
+      },
+    ),
 
     ACTIVATE_PROFILE: guard('ACTIVATE_PROFILE', async ({ profileId }) => {
       const current = await deps.store.getSettings();

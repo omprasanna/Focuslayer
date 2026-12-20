@@ -1,1 +1,116 @@
 @import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --fl-bg: #ffffff;
+  --fl-surface: #f4f4f5;
+  --fl-surface-elevated: #fafafa;
+  --fl-surface-hover: #e4e4e7;
+  --fl-border: #e4e4e7;
+  --fl-border-hover: #d4d4d8;
+  --fl-text: #09090b;
+  --fl-text-secondary: #27272a;
+  --fl-text-muted: #52525b;
+  --fl-accent: #059669;
+  --fl-accent-subtle: rgba(5, 150, 105, 0.08);
+  --fl-accent-border: rgba(5, 150, 105, 0.45);
+  --fl-warning: #d97706;
+  --fl-warning-subtle: rgba(217, 119, 6, 0.1);
+  --fl-warning-border: rgba(217, 119, 6, 0.4);
+  --fl-switch-off-track: #d4d4d8;
+  --fl-switch-off-border: #a1a1aa;
+  --fl-switch-off-thumb: #ffffff;
+  --fl-switch-on-thumb: #ffffff;
+  --fl-segment-active-bg: #09090b;
+  --fl-segment-active-text: #fafafa;
+  --fl-scrollbar-track: #f4f4f5;
+  --fl-scrollbar-thumb: #a1a1aa;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fl-bg: #09090b;
+    --fl-surface: #111113;
+    --fl-surface-elevated: #18181b;
+    --fl-surface-hover: #27272a;
+    --fl-border: #27272a;
+    --fl-border-hover: #3f3f46;
+    --fl-text: #fafafa;
+    --fl-text-secondary: #e4e4e7;
+    --fl-text-muted: #a1a1aa;
+    --fl-accent: #10b981;
+    --fl-accent-subtle: rgba(16, 185, 129, 0.1);
+    --fl-accent-border: rgba(16, 185, 129, 0.5);
+    --fl-warning: #f59e0b;
+    --fl-warning-subtle: rgba(245, 158, 11, 0.1);
+    --fl-warning-border: rgba(245, 158, 11, 0.4);
+    --fl-switch-off-track: #27272a;
+    --fl-switch-off-border: #3f3f46;
+    --fl-switch-off-thumb: #71717a;
+    --fl-switch-on-thumb: #09090b;
+    --fl-segment-active-bg: #fafafa;
+    --fl-segment-active-text: #09090b;
+    --fl-scrollbar-track: #18181b;
+    --fl-scrollbar-thumb: #52525b;
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --fl-bg: light-dark(#ffffff, #09090b);
+    --fl-surface: light-dark(#f4f4f5, #111113);
+    --fl-surface-elevated: light-dark(#fafafa, #18181b);
+    --fl-surface-hover: light-dark(#e4e4e7, #27272a);
+    --fl-border: light-dark(#e4e4e7, #27272a);
+    --fl-border-hover: light-dark(#d4d4d8, #3f3f46);
+    --fl-text: light-dark(#09090b, #fafafa);
+    --fl-text-secondary: light-dark(#27272a, #e4e4e7);
+    --fl-text-muted: light-dark(#52525b, #a1a1aa);
+    --fl-accent: light-dark(#059669, #10b981);
+    --fl-accent-subtle: light-dark(rgba(5, 150, 105, 0.08), rgba(16, 185, 129, 0.1));
+    --fl-accent-border: light-dark(rgba(5, 150, 105, 0.45), rgba(16, 185, 129, 0.5));
+    --fl-warning: light-dark(#d97706, #f59e0b);
+    --fl-warning-subtle: light-dark(rgba(217, 119, 6, 0.1), rgba(245, 158, 11, 0.1));
+    --fl-warning-border: light-dark(rgba(217, 119, 6, 0.4), rgba(245, 158, 11, 0.4));
+    --fl-switch-off-track: light-dark(#d4d4d8, #27272a);
+    --fl-switch-off-border: light-dark(#a1a1aa, #3f3f46);
+    --fl-switch-off-thumb: light-dark(#ffffff, #71717a);
+    --fl-switch-on-thumb: light-dark(#ffffff, #09090b);
+    --fl-segment-active-bg: light-dark(#09090b, #fafafa);
+    --fl-segment-active-text: light-dark(#fafafa, #09090b);
+    --fl-scrollbar-track: light-dark(#f4f4f5, #18181b);
+    --fl-scrollbar-thumb: light-dark(#a1a1aa, #52525b);
+  }
+}
+
+html {
+  accent-color: var(--fl-accent);
+  scrollbar-color: var(--fl-scrollbar-thumb) var(--fl-scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .fl-scroll {
+    scrollbar-width: auto;
+  }
+  .fl-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .fl-scroll::-webkit-scrollbar-thumb {
+    background: var(--fl-scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  .fl-scroll::-webkit-scrollbar-track {
+    background: var(--fl-scrollbar-track);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(button, select, input, a):focus-visible {
+  outline: 2px solid var(--fl-accent);
+  outline-offset: 2px;
+}

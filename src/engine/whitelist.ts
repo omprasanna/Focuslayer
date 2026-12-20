@@ -4,6 +4,17 @@ import type {
   VisualModifierKey,
   WhitelistEntry,
 } from '../types/index.ts';
+import {
+  getWhitelistComparisonKeys,
+  normalizeWhitelistIdentifier,
+  whitelistIdentifiersMatch,
+} from '../utils/whitelistKeys.ts';
+
+export {
+  getWhitelistComparisonKeys,
+  normalizeWhitelistIdentifier,
+  whitelistIdentifiersMatch,
+};
 
 const VISUAL_MODIFIER_RULE_MAP: Readonly<Record<string, VisualModifierKey>> = {
   blur_thumbnails: 'blurThumbnails',
@@ -70,36 +81,9 @@ function trimSlashes(value: string): string {
   return value.replace(/^\/+|\/+$/g, '');
 }
 
-/**
- * Normalizes a whitelist handle, channel ID, or subreddit identifier into a
- * consistent lowercase key for matching against URLs and DOM anchors.
- */
-export function normalizeWhitelistIdentifier(raw: string): string {
-  return trimSlashes(raw.trim().toLowerCase());
-}
-
-function getComparisonKeys(raw: string): string[] {
-  const normalized = normalizeWhitelistIdentifier(raw);
-  if (!normalized) return [];
-
-  const keys = new Set<string>([normalized]);
-  if (normalized.startsWith('@')) {
-    keys.add(normalized.slice(1));
-  } else if (normalized.startsWith('r/')) {
-    keys.add(normalized.slice(2));
-  } else if (normalized.startsWith('u/')) {
-    keys.add(normalized.slice(2));
-  } else if (normalized.startsWith('user/')) {
-    keys.add(`u/${normalized.slice(5)}`);
-  } else if (normalized.startsWith('channel/')) {
-    keys.add(normalized.slice(8));
-  }
-  return [...keys];
-}
-
 function addCandidate(set: Set<string>, raw: string | null | undefined): void {
   if (!raw) return;
-  for (const key of getComparisonKeys(raw)) {
+  for (const key of getWhitelistComparisonKeys(raw)) {
     set.add(key);
   }
 }
@@ -403,14 +387,14 @@ export function resolveExemptRules(
 
   const pageKeys = new Set<string>();
   for (const id of identifiers) {
-    for (const key of getComparisonKeys(id)) {
+    for (const key of getWhitelistComparisonKeys(id)) {
       pageKeys.add(key);
     }
   }
 
   for (const entry of whitelist) {
     if (entry.platform !== platform) continue;
-    const entryKeys = getComparisonKeys(entry.identifier);
+    const entryKeys = getWhitelistComparisonKeys(entry.identifier);
     const matches = entryKeys.some((key) => pageKeys.has(key));
     if (!matches) continue;
 
@@ -472,5 +456,162 @@ export function applyWhitelistToState(
       ...state.rules,
       [platform]: nextPlatformRules,
     },
+  };
+}
+
+export interface PageIdentity {
+  identifier: string;
+  label: string;
+}
+
+function formatIdentityLabel(platform: PlatformId, identifier: string): string {
+  const cleaned = trimSlashes(identifier.trim());
+  if (!cleaned) return '';
+  if (cleaned.startsWith('@') || cleaned.startsWith('r/') || cleaned.startsWith('u/')) {
+    return cleaned;
+  }
+  if (platform === 'youtube' && cleaned.startsWith('channel/')) {
+    const id = cleaned.slice(8);
+    return id.length > 14 ? `${id.slice(0, 12)}…` : id;
+  }
+  if (platform === 'linkedin' && cleaned.includes('/')) {
+    const slug = cleaned.split('/')[1] ?? cleaned;
+    return slug;
+  }
+  if (platform === 'facebook' && cleaned.startsWith('groups/')) {
+    return cleaned.slice(7);
+  }
+  return cleaned;
+}
+
+/**
+ * Selects the best canonical identifier and crisp display label from a list
+ * of detected page identifiers (preferring `@handle`, `r/sub`, `in/slug`,
+ * `groups/slug`, and `channel/ID`).
+ */
+export function pickPrimaryPageIdentity(
+  platform: PlatformId,
+  identifiers: readonly string[],
+): PageIdentity | null {
+  if (identifiers.length === 0) return null;
+
+  const preferred =
+    identifiers.find((id) => id.startsWith('@')) ??
+    identifiers.find((id) => id.startsWith('r/')) ??
+    identifiers.find(
+      (id) =>
+        id.startsWith('in/') ||
+        id.startsWith('company/') ||
+        id.startsWith('school/'),
+    ) ??
+    identifiers.find((id) => id.startsWith('groups/')) ??
+    identifiers.find((id) => id.startsWith('channel/')) ??
+    identifiers.find((id) => id.startsWith('c/') || id.startsWith('user/')) ??
+    identifiers.find((id) => id.startsWith('u/')) ??
+    identifiers[0];
+
+  if (!preferred) return null;
+  return {
+    identifier: preferred,
+    label: formatIdentityLabel(platform, preferred),
+  };
+}
+
+/**
+ * Synchronously detects the primary channel/account/subreddit identity purely
+ * from a URL string (reusing the same per-platform rules and reserved segment
+ * filters as `detectCurrentIdentifiers`) so the Popup can show Whitelist
+ * status without waiting for DOM inspection.
+ */
+export function detectPrimaryIdentifierFromUrl(
+  platform: PlatformId,
+  rawUrl: string,
+): PageIdentity | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+
+  const segments = parsed.pathname
+    .split('/')
+    .map((segment) => decodeURIComponentSafe(segment).trim())
+    .filter((segment) => segment.length > 0);
+  const first = segments[0] ?? '';
+  const second = segments[1] ?? '';
+  const firstLower = first.toLowerCase();
+
+  let identifier: string | null = null;
+
+  switch (platform) {
+    case 'youtube':
+      if (first.startsWith('@')) {
+        identifier = first.toLowerCase();
+      } else if (
+        (firstLower === 'channel' ||
+          firstLower === 'c' ||
+          firstLower === 'user') &&
+        second
+      ) {
+        identifier = `${firstLower}/${second}`;
+      }
+      break;
+    case 'x':
+      if (
+        first &&
+        !X_RESERVED_SEGMENTS.has(firstLower) &&
+        /^[a-zA-Z0-9_]{1,15}$/.test(first)
+      ) {
+        identifier = `@${first.toLowerCase()}`;
+      }
+      break;
+    case 'reddit':
+      if (firstLower === 'r' && second) {
+        identifier = `r/${second.toLowerCase()}`;
+      } else if ((firstLower === 'u' || firstLower === 'user') && second) {
+        identifier = `u/${second.toLowerCase()}`;
+      }
+      break;
+    case 'instagram':
+      if (
+        first &&
+        !INSTAGRAM_RESERVED_SEGMENTS.has(firstLower) &&
+        /^[a-zA-Z0-9._]{1,30}$/.test(first)
+      ) {
+        identifier = `@${first.toLowerCase()}`;
+      }
+      break;
+    case 'tiktok':
+      if (first.startsWith('@')) {
+        identifier = first.toLowerCase();
+      }
+      break;
+    case 'facebook':
+      if (firstLower === 'groups' && second) {
+        identifier = `groups/${second}`;
+      } else if (firstLower === 'profile.php') {
+        const profileId = parsed.searchParams.get('id');
+        if (profileId) identifier = profileId;
+      } else if (first && !FACEBOOK_RESERVED_SEGMENTS.has(firstLower)) {
+        identifier = first;
+      }
+      break;
+    case 'linkedin':
+      if (
+        (firstLower === 'in' ||
+          firstLower === 'company' ||
+          firstLower === 'school') &&
+        second
+      ) {
+        identifier = `${firstLower}/${second}`;
+      }
+      break;
+  }
+
+  if (!identifier) return null;
+  return {
+    identifier,
+    label: formatIdentityLabel(platform, identifier),
   };
 }

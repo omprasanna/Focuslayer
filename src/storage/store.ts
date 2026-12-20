@@ -41,6 +41,7 @@ import {
   type ZappedElement,
 } from '../types/index.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
+import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 import {
   BUILT_IN_PROFILE_IDS,
   createBuiltInProfiles,
@@ -295,6 +296,7 @@ export function migrateRawStorage(
         schemaVersion: CURRENT_SCHEMA_VERSION,
         activeMode,
         activeProfileId,
+        isPaused: legacy['isPaused'] === true,
         intentionality: parsedIntentionality.success
           ? parsedIntentionality.data
           : defaults[STORAGE_KEYS.SETTINGS].intentionality,
@@ -543,6 +545,16 @@ export function createStorageStore(
     const updated: GlobalSettings = {
       ...settings,
       activeMode: mode,
+      updatedAt: new Date().toISOString(),
+    };
+    return saveSettings(updated);
+  }
+
+  async function setPaused(paused: boolean): Promise<GlobalSettings> {
+    const settings = await getSettings();
+    const updated: GlobalSettings = {
+      ...settings,
+      isPaused: paused,
       updatedAt: new Date().toISOString(),
     };
     return saveSettings(updated);
@@ -839,6 +851,41 @@ export function createStorageStore(
     return parsed;
   }
 
+  async function toggleWhitelistEntry(input: {
+    platform: PlatformId;
+    identifier: string;
+    label: string;
+    exemptRules?: string[];
+  }): Promise<{ whitelisted: boolean; entries: WhitelistEntry[] }> {
+    const current = await getWhitelist();
+    const filtered = current.filter(
+      (entry) =>
+        !(
+          entry.platform === input.platform &&
+          whitelistIdentifiersMatch(entry.identifier, input.identifier)
+        ),
+    );
+
+    if (filtered.length !== current.length) {
+      const saved = await saveWhitelist(filtered);
+      return { whitelisted: false, entries: saved };
+    }
+
+    const added: WhitelistEntry = WhitelistEntrySchema.parse({
+      id: crypto.randomUUID(),
+      platform: input.platform,
+      identifier: input.identifier.trim(),
+      label: input.label.trim() || input.identifier.trim(),
+      exemptRules:
+        input.exemptRules && input.exemptRules.length > 0
+          ? input.exemptRules
+          : ['*'],
+      createdAt: new Date().toISOString(),
+    });
+    const saved = await saveWhitelist([...current, added]);
+    return { whitelisted: true, entries: saved };
+  }
+
   async function getZappedElements(): Promise<ZappedElement[]> {
     return readValidatedKey(STORAGE_KEYS.ZAPPED, ZappedArraySchema, []);
   }
@@ -981,6 +1028,7 @@ export function createStorageStore(
       activeProfileId: settings.activeProfileId,
       effectiveProfileId: effectiveProfile.id,
       activeScheduleName: matchingSchedule?.name ?? null,
+      isPaused: settings.isPaused === true,
       visualModifiers: effectiveProfile.visualModifiers,
       defaultRedirects: effectiveProfile.defaultRedirects,
       rules: effectiveProfile.rules,
@@ -1060,6 +1108,7 @@ export function createStorageStore(
         settings: {
           ...settingsWithoutLock,
           schemaVersion: CURRENT_SCHEMA_VERSION,
+          isPaused: settingsWithoutLock.isPaused === true,
           frictionLock: {
             cooldownSeconds: frictionLock.cooldownSeconds,
             phraseLockEnabled: frictionLock.phraseLockEnabled,
@@ -1104,6 +1153,7 @@ export function createStorageStore(
       const nextSettings: GlobalSettings = {
         ...data.settings,
         schemaVersion: CURRENT_SCHEMA_VERSION,
+        isPaused: data.settings.isPaused === true,
         frictionLock: {
           pinHash: existingSettings.frictionLock.pinHash,
           cooldownSeconds: data.settings.frictionLock.cooldownSeconds,
@@ -1170,6 +1220,7 @@ export function createStorageStore(
     getSettings,
     saveSettings,
     setMode,
+    setPaused: exclusive(setPaused),
     getProfiles,
     getProfile,
     upsertProfile,
@@ -1187,6 +1238,7 @@ export function createStorageStore(
     saveKeywords,
     getWhitelist,
     saveWhitelist,
+    toggleWhitelistEntry: exclusive(toggleWhitelistEntry),
     getZappedElements,
     saveZappedElements,
     addZappedElement: exclusive(addZappedElement),

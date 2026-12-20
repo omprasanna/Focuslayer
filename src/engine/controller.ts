@@ -6,7 +6,10 @@ import {
   storageStore as defaultStorageStore,
   type StorageStore,
 } from '../storage/store.ts';
-import { resolveRuleValue } from '../storage/switchRegistry.ts';
+import {
+  createAllOffPlatformRules,
+  resolveRuleValue,
+} from '../storage/switchRegistry.ts';
 import {
   STORAGE_KEYS,
   type AnalyticsBatchEvent,
@@ -46,6 +49,7 @@ import { createVisualModifiersController } from './visualModifiers.ts';
 import {
   applyWhitelistToState,
   detectCurrentIdentifiers,
+  pickPrimaryPageIdentity,
   resolveExemptRules,
 } from './whitelist.ts';
 import {
@@ -145,6 +149,13 @@ export function createContentEngine(options: ContentEngineOptions) {
   let unsubBroadcast: (() => void) | null = null;
   let unsubZapperBroadcast: (() => void) | null = null;
   let unsubLimitBroadcast: (() => void) | null = null;
+  let pageContextListener:
+    | ((
+        message: unknown,
+        sender: Browser.runtime.MessageSender,
+        sendResponse: (response?: unknown) => void,
+      ) => undefined)
+    | null = null;
   let storageChangedListener:
     | ((
         changes: Record<string, Browser.storage.StorageChange>,
@@ -407,7 +418,7 @@ export function createContentEngine(options: ContentEngineOptions) {
     context: { isFullScan: boolean },
   ): Promise<void> {
     const stateSnapshot = currentState;
-    if (!stateSnapshot || destroyed) return;
+    if (!stateSnapshot || stateSnapshot.isPaused === true || destroyed) return;
 
     // Re-check whitelist identifiers after async SPA hydration (e.g., YouTube watch owner)
     if (rawState && rawState.whitelist.length > 0) {
@@ -567,6 +578,51 @@ export function createContentEngine(options: ContentEngineOptions) {
     stateEpoch += 1;
 
     rawState = nextRawState;
+
+    // Master Pause: turn off all CSS rules, visual modifiers, zapped styles,
+    // keyword placeholders, and overlays immediately without losing saved rules.
+    if (nextRawState.isPaused === true) {
+      unmountIntentionality();
+      unmountLimitOverlay();
+      clearKeywordMuter(doc, mediaGuard);
+      clearZappedStyles(doc);
+      restoreAllPlaceholders(doc, mediaGuard);
+      mediaGuard.releaseAll();
+      clearAllCounted(doc);
+
+      const pausedState: EffectiveState = {
+        ...nextRawState,
+        isPaused: true,
+        visualModifiers: {
+          stopAutoplay: false,
+          blurThumbnails: false,
+          grayscaleMode: false,
+        },
+        defaultRedirects: {},
+        rules: createAllOffPlatformRules(),
+        keywords: [],
+        zapped: [],
+      };
+
+      if (currentState) {
+        const prevRules = currentState.rules[adapter.platform];
+        for (const [ruleKey, enabled] of Object.entries(prevRules)) {
+          if (enabled) {
+            releaseNonPlaceholderRule(ruleKey);
+            adapter.onRuleDisabled?.({ doc, ruleKey });
+          }
+        }
+      }
+
+      currentExemptRules = new Set();
+      lastKeywordsSignature = '';
+      currentState = pausedState;
+      cssManager.applyState(pausedState);
+      adapter.onStateApplied?.({ doc, win, state: pausedState });
+      visualModifiers.apply(pausedState.visualModifiers);
+      spaRouter.updateState(pausedState);
+      return;
+    }
 
     // Reset forced broadcast lock if limits are lifted in settings
     const limitEntry = nextRawState.limits[adapter.platform];
@@ -750,6 +806,7 @@ export function createContentEngine(options: ContentEngineOptions) {
       ({ platform, limitMinutes }) => {
         if (platform !== adapter.platform || destroyed) return;
         limitForcedMinutes = limitMinutes;
+        if (rawState?.isPaused === true) return;
         if (rawState) {
           syncOverlays(rawState);
         } else {
@@ -757,6 +814,33 @@ export function createContentEngine(options: ContentEngineOptions) {
         }
       },
     );
+
+    // Lightweight page-context responder for Popup Whitelist detection
+    pageContextListener = (message, sender, sendResponse) => {
+      if (
+        sender.id !== undefined &&
+        browser.runtime?.id !== undefined &&
+        sender.id !== browser.runtime.id
+      ) {
+        return undefined;
+      }
+      if (
+        typeof message === 'object' &&
+        message !== null &&
+        'kind' in message &&
+        (message as { kind?: unknown }).kind === 'FL_PAGE_CONTEXT_REQUEST'
+      ) {
+        const identifiers = detectCurrentIdentifiers(adapter.platform, doc, win);
+        const primary = pickPrimaryPageIdentity(adapter.platform, identifiers);
+        sendResponse({
+          platform: adapter.platform,
+          identifiers,
+          primary,
+        });
+      }
+      return undefined;
+    };
+    browser.runtime.onMessage.addListener(pageContextListener);
 
     // Live update channel 2: direct storage.local changes (ignore analytics & limits ticks unless limit overlay is active)
     storageChangedListener = (changes, areaName) => {
@@ -796,6 +880,10 @@ export function createContentEngine(options: ContentEngineOptions) {
     if (unsubLimitBroadcast) {
       unsubLimitBroadcast();
       unsubLimitBroadcast = null;
+    }
+    if (pageContextListener) {
+      browser.runtime.onMessage.removeListener(pageContextListener);
+      pageContextListener = null;
     }
     if (storageChangedListener) {
       browser.storage.onChanged.removeListener(storageChangedListener);
