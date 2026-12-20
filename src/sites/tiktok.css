@@ -1,0 +1,89 @@
+/* FocusLayer — TikTok Web CSS Rules (mapped 1:1 to switchRegistry.ts) */
+
+/* 1. hide_for_you_feed (preserves direct /@user/video/<id>, Search, and Studio/Upload) */
+html[data-fl-tiktok-hide-for-you-feed] [data-e2e="nav-foryou"] {
+  display: none !important;
+}
+html[data-fl-tiktok-route="foryou"][data-fl-tiktok-hide-for-you-feed] #main-content-homepage_hot,
+html[data-fl-tiktok-route="foryou"][data-fl-tiktok-hide-for-you-feed] [data-e2e="recommend-list-item-container"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 2. hide_explore_feed */
+html[data-fl-tiktok-hide-explore-feed] [data-e2e="nav-explore"],
+html[data-fl-tiktok-hide-explore-feed] a[href="/explore"],
+html[data-fl-tiktok-hide-explore-feed] #main-content-explore_page,
+html[data-fl-tiktok-hide-explore-feed] [data-e2e="explore-item-list"] {
+  display: none !important;
+}
+
+/* 3. hide_following_feed */
+html[data-fl-tiktok-hide-following-feed] [data-e2e="nav-following"],
+html[data-fl-tiktok-hide-following-feed] a[href="/following"],
+html[data-fl-tiktok-hide-following-feed] #main-content-homepage_follow {
+  display: none !important;
+}
+
+/* 4. hide_live_streams */
+html[data-fl-tiktok-hide-live-streams] [data-e2e="nav-live"],
+html[data-fl-tiktok-hide-live-streams] a[href="/live"],
+html[data-fl-tiktok-hide-live-streams] [data-e2e="live-card"],
+html[data-fl-tiktok-hide-live-streams] #main-content-live_detail {
+  display: none !important;
+}
+
+/* 5. hide_discover_sidebar */
+html[data-fl-tiktok-hide-discover-sidebar] [data-e2e="suggest-accounts"],
+html[data-fl-tiktok-hide-discover-sidebar] [data-e2e="discover-container"],
+html[data-fl-tiktok-hide-discover-sidebar] [data-e2e="nav-discover"] {
+  display: none !important;
+}
+
+/* 6. hide_friends_nav */
+html[data-fl-tiktok-hide-friends-nav] [data-e2e="nav-friends"],
+html[data-fl-tiktok-hide-friends-nav] a[href="/friends"] {
+  display: none !important;
+}
+
+/* 7. hide_get_app_banner */
+html[data-fl-tiktok-hide-get-app-banner] [data-e2e="get-app-button"],
+html[data-fl-tiktok-hide-get-app-banner] [data-e2e="download-app-banner"],
+html[data-fl-tiktok-hide-get-app-banner] [data-testid="get-app-modal"] {
+  display: none !important;
+}
+
+/* 8. hide_comments */
+html[data-fl-tiktok-hide-comments] [data-e2e="comment-list"],
+html[data-fl-tiktok-hide-comments] [data-e2e="browse-comment-container"],
+html[data-fl-tiktok-hide-comments] [data-testid="comments-drawer"] {
+  display: none !important;
+}
+
+/* 9. hide_like_counts */
+html[data-fl-tiktok-hide-like-counts] [data-e2e="like-count"],
+html[data-fl-tiktok-hide-like-counts] [data-e2e="browse-like-count"],
+html[data-fl-tiktok-hide-like-counts] [data-e2e="comment-like-count"] {
+  display: none !important;
+}
+
+/* 10. hide_share_view_counts */
+html[data-fl-tiktok-hide-share-view-counts] [data-e2e="share-count"],
+html[data-fl-tiktok-hide-share-view-counts] [data-e2e="video-views"],
+html[data-fl-tiktok-hide-share-view-counts] [data-e2e="bookmark-count"] {
+  display: none !important;
+}
+
+/* 11. hide_follower_counts */
+html[data-fl-tiktok-hide-follower-counts] [data-e2e="followers-count"],
+html[data-fl-tiktok-hide-follower-counts] [data-e2e="following-count"],
+html[data-fl-tiktok-hide-follower-counts] [data-e2e="likes-count"] {
+  display: none !important;
+}
+
+/* 12. Global blur_thumbnails modifier for TikTok Web */
+html[data-fl-global-blur-thumbnails] [data-e2e="user-post-item"] img,
+html[data-fl-global-blur-thumbnails] [data-e2e="explore-item"] img,
+html[data-fl-global-blur-thumbnails] [data-e2e="search_top-item"] img {
+  filter: blur(12px) !important;
+  transition: filter 150ms ease;
+}

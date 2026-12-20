@@ -356,6 +356,7 @@ export function createMediaGuard(options: MediaGuardOptions = {}) {
     releaseMediaInContainer,
     releaseAll,
     scanHiddenMedia,
+    isUserAllowed,
     setStopAutoplay,
     start,
     stop,

@@ -1,0 +1,92 @@
+/* FocusLayer — Instagram CSS Rules (mapped 1:1 to switchRegistry.ts) */
+
+/* 1. hide_reels_nav */
+html[data-fl-instagram-hide-reels-nav] nav a[href="/reels/"],
+html[data-fl-instagram-hide-reels-nav] a[href="/reels/"],
+html[data-fl-instagram-hide-reels-nav] div[role="navigation"] a[href*="/reels"],
+html[data-fl-instagram-hide-reels-nav] aside a[href*="/reels"] {
+  display: none !important;
+}
+
+/* 2. hide_reels_feed */
+html[data-fl-instagram-hide-reels-feed] [data-fl-ig-reel-card="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 3. hide_reels_profile_tab */
+html[data-fl-instagram-hide-reels-profile-tab] a[role="tab"][href$="/reels/"],
+html[data-fl-instagram-hide-reels-profile-tab] main a[href$="/reels/"] {
+  display: none !important;
+}
+
+/* 4. hide_stories_tray */
+html[data-fl-instagram-hide-stories-tray] [data-fl-ig-stories-tray="true"]:not([data-fl-placeholder-host="true"]),
+html[data-fl-instagram-hide-stories-tray] div[role="menu"][aria-label*="Stories" i]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 5. hide_home_feed (preserves /direct/* DMs, Create/Post, Profile, and Insights) */
+html[data-fl-instagram-route="home"][data-fl-instagram-hide-home-feed] main[role="main"] article,
+html[data-fl-instagram-route="home"][data-fl-instagram-hide-home-feed] main[role="main"] [role="feed"] {
+  display: none !important;
+}
+
+/* 6. hide_explore_nav */
+html[data-fl-instagram-hide-explore-nav] nav a[href="/explore/"],
+html[data-fl-instagram-hide-explore-nav] a[href="/explore/"],
+html[data-fl-instagram-hide-explore-nav] a[href="/explore"] {
+  display: none !important;
+}
+
+/* 7. hide_explore_grid */
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] main[role="main"] a[href*="/p/"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] main[role="main"] a[href*="/reel/"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] [data-testid="explore-grid"] {
+  display: none !important;
+}
+
+/* 8. hide_suggested_posts */
+html[data-fl-instagram-hide-suggested-posts] [data-fl-ig-suggested-post="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 9. hide_suggested_accounts */
+html[data-fl-instagram-hide-suggested-accounts] [data-fl-ig-suggested-accounts="true"] {
+  display: none !important;
+}
+
+/* 10. hide_like_counts */
+html[data-fl-instagram-hide-like-counts] section a[href$="/liked_by/"],
+html[data-fl-instagram-hide-like-counts] a[href$="/liked_by/"] span,
+html[data-fl-instagram-hide-like-counts] [data-testid="like-count"] {
+  display: none !important;
+}
+
+/* 11. hide_follower_counts */
+html[data-fl-instagram-hide-follower-counts] header a[href$="/followers/"] span,
+html[data-fl-instagram-hide-follower-counts] header a[href$="/following/"] span,
+html[data-fl-instagram-hide-follower-counts] [data-testid="follower-count"] {
+  display: none !important;
+}
+
+/* 12. hide_comments */
+html[data-fl-instagram-hide-comments] article a[href$="/comments/"],
+html[data-fl-instagram-hide-comments] ul[data-testid="post-comments"],
+html[data-fl-instagram-hide-comments] [data-testid="comments-section"] {
+  display: none !important;
+}
+
+/* 13. hide_threads_upsell */
+html[data-fl-instagram-hide-threads-upsell] a[href*="threads.net"],
+html[data-fl-instagram-hide-threads-upsell] a[href*="threads.com"],
+html[data-fl-instagram-hide-threads-upsell] [aria-label*="Threads" i] {
+  display: none !important;
+}
+
+/* 14. Global blur_thumbnails modifier for Instagram */
+html[data-fl-global-blur-thumbnails] article img[srcset],
+html[data-fl-global-blur-thumbnails] main a[href*="/p/"] img,
+html[data-fl-global-blur-thumbnails] main a[href*="/reel/"] img {
+  filter: blur(12px) !important;
+  transition: filter 150ms ease;
+}

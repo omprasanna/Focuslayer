@@ -1,0 +1,109 @@
+/* FocusLayer — Facebook CSS Rules (mapped 1:1 to switchRegistry.ts) */
+
+/* 1. hide_reels_feed */
+html[data-fl-facebook-hide-reels-feed] [data-fl-fb-reels-unit="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 2. hide_reels_nav */
+html[data-fl-facebook-hide-reels-nav] [role="navigation"] a[href*="/reel"],
+html[data-fl-facebook-hide-reels-nav] [role="banner"] a[href*="/reel"],
+html[data-fl-facebook-hide-reels-nav] a[href="/reel/"] {
+  display: none !important;
+}
+
+/* 3. hide_stories_tray */
+html[data-fl-facebook-hide-stories-tray] [aria-label="Stories"]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-stories-tray] [data-pagelet="Stories"]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-stories-tray] [data-testid="stories-tray"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 4. hide_news_feed (independent from Marketplace and Gaming) */
+html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [role="feed"],
+html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [data-pagelet="Feed"],
+html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [data-pagelet="MainFeed"] {
+  display: none !important;
+}
+
+/* 5. hide_watch_videos */
+html[data-fl-facebook-hide-watch-videos] a[href="/watch/"],
+html[data-fl-facebook-hide-watch-videos] a[href^="/watch"],
+html[data-fl-facebook-hide-watch-videos] [role="navigation"] a[aria-label="Video"],
+html[data-fl-facebook-hide-watch-videos] [data-pagelet*="VideoFeed" i],
+html[data-fl-facebook-hide-watch-videos] [data-fl-fb-watch-unit="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 6. hide_suggested_for_you */
+html[data-fl-facebook-hide-suggested-for-you] [data-fl-fb-suggested="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 7. hide_people_you_may_know */
+html[data-fl-facebook-hide-people-you-may-know] [aria-label*="People you may know" i]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-people-you-may-know] [data-fl-fb-pymk="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 8. hide_right_rail_contacts */
+html[data-fl-facebook-hide-right-rail-contacts] [data-pagelet="RightRail"] [aria-label="Contacts"],
+html[data-fl-facebook-hide-right-rail-contacts] [role="complementary"] [aria-label*="Contacts" i] {
+  display: none !important;
+}
+
+/* 9. hide_marketplace_tab (independent toggle) */
+html[data-fl-facebook-hide-marketplace-tab] [role="navigation"] a[href*="/marketplace"],
+html[data-fl-facebook-hide-marketplace-tab] [role="banner"] a[href*="/marketplace"],
+html[data-fl-facebook-hide-marketplace-tab] a[aria-label="Marketplace"] {
+  display: none !important;
+}
+
+/* 10. hide_gaming_tab (independent toggle) */
+html[data-fl-facebook-hide-gaming-tab] [role="navigation"] a[href*="/gaming"],
+html[data-fl-facebook-hide-gaming-tab] [role="banner"] a[href*="/gaming"],
+html[data-fl-facebook-hide-gaming-tab] a[aria-label="Gaming"] {
+  display: none !important;
+}
+
+/* 11. hide_groups_discover */
+html[data-fl-facebook-hide-groups-discover] [aria-label*="Suggested groups" i]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-groups-discover] [data-pagelet*="GroupDiscover" i]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-groups-discover] [data-fl-fb-groups-discover="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 12. hide_sponsored_posts (opt-in — OFF by default) */
+html[data-fl-facebook-hide-sponsored-posts] [data-fl-fb-sponsored="true"]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-sponsored-posts] [data-pagelet="RightRail"] [aria-label="Sponsored"] {
+  display: none !important;
+}
+
+/* 13. hide_reaction_counts */
+html[data-fl-facebook-hide-reaction-counts] [aria-label*="See who reacted" i],
+html[data-fl-facebook-hide-reaction-counts] [data-testid="UFI2ReactionsCount"] {
+  display: none !important;
+}
+
+/* 14. hide_comment_counts */
+html[data-fl-facebook-hide-comment-counts] [data-testid="UFI2CommentsCount"],
+html[data-fl-facebook-hide-comment-counts] [data-testid="UFI2SharesCount"],
+html[data-fl-facebook-hide-comment-counts] [aria-label$=" comments" i][role="button"] {
+  display: none !important;
+}
+
+/* 15. hide_comments */
+html[data-fl-facebook-hide-comments] [aria-label*="Comment by" i],
+html[data-fl-facebook-hide-comments] [data-testid="UFI2CommentsList"],
+html[data-fl-facebook-hide-comments] form[aria-label*="Write a comment" i] {
+  display: none !important;
+}
+
+/* 16. Global blur_thumbnails modifier for Facebook */
+html[data-fl-global-blur-thumbnails] [data-pagelet*="FeedUnit"] img[src*="scontent"],
+html[data-fl-global-blur-thumbnails] [role="article"] a[href*="/photo"] img,
+html[data-fl-global-blur-thumbnails] [role="article"] a[href*="/videos"] img,
+html[data-fl-global-blur-thumbnails] [role="article"] [data-imgperflogname] {
+  filter: blur(12px) !important;
+  transition: filter 150ms ease;
+}

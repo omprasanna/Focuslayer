@@ -1,0 +1,108 @@
+/* FocusLayer — LinkedIn CSS Rules (mapped 1:1 to switchRegistry.ts) */
+
+/* 1. hide_news_feed (strictly preserves Jobs, Messaging, Notifications, Search, and Compose box) */
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] .scaffold-finite-scroll,
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-testid="main-feed"],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] main .feed-shared-update-v2 {
+  display: none !important;
+}
+
+/* 2. hide_feed_sort_algorithmic */
+html[data-fl-linkedin-hide-feed-sort-algorithmic] .feed-sort-dropdown,
+html[data-fl-linkedin-hide-feed-sort-algorithmic] button[aria-label*="Sort order" i],
+html[data-fl-linkedin-hide-feed-sort-algorithmic] [data-testid="feed-sort-dropdown"] {
+  display: none !important;
+}
+
+/* 3. hide_suggested_posts */
+html[data-fl-linkedin-hide-suggested-posts] [data-fl-li-suggested="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 4. hide_promoted_posts */
+html[data-fl-linkedin-hide-promoted-posts] [data-fl-li-promoted="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 5. hide_linkedin_news */
+html[data-fl-linkedin-hide-linkedin-news] #feed-news-module,
+html[data-fl-linkedin-hide-linkedin-news] .news-module,
+html[data-fl-linkedin-hide-linkedin-news] [data-testid="linkedin-news"],
+html[data-fl-linkedin-hide-linkedin-news] section[aria-label*="LinkedIn News" i] {
+  display: none !important;
+}
+
+/* 6. hide_puzzles */
+html[data-fl-linkedin-hide-puzzles] .games-entrypoints-module,
+html[data-fl-linkedin-hide-puzzles] [data-testid="linkedin-puzzles"],
+html[data-fl-linkedin-hide-puzzles] aside a[href*="/games/"],
+html[data-fl-linkedin-hide-puzzles] nav a[href*="/games/"] {
+  display: none !important;
+}
+
+/* 7. hide_people_also_viewed */
+html[data-fl-linkedin-hide-people-also-viewed] .pv-browsemap-section,
+html[data-fl-linkedin-hide-people-also-viewed] [data-testid="people-also-viewed"],
+html[data-fl-linkedin-hide-people-also-viewed] section[aria-label*="People also viewed" i] {
+  display: none !important;
+}
+
+/* 8. hide_right_rail_ads */
+html[data-fl-linkedin-hide-right-rail-ads] .ad-banner-container,
+html[data-fl-linkedin-hide-right-rail-ads] iframe[data-ad-banner],
+html[data-fl-linkedin-hide-right-rail-ads] [data-testid="right-rail-ad"] {
+  display: none !important;
+}
+
+/* 9. hide_premium_upsells */
+html[data-fl-linkedin-hide-premium-upsells] .premium-upsell-link,
+html[data-fl-linkedin-hide-premium-upsells] a[href*="/premium/"],
+html[data-fl-linkedin-hide-premium-upsells] .feed-identity-module__premium-upsell,
+html[data-fl-linkedin-hide-premium-upsells] [data-testid="premium-upsell"] {
+  display: none !important;
+}
+
+/* 10. hide_my_network_suggestions */
+html[data-fl-linkedin-hide-my-network-suggestions] .mn-discovery-section,
+html[data-fl-linkedin-hide-my-network-suggestions] .discover-sections-list,
+html[data-fl-linkedin-hide-my-network-suggestions] [data-testid="mynetwork-suggestions"],
+html[data-fl-linkedin-hide-my-network-suggestions] section[aria-label*="People you may know" i] {
+  display: none !important;
+}
+
+/* 11. hide_messaging_overlay (full /messaging/* page remains untouched) */
+html[data-fl-linkedin-hide-messaging-overlay] #msg-overlay,
+html[data-fl-linkedin-hide-messaging-overlay] .msg-overlay-list-bubble {
+  display: none !important;
+}
+
+/* 12. hide_reaction_counts */
+html[data-fl-linkedin-hide-reaction-counts] .social-details-social-counts__reactions-count,
+html[data-fl-linkedin-hide-reaction-counts] .social-details-social-counts__social-proof-text,
+html[data-fl-linkedin-hide-reaction-counts] [data-testid="reaction-count"] {
+  display: none !important;
+}
+
+/* 13. hide_comment_counts */
+html[data-fl-linkedin-hide-comment-counts] .social-details-social-counts__comments,
+html[data-fl-linkedin-hide-comment-counts] .social-details-social-counts__item--with-social-proof,
+html[data-fl-linkedin-hide-comment-counts] [data-testid="comment-count"] {
+  display: none !important;
+}
+
+/* 14. hide_follower_counts */
+html[data-fl-linkedin-hide-follower-counts] .feed-identity-module__stat,
+html[data-fl-linkedin-hide-follower-counts] .pv-top-card--list-bullet,
+html[data-fl-linkedin-hide-follower-counts] [data-testid="follower-count"] {
+  display: none !important;
+}
+
+/* 15. Global blur_thumbnails modifier for LinkedIn */
+html[data-fl-global-blur-thumbnails] .feed-shared-image__image,
+html[data-fl-global-blur-thumbnails] .update-components-image__image,
+html[data-fl-global-blur-thumbnails] .feed-shared-article__image,
+html[data-fl-global-blur-thumbnails] .feed-shared-linkedin-video .vjs-poster,
+html[data-fl-global-blur-thumbnails] .feed-shared-linkedin-video img {
+  filter: blur(12px) !important;
+  transition: filter 150ms ease;
+}

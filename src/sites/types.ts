@@ -35,6 +35,7 @@ export interface SiteProcessorContext {
     options: Omit<PlaceholderOptions, 'mediaGuard'>,
   ) => boolean;
   readonly silenceMedia: (root: ParentNode) => number;
+  readonly isMediaUserAllowed: (media: HTMLMediaElement) => boolean;
   readonly markCounted: (el: Element, ruleKey: string) => boolean;
   readonly recordHidden: (contentType: ContentType, count?: number) => void;
 }

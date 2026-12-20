@@ -30,6 +30,7 @@ import {
   restorePlaceholdersByRule,
 } from './placeholder.ts';
 import { createSpaRouter, type BlockedRedirectEvent } from './spaRouter.ts';
+import { createVisualModifiersController } from './visualModifiers.ts';
 
 const IGNORED_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.ANALYTICS,
@@ -70,6 +71,11 @@ export function createContentEngine(options: ContentEngineOptions) {
   });
 
   const mediaGuard = createMediaGuard({ doc });
+
+  const visualModifiers = createVisualModifiersController({
+    doc,
+    mediaGuard,
+  });
 
   const analyticsBuffer = createAnalyticsBuffer({
     doc,
@@ -220,6 +226,7 @@ export function createContentEngine(options: ContentEngineOptions) {
 
     // Also silence any newly mounted media inside hidden CSS / placeholder nodes
     mediaGuard.scanHiddenMedia(roots, activeHiddenSelectors);
+    visualModifiers.enforceOnRoots(roots);
 
     adapter.processDom?.({
       platform: adapter.platform,
@@ -231,6 +238,7 @@ export function createContentEngine(options: ContentEngineOptions) {
       collapseElement: (el, placeholderOpts) =>
         collapseWithPlaceholder(el, { ...placeholderOpts, mediaGuard }),
       silenceMedia: (root) => mediaGuard.silenceMediaInContainer(root),
+      isMediaUserAllowed: (media) => mediaGuard.isUserAllowed(media),
       markCounted: markElementCounted,
       recordHidden: (contentType, count = 1) => {
         analyticsBuffer.record({
@@ -272,8 +280,8 @@ export function createContentEngine(options: ContentEngineOptions) {
     // 2. Sync adapter route/state attributes
     adapter.onStateApplied?.({ doc, win, state: nextState });
 
-    // 3. Sync autoplay policy
-    mediaGuard.setStopAutoplay(nextState.visualModifiers.stopAutoplay);
+    // 3. Sync cross-platform visual & playback modifiers
+    visualModifiers.apply(nextState.visualModifiers);
 
     // 4. Re-evaluate active route against updated redirect rules
     spaRouter.updateState(nextState);
@@ -333,6 +341,7 @@ export function createContentEngine(options: ContentEngineOptions) {
     cssManager.hydrateFromSessionCache();
 
     mediaGuard.start();
+    visualModifiers.start();
     spaRouter.start();
     observer.registerProcessor('site-targets', processDomTargets);
     observer.start();
@@ -381,6 +390,7 @@ export function createContentEngine(options: ContentEngineOptions) {
 
     observer.stop();
     spaRouter.stop();
+    visualModifiers.destroy();
     mediaGuard.stop();
     analyticsBuffer.stop();
     restoreAllPlaceholders(doc, mediaGuard);
