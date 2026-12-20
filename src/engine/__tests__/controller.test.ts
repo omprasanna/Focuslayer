@@ -1,0 +1,207 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { broadcastToRuntime } from '../../messaging/bus.ts';
+import { youtubeStubAdapter } from '../../sites/stubAdapter.ts';
+import type { SiteAdapter } from '../../sites/types.ts';
+import {
+  BUILT_IN_PROFILE_IDS,
+  createStorageStore,
+} from '../../storage/index.ts';
+import { createContentEngine } from '../controller.ts';
+import { isCollapsedPlaceholder } from '../placeholder.ts';
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+describe('contentEngine live toggling integration', () => {
+  let store: ReturnType<typeof createStorageStore>;
+  let engine: ReturnType<typeof createContentEngine> | null = null;
+
+  beforeEach(async () => {
+    fakeBrowser.reset();
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+    document.documentElement.className = '';
+    sessionStorage.clear();
+    store = createStorageStore(fakeBrowser.storage.local);
+    await store.initializeStorage(new Date('2026-12-20T10:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    engine?.destroy();
+    engine = null;
+  });
+
+  it('collapses Shorts shelf & pauses video on STATE_UPDATED, then restores live on storage.onChanged', async () => {
+    const app = document.createElement('ytd-app');
+    const contents = document.createElement('div');
+    contents.id = 'contents';
+    const shelf = document.createElement('ytd-reel-shelf-renderer');
+    const inner = document.createElement('div');
+    const video = document.createElement('video');
+    const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {});
+    inner.appendChild(video);
+    shelf.appendChild(inner);
+    contents.appendChild(shelf);
+    app.appendChild(contents);
+    document.body.appendChild(app);
+
+    const sendAnalyticsBatch = vi.fn(async () => ({ ok: true, data: undefined }));
+
+    engine = createContentEngine({
+      adapter: youtubeStubAdapter,
+      storageStore: store,
+      throttleMs: 10,
+      sendAnalyticsBatch,
+    });
+
+    await engine.start();
+    await wait(50);
+
+    // Safe Defaults on fresh install -> Shorts visible
+    expect(
+      document.documentElement.hasAttribute('data-fl-youtube-hide-shorts-home'),
+    ).toBe(false);
+    expect(isCollapsedPlaceholder(shelf)).toBe(false);
+
+    // Enable User Mode via runtime STATE_UPDATED broadcast
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
+    const activeState = await store.getEffectiveState();
+    await broadcastToRuntime('STATE_UPDATED', { effectiveState: activeState });
+    await wait(60);
+
+    expect(
+      document.documentElement.hasAttribute('data-fl-youtube-hide-shorts-home'),
+    ).toBe(true);
+    expect(isCollapsedPlaceholder(shelf)).toBe(true);
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(video.muted).toBe(true);
+
+    // Toggle back to Safe Defaults via storage write (fires storage.onChanged)
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.DEFAULT);
+    await wait(80);
+
+    expect(
+      document.documentElement.hasAttribute('data-fl-youtube-hide-shorts-home'),
+    ).toBe(false);
+    expect(isCollapsedPlaceholder(shelf)).toBe(false);
+    expect(video.muted).toBe(false);
+
+    // Flushing on destroy sends buffered hidden-Shorts analytics
+    engine.destroy();
+    engine = null;
+    await wait(20);
+    expect(sendAnalyticsBatch).toHaveBeenCalledWith([
+      { platform: 'youtube', contentType: 'shorts', count: 1 },
+    ]);
+  });
+
+  it('silences non-placeholder media targets, counts once, and releases when toggled OFF', async () => {
+    const adapter: SiteAdapter = {
+      platform: 'youtube',
+      hostnames: ['youtube.com'],
+      containerSelectors: ['#feed'],
+      staticCss: '',
+      blockedRoutes: [],
+      domTargets: [
+        {
+          ruleKey: 'hide_shorts_home',
+          selector: '.shorts-card',
+          usePlaceholder: false,
+          contentType: 'shorts',
+          containsMedia: true,
+        },
+      ],
+    };
+
+    const feed = document.createElement('div');
+    feed.id = 'feed';
+    const card = document.createElement('div');
+    card.className = 'shorts-card';
+    const video = document.createElement('video');
+    video.muted = false;
+    vi.spyOn(video, 'pause').mockImplementation(() => {});
+    card.appendChild(video);
+    feed.appendChild(card);
+    document.body.appendChild(feed);
+
+    const sendAnalyticsBatch = vi.fn(async () => ({ ok: true, data: undefined }));
+    engine = createContentEngine({
+      adapter,
+      storageStore: store,
+      throttleMs: 10,
+      sendAnalyticsBatch,
+    });
+    await engine.start();
+
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
+    const activeState = await store.getEffectiveState();
+    engine.applyState(activeState);
+    await wait(50);
+
+    expect(video.muted).toBe(true);
+    expect(video.dataset.flMediaGuarded).toBe('true');
+
+    // Triggering another full scan must not double-count the card
+    engine.applyState(activeState);
+    await wait(50);
+
+    // Toggle OFF releases the guarded media
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.DEFAULT);
+    const offState = await store.getEffectiveState();
+    engine.applyState(offState);
+    expect(video.muted).toBe(false);
+    expect(video.dataset.flMediaGuarded).toBeUndefined();
+
+    engine.destroy();
+    engine = null;
+    await wait(20);
+    expect(sendAnalyticsBatch).toHaveBeenCalledWith([
+      { platform: 'youtube', contentType: 'shorts', count: 1 },
+    ]);
+  });
+
+  it('ignores fl:limits storage ticks and prevents stale initial state from overwriting newer broadcasts', async () => {
+    const getEffectiveSpy = vi.spyOn(store, 'getEffectiveState');
+    let resolveInitial:
+      | ((value: Awaited<ReturnType<typeof store.getEffectiveState>>) => void)
+      | undefined;
+    const staleState = await store.getEffectiveState();
+    getEffectiveSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
+    );
+
+    engine = createContentEngine({
+      adapter: youtubeStubAdapter,
+      storageStore: store,
+      throttleMs: 10,
+    });
+    const startPromise = engine.start();
+    await vi.waitFor(() => expect(resolveInitial).toBeDefined());
+
+    // Broadcast newer User Mode state while initial Safe Defaults fetch is still pending
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
+    const newerState = await store.getEffectiveState();
+    await broadcastToRuntime('STATE_UPDATED', { effectiveState: newerState });
+
+    // Resolve stale initial fetch afterwards -> must NOT overwrite User Mode
+    resolveInitial!(staleState);
+    await startPromise;
+    await wait(20);
+
+    expect(engine.getState()?.effectiveProfileId).toBe(
+      BUILT_IN_PROFILE_IDS.USER_MODE,
+    );
+
+    // fl:limits tick must NOT trigger store.getEffectiveState()
+    const callsBeforeLimitTick = getEffectiveSpy.mock.calls.length;
+    await store.incrementSiteUsage('youtube', 60);
+    await wait(40);
+    expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
+  });
+});
