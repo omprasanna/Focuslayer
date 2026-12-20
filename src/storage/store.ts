@@ -1,0 +1,1197 @@
+import { browser } from 'wxt/browser';
+import { z } from 'zod';
+import {
+  ANALYTICS_RETENTION_DAYS,
+  AnalyticsBatchEventSchema,
+  AnalyticsMapSchema,
+  CURRENT_SCHEMA_VERSION,
+  ContextProfileSchema,
+  DailySiteLimitSchema,
+  DailySiteLimitsMapSchema,
+  FocusLayerExportV1Schema,
+  FocusScheduleSchema,
+  FrictionLockConfigSchema,
+  GlobalSettingsSchema,
+  IntentionalityConfigSchema,
+  KeywordFilterSchema,
+  PLATFORM_IDS,
+  PlatformIdSchema,
+  STORAGE_KEYS,
+  WhitelistEntrySchema,
+  ZappedElementSchema,
+  createSafeRecordSchema,
+  type AnalyticsBatchEvent,
+  type AnalyticsDailyRollup,
+  type AnalyticsMap,
+  type ApiResponse,
+  type AppMode,
+  type ContentType,
+  type ContextProfile,
+  type DailySiteLimit,
+  type DailySiteLimitsMap,
+  type EffectiveState,
+  type FocusLayerExportV1,
+  type FocusSchedule,
+  type GlobalSettings,
+  type KeywordFilter,
+  type PlatformId,
+  type StorageKey,
+  type StorageSchemaMap,
+  type WhitelistEntry,
+  type ZappedElement,
+} from '../types/index.ts';
+import {
+  BUILT_IN_PROFILE_IDS,
+  createBuiltInProfiles,
+  createDefaultDailyLimits,
+  createDefaultGlobalSettings,
+  createDefaultStorageState,
+  getLocalDateKey,
+} from './defaults.ts';
+import { isValidPlatformRuleKey } from './switchRegistry.ts';
+
+// ---------------------------------------------------------------------------
+// Storage Area Abstraction (testable with fakeBrowser or custom mocks)
+// ---------------------------------------------------------------------------
+
+export interface StorageAreaLike {
+  get(keys?: string | string[] | null): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(keys: string | string[]): Promise<void>;
+}
+
+export interface ValidationIssue {
+  path: string;
+  message: string;
+}
+
+export type ValidationResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; issues: ValidationIssue[] };
+
+export type ImportConfigResult =
+  | { ok: true; data: { importedAt: string } }
+  | {
+      ok: false;
+      error: 'INVALID_PAYLOAD' | 'STORAGE_ERROR';
+      message: string;
+      issues?: ValidationIssue[];
+    };
+
+export interface MigrationResult {
+  migrated: StorageSchemaMap;
+  fromVersion: number;
+  toVersion: number;
+  didMigrate: boolean;
+}
+
+const ALL_STORAGE_KEYS: readonly StorageKey[] = Object.values(STORAGE_KEYS);
+const BUILT_IN_PROFILE_ID_SET = new Set<string>(
+  Object.values(BUILT_IN_PROFILE_IDS),
+);
+
+function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(record, key)
+    ? record[key]
+    : undefined;
+}
+
+const ProfilesRecordSchema = createSafeRecordSchema(
+  ContextProfileSchema,
+).superRefine((profiles, ctx) => {
+    for (const [key, profile] of Object.entries(profiles)) {
+      if (profile.id !== key) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key, 'id'],
+          message: `Profile id '${profile.id}' must match map key '${key}'`,
+        });
+      }
+    }
+  });
+const SchedulesArraySchema = z.array(FocusScheduleSchema);
+const KeywordsArraySchema = z.array(KeywordFilterSchema);
+const WhitelistArraySchema = z.array(WhitelistEntrySchema);
+const ZappedArraySchema = z.array(ZappedElementSchema);
+
+// Standard time-saved heuristic (seconds per blocked item)
+const ESTIMATED_SECONDS_BY_CONTENT_TYPE: Record<ContentType, number> = {
+  shorts: 45,
+  reels: 45,
+  stories: 20,
+  ads: 10,
+  recommendations: 30,
+  keywords: 15,
+  zapped: 10,
+  redirect: 120,
+};
+
+// ---------------------------------------------------------------------------
+// Pure Helpers: Dates, Schedule Matching, Validation & Migration
+// ---------------------------------------------------------------------------
+
+function parseTimeToMinutes(hhmm: string): number {
+  const [hoursStr = '0', minsStr = '0'] = hhmm.split(':');
+  return Number(hoursStr) * 60 + Number(minsStr);
+}
+
+function getCutoffDateKey(now: Date, retentionDays: number): string {
+  const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  cutoff.setDate(cutoff.getDate() - retentionDays);
+  return getLocalDateKey(cutoff);
+}
+
+function pruneAnalyticsMap(
+  analytics: AnalyticsMap,
+  now: Date = new Date(),
+  retentionDays: number = ANALYTICS_RETENTION_DAYS,
+): AnalyticsMap {
+  const cutoffKey = getCutoffDateKey(now, retentionDays);
+  const pruned: AnalyticsMap = {};
+
+  for (const [key, entry] of Object.entries(analytics)) {
+    if (entry.dateKey >= cutoffKey) {
+      pruned[key] = entry;
+    }
+  }
+
+  return pruned;
+}
+
+function isScheduleActiveAt(schedule: FocusSchedule, now: Date): boolean {
+  if (!schedule.enabled) return false;
+
+  const currentDay = now.getDay();
+  const prevDay = (currentDay + 6) % 7;
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  const startMinutes = parseTimeToMinutes(schedule.startTime);
+  const endMinutes = parseTimeToMinutes(schedule.endTime);
+
+  if (startMinutes === endMinutes) {
+    // Full 24-hour window on scheduled days
+    return schedule.daysOfWeek.includes(currentDay);
+  }
+
+  if (startMinutes < endMinutes) {
+    // Same-day window: [start, end)
+    return (
+      schedule.daysOfWeek.includes(currentDay) &&
+      nowMinutes >= startMinutes &&
+      nowMinutes < endMinutes
+    );
+  }
+
+  // Overnight window (e.g. 22:00 -> 06:00)
+  return (
+    (schedule.daysOfWeek.includes(currentDay) && nowMinutes >= startMinutes) ||
+    (schedule.daysOfWeek.includes(prevDay) && nowMinutes < endMinutes)
+  );
+}
+
+function formatZodIssues(issues: readonly z.core.$ZodIssue[]): ValidationIssue[] {
+  return issues.map((issue) => ({
+    path: issue.path.length > 0 ? issue.path.map(String).join('.') : '(root)',
+    message: issue.message,
+  }));
+}
+
+function normalizeRecord<T>(
+  raw: unknown,
+  schema: z.ZodType<T>,
+  fallback: T,
+): { value: T; usedFallback: boolean } {
+  if (raw === undefined) {
+    return { value: fallback, usedFallback: true };
+  }
+  const parsed = schema.safeParse(raw);
+  if (parsed.success) {
+    return { value: parsed.data, usedFallback: false };
+  }
+  return { value: fallback, usedFallback: true };
+}
+
+function isFrictionCurrentlyLocked(
+  settings: GlobalSettings,
+  nowMs: number,
+): boolean {
+  const { pinHash, cooldownSeconds, phraseLockEnabled, unlockedUntil } =
+    settings.frictionLock;
+  const hasLockMechanism =
+    pinHash !== null || cooldownSeconds > 0 || phraseLockEnabled;
+
+  if (!hasLockMechanism) return false;
+  if (unlockedUntil !== null && unlockedUntil > nowMs) return false;
+  return true;
+}
+
+/**
+ * Schema migration registry for future versions (keyed by target version).
+ */
+const MIGRATIONS: ReadonlyArray<{
+  toVersion: number;
+  migrate: (state: StorageSchemaMap, now: Date) => StorageSchemaMap;
+}> = [];
+
+/**
+ * Migrates raw `browser.storage.local` data (including missing or legacy v0
+ * records) into a strictly validated v1 `StorageSchemaMap`.
+ */
+export function migrateRawStorage(
+  raw: Record<string, unknown>,
+  now: Date = new Date(),
+): MigrationResult {
+  const defaults = createDefaultStorageState(now);
+  const timestamp = now.toISOString();
+  const dateKey = getLocalDateKey(now);
+
+  const rawSettings = raw[STORAGE_KEYS.SETTINGS];
+  const rawVersion =
+    typeof rawSettings === 'object' &&
+    rawSettings !== null &&
+    'schemaVersion' in rawSettings &&
+    typeof rawSettings.schemaVersion === 'number'
+      ? rawSettings.schemaVersion
+      : 0;
+
+  let didMigrate = rawVersion < CURRENT_SCHEMA_VERSION;
+
+  // Settings (also gracefully upgrades partial/v0 settings objects)
+  let settings: GlobalSettings;
+  const parsedSettings = GlobalSettingsSchema.safeParse(rawSettings);
+  if (parsedSettings.success) {
+    settings = parsedSettings.data;
+    if (settings.schemaVersion < CURRENT_SCHEMA_VERSION) {
+      settings = {
+        ...settings,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        updatedAt: timestamp,
+      };
+      didMigrate = true;
+    }
+  } else {
+    didMigrate = true;
+    if (typeof rawSettings === 'object' && rawSettings !== null) {
+      const legacy = rawSettings as Record<string, unknown>;
+      const activeMode =
+        legacy['activeMode'] === 'CREATOR' ? 'CREATOR' : 'USER';
+      const activeProfileId =
+        typeof legacy['activeProfileId'] === 'string' &&
+        legacy['activeProfileId'].length > 0
+          ? legacy['activeProfileId']
+          : legacy['activeProfileId'] === null
+            ? null
+            : BUILT_IN_PROFILE_IDS.DEFAULT;
+
+      const parsedIntentionality = IntentionalityConfigSchema.safeParse(
+        legacy['intentionality'],
+      );
+      const parsedFrictionLock = FrictionLockConfigSchema.safeParse(
+        legacy['frictionLock'],
+      );
+
+      settings = {
+        ...defaults[STORAGE_KEYS.SETTINGS],
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        activeMode,
+        activeProfileId,
+        intentionality: parsedIntentionality.success
+          ? parsedIntentionality.data
+          : defaults[STORAGE_KEYS.SETTINGS].intentionality,
+        frictionLock: parsedFrictionLock.success
+          ? parsedFrictionLock.data
+          : defaults[STORAGE_KEYS.SETTINGS].frictionLock,
+        updatedAt: timestamp,
+      };
+    } else {
+      settings = defaults[STORAGE_KEYS.SETTINGS];
+    }
+  }
+
+  // Profiles — ensure all built-in profiles are present while preserving valid custom ones
+  const builtIns = createBuiltInProfiles(timestamp);
+  const rawProfiles = raw[STORAGE_KEYS.PROFILES];
+  const validProfiles: Record<string, ContextProfile> = {};
+
+  if (
+    typeof rawProfiles === 'object' &&
+    rawProfiles !== null &&
+    !Array.isArray(rawProfiles)
+  ) {
+    for (const [key, value] of Object.entries(rawProfiles)) {
+      const parsed = ContextProfileSchema.safeParse(value);
+      if (!parsed.success || parsed.data.id !== key) {
+        didMigrate = true;
+        continue;
+      }
+      if (BUILT_IN_PROFILE_ID_SET.has(key) && !parsed.data.isBuiltIn) {
+        validProfiles[key] = { ...parsed.data, isBuiltIn: true };
+        didMigrate = true;
+      } else {
+        validProfiles[key] = parsed.data;
+      }
+    }
+  } else {
+    didMigrate = true;
+  }
+
+  const profiles: Record<string, ContextProfile> = {
+    ...builtIns,
+    ...validProfiles,
+  };
+  if (Object.keys(profiles).length !== Object.keys(validProfiles).length) {
+    didMigrate = true;
+  }
+
+  // Ensure activeProfileId points to an existing profile (or null)
+  if (
+    settings.activeProfileId !== null &&
+    !Object.prototype.hasOwnProperty.call(profiles, settings.activeProfileId)
+  ) {
+    settings = {
+      ...settings,
+      activeProfileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+      updatedAt: timestamp,
+    };
+    didMigrate = true;
+  }
+
+  // Schedules (repair any dangling profileId references)
+  const schedulesNorm = normalizeRecord(
+    raw[STORAGE_KEYS.SCHEDULES],
+    SchedulesArraySchema,
+    defaults[STORAGE_KEYS.SCHEDULES],
+  );
+  if (schedulesNorm.usedFallback) didMigrate = true;
+
+  const schedules = schedulesNorm.value.map((schedule) => {
+    if (!Object.prototype.hasOwnProperty.call(profiles, schedule.profileId)) {
+      didMigrate = true;
+      return {
+        ...schedule,
+        profileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+        enabled: false,
+      };
+    }
+    return schedule;
+  });
+
+  // Daily Limits (reset stale dates automatically)
+  const limitsNorm = normalizeRecord(
+    raw[STORAGE_KEYS.LIMITS],
+    DailySiteLimitsMapSchema,
+    createDefaultDailyLimits(dateKey),
+  );
+  if (limitsNorm.usedFallback) didMigrate = true;
+
+  const limits: DailySiteLimitsMap = { ...limitsNorm.value };
+  for (const platform of PLATFORM_IDS) {
+    const entry = limits[platform];
+    if (entry.lastResetDate !== dateKey) {
+      limits[platform] = {
+        ...entry,
+        usedSecondsToday: 0,
+        lastResetDate: dateKey,
+      };
+      didMigrate = true;
+    }
+  }
+
+  // Keywords, Whitelist, Zapped
+  const keywordsNorm = normalizeRecord(
+    raw[STORAGE_KEYS.KEYWORDS],
+    KeywordsArraySchema,
+    defaults[STORAGE_KEYS.KEYWORDS],
+  );
+  if (keywordsNorm.usedFallback) didMigrate = true;
+
+  const whitelistNorm = normalizeRecord(
+    raw[STORAGE_KEYS.WHITELIST],
+    WhitelistArraySchema,
+    defaults[STORAGE_KEYS.WHITELIST],
+  );
+  if (whitelistNorm.usedFallback) didMigrate = true;
+
+  const zappedNorm = normalizeRecord(
+    raw[STORAGE_KEYS.ZAPPED],
+    ZappedArraySchema,
+    defaults[STORAGE_KEYS.ZAPPED],
+  );
+  if (zappedNorm.usedFallback) didMigrate = true;
+
+  // Analytics (prune entries older than 84 days)
+  const analyticsNorm = normalizeRecord(
+    raw[STORAGE_KEYS.ANALYTICS],
+    AnalyticsMapSchema,
+    defaults[STORAGE_KEYS.ANALYTICS],
+  );
+  if (analyticsNorm.usedFallback) didMigrate = true;
+
+  const prunedAnalytics = pruneAnalyticsMap(analyticsNorm.value, now);
+  if (
+    Object.keys(prunedAnalytics).length !==
+    Object.keys(analyticsNorm.value).length
+  ) {
+    didMigrate = true;
+  }
+
+  let migrated: StorageSchemaMap = {
+    [STORAGE_KEYS.SETTINGS]: settings,
+    [STORAGE_KEYS.PROFILES]: profiles,
+    [STORAGE_KEYS.SCHEDULES]: schedules,
+    [STORAGE_KEYS.LIMITS]: limits,
+    [STORAGE_KEYS.KEYWORDS]: keywordsNorm.value,
+    [STORAGE_KEYS.WHITELIST]: whitelistNorm.value,
+    [STORAGE_KEYS.ZAPPED]: zappedNorm.value,
+    [STORAGE_KEYS.ANALYTICS]: prunedAnalytics,
+  };
+
+  for (const step of MIGRATIONS) {
+    if (rawVersion < step.toVersion) {
+      migrated = step.migrate(migrated, now);
+      didMigrate = true;
+    }
+  }
+
+  return {
+    migrated,
+    fromVersion: rawVersion,
+    toVersion: CURRENT_SCHEMA_VERSION,
+    didMigrate,
+  };
+}
+
+/**
+ * Validates an untrusted JSON import payload strictly through Zod before
+ * mutating `browser.storage.local`.
+ */
+export function validateImportPayload(
+  payload: unknown,
+): ValidationResult<FocusLayerExportV1> {
+  const parsed = FocusLayerExportV1Schema.safeParse(payload);
+  if (parsed.success) {
+    return { ok: true, data: parsed.data };
+  }
+  return {
+    ok: false,
+    issues: formatZodIssues(parsed.error.issues),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Repository Factory
+// ---------------------------------------------------------------------------
+
+export function createStorageStore(
+  storageArea: StorageAreaLike = browser.storage.local,
+) {
+  async function readValidatedKey<K extends StorageKey>(
+    key: K,
+    schema: z.ZodType<StorageSchemaMap[K]>,
+    fallback: StorageSchemaMap[K],
+  ): Promise<StorageSchemaMap[K]> {
+    const raw = await storageArea.get(key);
+    const parsed = schema.safeParse(raw[key]);
+    if (parsed.success) {
+      return parsed.data;
+    }
+    return fallback;
+  }
+
+  async function writeKey<K extends StorageKey>(
+    key: K,
+    value: StorageSchemaMap[K],
+  ): Promise<void> {
+    await storageArea.set({ [key]: value });
+  }
+
+  async function initializeStorage(
+    now: Date = new Date(),
+  ): Promise<StorageSchemaMap> {
+    const raw = await storageArea.get([...ALL_STORAGE_KEYS]);
+    const { migrated, didMigrate } = migrateRawStorage(raw, now);
+
+    const hasMissingKey = ALL_STORAGE_KEYS.some(
+      (key) => raw[key] === undefined,
+    );
+    if (didMigrate || hasMissingKey) {
+      await storageArea.set({ ...migrated });
+    }
+
+    return migrated;
+  }
+
+  // --- Settings ---
+
+  async function getSettings(): Promise<GlobalSettings> {
+    return readValidatedKey(
+      STORAGE_KEYS.SETTINGS,
+      GlobalSettingsSchema,
+      createDefaultGlobalSettings(),
+    );
+  }
+
+  async function saveSettings(settings: GlobalSettings): Promise<GlobalSettings> {
+    const parsed = GlobalSettingsSchema.parse(settings);
+    await writeKey(STORAGE_KEYS.SETTINGS, parsed);
+    return parsed;
+  }
+
+  async function setMode(mode: AppMode): Promise<GlobalSettings> {
+    const settings = await getSettings();
+    const updated: GlobalSettings = {
+      ...settings,
+      activeMode: mode,
+      updatedAt: new Date().toISOString(),
+    };
+    return saveSettings(updated);
+  }
+
+  // --- Profiles ---
+
+  async function getProfiles(): Promise<Record<string, ContextProfile>> {
+    return readValidatedKey(
+      STORAGE_KEYS.PROFILES,
+      ProfilesRecordSchema,
+      createBuiltInProfiles(),
+    );
+  }
+
+  async function getProfile(
+    profileId: string,
+  ): Promise<ContextProfile | undefined> {
+    const profiles = await getProfiles();
+    return getOwn(profiles, profileId);
+  }
+
+  async function upsertProfile(
+    profile: ContextProfile,
+  ): Promise<ContextProfile> {
+    const parsed = ContextProfileSchema.parse({
+      ...profile,
+      isBuiltIn: BUILT_IN_PROFILE_ID_SET.has(profile.id)
+        ? true
+        : profile.isBuiltIn,
+      updatedAt: new Date().toISOString(),
+    });
+    const profiles = await getProfiles();
+    profiles[parsed.id] = parsed;
+    await writeKey(STORAGE_KEYS.PROFILES, profiles);
+    return parsed;
+  }
+
+  async function deleteProfile(profileId: string): Promise<ApiResponse<void>> {
+    const profiles = await getProfiles();
+    const target = getOwn(profiles, profileId);
+    if (!target) {
+      return {
+        ok: false,
+        error: 'PROFILE_NOT_FOUND',
+        message: `Profile '${profileId}' does not exist.`,
+      };
+    }
+    if (target.isBuiltIn || BUILT_IN_PROFILE_ID_SET.has(profileId)) {
+      return {
+        ok: false,
+        error: 'INVALID_PAYLOAD',
+        message: `Built-in profile '${profileId}' cannot be deleted.`,
+      };
+    }
+
+    delete profiles[profileId];
+    await writeKey(STORAGE_KEYS.PROFILES, profiles);
+
+    // Cascade: reassign and disable any schedules referencing the deleted profile
+    const schedules = await getSchedules();
+    let schedulesChanged = false;
+    const updatedSchedules = schedules.map((schedule) => {
+      if (schedule.profileId === profileId) {
+        schedulesChanged = true;
+        return {
+          ...schedule,
+          profileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+          enabled: false,
+        };
+      }
+      return schedule;
+    });
+    if (schedulesChanged) {
+      await writeKey(STORAGE_KEYS.SCHEDULES, updatedSchedules);
+    }
+
+    // Cascade: fallback activeProfileId to 'default'
+    const settings = await getSettings();
+    if (settings.activeProfileId === profileId) {
+      await saveSettings({
+        ...settings,
+        activeProfileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+        activeMode: 'USER',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    return { ok: true, data: undefined };
+  }
+
+  async function activateProfile(
+    profileId: string,
+  ): Promise<ApiResponse<GlobalSettings>> {
+    const profiles = await getProfiles();
+    const target = getOwn(profiles, profileId);
+    if (!target) {
+      return {
+        ok: false,
+        error: 'PROFILE_NOT_FOUND',
+        message: `Profile '${profileId}' was not found.`,
+      };
+    }
+
+    const settings = await getSettings();
+    const updated = await saveSettings({
+      ...settings,
+      activeProfileId: target.id,
+      activeMode: target.baseMode,
+      updatedAt: new Date().toISOString(),
+    });
+    return { ok: true, data: updated };
+  }
+
+  async function updateRule(
+    profileId: string,
+    platform: PlatformId,
+    ruleKey: string,
+    enabled: boolean,
+  ): Promise<ApiResponse<ContextProfile>> {
+    if (!isValidPlatformRuleKey(platform, ruleKey)) {
+      return {
+        ok: false,
+        error: 'INVALID_PAYLOAD',
+        message: `Unknown rule key '${ruleKey}' for platform '${platform}'.`,
+      };
+    }
+
+    const profiles = await getProfiles();
+    const profile = getOwn(profiles, profileId);
+    if (!profile) {
+      return {
+        ok: false,
+        error: 'PROFILE_NOT_FOUND',
+        message: `Profile '${profileId}' was not found.`,
+      };
+    }
+
+    const updated: ContextProfile = {
+      ...profile,
+      rules: {
+        ...profile.rules,
+        [platform]: {
+          ...profile.rules[platform],
+          [ruleKey]: enabled,
+        },
+      },
+      updatedAt: new Date().toISOString(),
+    };
+
+    profiles[profileId] = updated;
+    await writeKey(STORAGE_KEYS.PROFILES, profiles);
+    return { ok: true, data: updated };
+  }
+
+  // --- Schedules ---
+
+  async function getSchedules(): Promise<FocusSchedule[]> {
+    return readValidatedKey(STORAGE_KEYS.SCHEDULES, SchedulesArraySchema, []);
+  }
+
+  async function upsertSchedule(
+    schedule: FocusSchedule,
+  ): Promise<FocusSchedule[]> {
+    const parsed = FocusScheduleSchema.parse(schedule);
+    const [profiles, schedules] = await Promise.all([
+      getProfiles(),
+      getSchedules(),
+    ]);
+    if (!getOwn(profiles, parsed.profileId)) {
+      throw new Error(`Referenced profile '${parsed.profileId}' does not exist.`);
+    }
+    const index = schedules.findIndex((item) => item.id === parsed.id);
+    if (index >= 0) {
+      schedules[index] = parsed;
+    } else {
+      schedules.push(parsed);
+    }
+    await writeKey(STORAGE_KEYS.SCHEDULES, schedules);
+    return schedules;
+  }
+
+  async function deleteSchedule(scheduleId: string): Promise<FocusSchedule[]> {
+    const schedules = await getSchedules();
+    const next = schedules.filter((item) => item.id !== scheduleId);
+    await writeKey(STORAGE_KEYS.SCHEDULES, next);
+    return next;
+  }
+
+  // --- Daily Site Limits ---
+
+  async function getLimits(now: Date = new Date()): Promise<DailySiteLimitsMap> {
+    return readValidatedKey(
+      STORAGE_KEYS.LIMITS,
+      DailySiteLimitsMapSchema,
+      createDefaultDailyLimits(getLocalDateKey(now)),
+    );
+  }
+
+  async function resetStaleDailyLimits(
+    now: Date = new Date(),
+  ): Promise<DailySiteLimitsMap> {
+    const dateKey = getLocalDateKey(now);
+    const limits = await getLimits(now);
+    let changed = false;
+
+    const next: DailySiteLimitsMap = { ...limits };
+    for (const platform of PLATFORM_IDS) {
+      const entry = next[platform];
+      if (entry.lastResetDate !== dateKey) {
+        next[platform] = {
+          ...entry,
+          usedSecondsToday: 0,
+          lastResetDate: dateKey,
+        };
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await writeKey(STORAGE_KEYS.LIMITS, next);
+    }
+    return next;
+  }
+
+  async function updateSiteLimit(
+    platform: PlatformId,
+    dailyLimitMinutes: number,
+    enabled: boolean,
+    now: Date = new Date(),
+  ): Promise<DailySiteLimit> {
+    const validPlatform = PlatformIdSchema.parse(platform);
+    const limits = await resetStaleDailyLimits(now);
+    const updated: DailySiteLimit = DailySiteLimitSchema.parse({
+      ...limits[validPlatform],
+      platform: validPlatform,
+      dailyLimitMinutes,
+      enabled,
+    });
+    const next: DailySiteLimitsMap = {
+      ...limits,
+      [validPlatform]: updated,
+    };
+    await writeKey(STORAGE_KEYS.LIMITS, next);
+    return updated;
+  }
+
+  async function incrementSiteUsage(
+    platform: PlatformId,
+    deltaSeconds: number,
+    now: Date = new Date(),
+  ): Promise<DailySiteLimit> {
+    const validPlatform = PlatformIdSchema.parse(platform);
+    const safeDelta = Number.isFinite(deltaSeconds)
+      ? Math.max(0, Math.floor(deltaSeconds))
+      : 0;
+    const limits = await resetStaleDailyLimits(now);
+    const current = limits[validPlatform];
+    const updated: DailySiteLimit = {
+      ...current,
+      usedSecondsToday: current.usedSecondsToday + safeDelta,
+    };
+    const next: DailySiteLimitsMap = {
+      ...limits,
+      [validPlatform]: updated,
+    };
+    await writeKey(STORAGE_KEYS.LIMITS, next);
+    return updated;
+  }
+
+  // --- Keywords, Whitelist, Zapped Elements ---
+
+  async function getKeywords(): Promise<KeywordFilter[]> {
+    return readValidatedKey(STORAGE_KEYS.KEYWORDS, KeywordsArraySchema, []);
+  }
+
+  async function saveKeywords(
+    keywords: KeywordFilter[],
+  ): Promise<KeywordFilter[]> {
+    const parsed = KeywordsArraySchema.parse(keywords);
+    await writeKey(STORAGE_KEYS.KEYWORDS, parsed);
+    return parsed;
+  }
+
+  async function getWhitelist(): Promise<WhitelistEntry[]> {
+    return readValidatedKey(STORAGE_KEYS.WHITELIST, WhitelistArraySchema, []);
+  }
+
+  async function saveWhitelist(
+    entries: WhitelistEntry[],
+  ): Promise<WhitelistEntry[]> {
+    const parsed = WhitelistArraySchema.parse(entries);
+    await writeKey(STORAGE_KEYS.WHITELIST, parsed);
+    return parsed;
+  }
+
+  async function getZappedElements(): Promise<ZappedElement[]> {
+    return readValidatedKey(STORAGE_KEYS.ZAPPED, ZappedArraySchema, []);
+  }
+
+  async function saveZappedElements(
+    entries: ZappedElement[],
+  ): Promise<ZappedElement[]> {
+    const parsed = ZappedArraySchema.parse(entries);
+    await writeKey(STORAGE_KEYS.ZAPPED, parsed);
+    return parsed;
+  }
+
+  async function addZappedElement(input: {
+    platform: PlatformId;
+    hostname: string;
+    cssSelector: string;
+    label: string;
+  }): Promise<ZappedElement> {
+    const entry: ZappedElement = ZappedElementSchema.parse({
+      id: crypto.randomUUID(),
+      platform: input.platform,
+      hostname: input.hostname,
+      cssSelector: input.cssSelector,
+      label: input.label,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+    });
+    const list = await getZappedElements();
+    list.push(entry);
+    await writeKey(STORAGE_KEYS.ZAPPED, list);
+    return entry;
+  }
+
+  // --- Analytics (12-week / 84-day rolling window) ---
+
+  async function getAnalytics(): Promise<AnalyticsMap> {
+    return readValidatedKey(STORAGE_KEYS.ANALYTICS, AnalyticsMapSchema, {});
+  }
+
+  async function recordAnalyticsBatch(
+    events: readonly AnalyticsBatchEvent[],
+    now: Date = new Date(),
+  ): Promise<AnalyticsMap> {
+    const parsedEvents = z.array(AnalyticsBatchEventSchema).parse(events);
+    const dateKey = getLocalDateKey(now);
+    const rawCurrent = await getAnalytics();
+    const current = pruneAnalyticsMap(rawCurrent, now);
+    let changed =
+      Object.keys(current).length !== Object.keys(rawCurrent).length;
+
+    for (const event of parsedEvents) {
+      if (event.count <= 0) continue;
+      changed = true;
+
+      const id = `${dateKey}:${event.platform}:${event.contentType}`;
+      const existing: AnalyticsDailyRollup = current[id] ?? {
+        id,
+        dateKey,
+        platform: event.platform,
+        contentType: event.contentType,
+        hiddenCount: 0,
+        redirectsBlocked: 0,
+        estimatedSecondsSaved: 0,
+      };
+
+      const isRedirect = event.isRedirect === true || event.contentType === 'redirect';
+      const secondsPerItem =
+        ESTIMATED_SECONDS_BY_CONTENT_TYPE[event.contentType];
+
+      current[id] = {
+        ...existing,
+        hiddenCount: existing.hiddenCount + (isRedirect ? 0 : event.count),
+        redirectsBlocked:
+          existing.redirectsBlocked + (isRedirect ? event.count : 0),
+        estimatedSecondsSaved:
+          existing.estimatedSecondsSaved + event.count * secondsPerItem,
+      };
+    }
+
+    if (changed) {
+      await writeKey(STORAGE_KEYS.ANALYTICS, current);
+    }
+    return current;
+  }
+
+  async function pruneExpiredAnalytics(
+    now: Date = new Date(),
+  ): Promise<AnalyticsMap> {
+    const current = await getAnalytics();
+    const pruned = pruneAnalyticsMap(current, now);
+    if (Object.keys(pruned).length !== Object.keys(current).length) {
+      await writeKey(STORAGE_KEYS.ANALYTICS, pruned);
+    }
+    return pruned;
+  }
+
+  // --- Effective State Resolver ---
+
+  async function getEffectiveState(options?: {
+    now?: Date;
+  }): Promise<EffectiveState> {
+    const now = options?.now ?? new Date();
+    const [settings, profiles, schedules, keywords, whitelist, zapped, limits] =
+      await Promise.all([
+        getSettings(),
+        getProfiles(),
+        getSchedules(),
+        getKeywords(),
+        getWhitelist(),
+        getZappedElements(),
+        resetStaleDailyLimits(now),
+      ]);
+
+    const matchingSchedule = schedules.find(
+      (schedule) =>
+        isScheduleActiveAt(schedule, now) &&
+        Object.prototype.hasOwnProperty.call(profiles, schedule.profileId),
+    );
+
+    const fallbackProfile =
+      getOwn(profiles, BUILT_IN_PROFILE_IDS.DEFAULT) ??
+      createBuiltInProfiles(now.toISOString())[BUILT_IN_PROFILE_IDS.DEFAULT]!;
+
+    const baseProfileId =
+      matchingSchedule?.profileId ??
+      settings.activeProfileId ??
+      BUILT_IN_PROFILE_IDS.DEFAULT;
+
+    const effectiveProfile = getOwn(profiles, baseProfileId) ?? fallbackProfile;
+
+    return {
+      activeMode: matchingSchedule
+        ? effectiveProfile.baseMode
+        : settings.activeMode,
+      activeProfileId: settings.activeProfileId,
+      effectiveProfileId: effectiveProfile.id,
+      activeScheduleName: matchingSchedule?.name ?? null,
+      visualModifiers: effectiveProfile.visualModifiers,
+      defaultRedirects: effectiveProfile.defaultRedirects,
+      rules: effectiveProfile.rules,
+      keywords,
+      whitelist,
+      zapped,
+      limits,
+      intentionality: settings.intentionality,
+      isFrictionLocked: isFrictionCurrentlyLocked(settings, now.getTime()),
+      unlockedUntil: settings.frictionLock.unlockedUntil,
+    };
+  }
+
+  // --- JSON Export / Import ---
+
+  async function exportConfig(options?: {
+    includeAnalytics?: boolean;
+    now?: Date;
+  }): Promise<FocusLayerExportV1> {
+    const now = options?.now ?? new Date();
+    const [settings, profiles, schedules, limits, keywords, whitelist, zapped] =
+      await Promise.all([
+        getSettings(),
+        getProfiles(),
+        getSchedules(),
+        getLimits(now),
+        getKeywords(),
+        getWhitelist(),
+        getZappedElements(),
+      ]);
+
+    const { frictionLock, ...settingsWithoutLock } = settings;
+
+    const exportedLimits: FocusLayerExportV1['data']['limits'] = {
+      youtube: {
+        platform: 'youtube',
+        dailyLimitMinutes: limits.youtube.dailyLimitMinutes,
+        enabled: limits.youtube.enabled,
+      },
+      facebook: {
+        platform: 'facebook',
+        dailyLimitMinutes: limits.facebook.dailyLimitMinutes,
+        enabled: limits.facebook.enabled,
+      },
+      instagram: {
+        platform: 'instagram',
+        dailyLimitMinutes: limits.instagram.dailyLimitMinutes,
+        enabled: limits.instagram.enabled,
+      },
+      x: {
+        platform: 'x',
+        dailyLimitMinutes: limits.x.dailyLimitMinutes,
+        enabled: limits.x.enabled,
+      },
+      reddit: {
+        platform: 'reddit',
+        dailyLimitMinutes: limits.reddit.dailyLimitMinutes,
+        enabled: limits.reddit.enabled,
+      },
+      linkedin: {
+        platform: 'linkedin',
+        dailyLimitMinutes: limits.linkedin.dailyLimitMinutes,
+        enabled: limits.linkedin.enabled,
+      },
+      tiktok: {
+        platform: 'tiktok',
+        dailyLimitMinutes: limits.tiktok.dailyLimitMinutes,
+        enabled: limits.tiktok.enabled,
+      },
+    };
+
+    const envelope: FocusLayerExportV1 = {
+      app: 'FocusLayer',
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      exportedAt: now.toISOString(),
+      data: {
+        settings: {
+          ...settingsWithoutLock,
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+          frictionLock: {
+            cooldownSeconds: frictionLock.cooldownSeconds,
+            phraseLockEnabled: frictionLock.phraseLockEnabled,
+          },
+        },
+        profiles,
+        schedules,
+        limits: exportedLimits,
+        keywords,
+        whitelist,
+        zapped,
+        ...(options?.includeAnalytics
+          ? { analytics: await getAnalytics() }
+          : {}),
+      },
+    };
+
+    return FocusLayerExportV1Schema.parse(envelope);
+  }
+
+  async function importConfig(
+    payload: unknown,
+    now: Date = new Date(),
+  ): Promise<ImportConfigResult> {
+    const validation = validateImportPayload(payload);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        error: 'INVALID_PAYLOAD',
+        message: 'Import payload failed schema validation.',
+        issues: validation.issues,
+      };
+    }
+
+    const importedAt = now.toISOString();
+    const dateKey = getLocalDateKey(now);
+    const { data } = validation.data;
+
+    try {
+      // Preserve existing local PIN hash; never carry over temporary unlock timestamps
+      const existingSettings = await getSettings();
+      const nextSettings: GlobalSettings = {
+        ...data.settings,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        frictionLock: {
+          pinHash: existingSettings.frictionLock.pinHash,
+          cooldownSeconds: data.settings.frictionLock.cooldownSeconds,
+          phraseLockEnabled: data.settings.frictionLock.phraseLockEnabled,
+          unlockedUntil: null,
+        },
+        updatedAt: importedAt,
+      };
+
+      const builtIns = createBuiltInProfiles(importedAt);
+      const nextProfiles: Record<string, ContextProfile> = {
+        ...builtIns,
+        ...data.profiles,
+      };
+      for (const builtInId of BUILT_IN_PROFILE_ID_SET) {
+        const profile = getOwn(nextProfiles, builtInId);
+        if (profile && !profile.isBuiltIn) {
+          nextProfiles[builtInId] = { ...profile, isBuiltIn: true };
+        }
+      }
+
+      const nextLimits = createDefaultDailyLimits(dateKey);
+      for (const platform of PLATFORM_IDS) {
+        const entry = data.limits[platform];
+        nextLimits[platform] = {
+          platform,
+          dailyLimitMinutes: entry.dailyLimitMinutes,
+          enabled: entry.enabled,
+          usedSecondsToday: 0,
+          lastResetDate: dateKey,
+        };
+      }
+
+      const updates: Record<string, unknown> = {
+        [STORAGE_KEYS.SETTINGS]: nextSettings,
+        [STORAGE_KEYS.PROFILES]: nextProfiles,
+        [STORAGE_KEYS.SCHEDULES]: data.schedules,
+        [STORAGE_KEYS.LIMITS]: nextLimits,
+        [STORAGE_KEYS.KEYWORDS]: data.keywords,
+        [STORAGE_KEYS.WHITELIST]: data.whitelist,
+        [STORAGE_KEYS.ZAPPED]: data.zapped,
+      };
+
+      if (data.analytics !== undefined) {
+        updates[STORAGE_KEYS.ANALYTICS] = pruneAnalyticsMap(
+          data.analytics,
+          now,
+        );
+      }
+
+      await storageArea.set(updates);
+      return { ok: true, data: { importedAt } };
+    } catch (err) {
+      return {
+        ok: false,
+        error: 'STORAGE_ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  return {
+    initializeStorage,
+    getSettings,
+    saveSettings,
+    setMode,
+    getProfiles,
+    getProfile,
+    upsertProfile,
+    deleteProfile,
+    activateProfile,
+    updateRule,
+    getSchedules,
+    upsertSchedule,
+    deleteSchedule,
+    getLimits,
+    resetStaleDailyLimits,
+    updateSiteLimit,
+    incrementSiteUsage,
+    getKeywords,
+    saveKeywords,
+    getWhitelist,
+    saveWhitelist,
+    getZappedElements,
+    saveZappedElements,
+    addZappedElement,
+    getAnalytics,
+    recordAnalyticsBatch,
+    pruneExpiredAnalytics,
+    getEffectiveState,
+    exportConfig,
+    importConfig,
+  };
+}
+
+export type StorageStore = ReturnType<typeof createStorageStore>;
+
+export const storageStore: StorageStore = createStorageStore();

@@ -1,0 +1,48 @@
+import type {
+  AnalyticsMap,
+  ContextProfile,
+  DailySiteLimitsMap,
+  FocusSchedule,
+  GlobalSettings,
+  KeywordFilter,
+  WhitelistEntry,
+  ZappedElement,
+} from './domain.ts';
+
+export const CURRENT_SCHEMA_VERSION = 1 as const;
+export const ANALYTICS_RETENTION_DAYS = 84 as const;
+
+export const STORAGE_KEYS = {
+  SETTINGS: 'fl:settings',
+  PROFILES: 'fl:profiles',
+  SCHEDULES: 'fl:schedules',
+  LIMITS: 'fl:limits',
+  KEYWORDS: 'fl:keywords',
+  WHITELIST: 'fl:whitelist',
+  ZAPPED: 'fl:zapped',
+  ANALYTICS: 'fl:analytics',
+} as const;
+
+export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
+
+export interface StorageSchemaMap {
+  [STORAGE_KEYS.SETTINGS]: GlobalSettings;
+  [STORAGE_KEYS.PROFILES]: Record<string, ContextProfile>;
+  [STORAGE_KEYS.SCHEDULES]: FocusSchedule[];
+  [STORAGE_KEYS.LIMITS]: DailySiteLimitsMap;
+  [STORAGE_KEYS.KEYWORDS]: KeywordFilter[];
+  [STORAGE_KEYS.WHITELIST]: WhitelistEntry[];
+  [STORAGE_KEYS.ZAPPED]: ZappedElement[];
+  [STORAGE_KEYS.ANALYTICS]: AnalyticsMap;
+}
+
+export const SUPPORTED_HOST_PATTERNS = [
+  '*://*.youtube.com/*',
+  '*://*.facebook.com/*',
+  '*://*.instagram.com/*',
+  '*://*.x.com/*',
+  '*://*.twitter.com/*',
+  '*://*.reddit.com/*',
+  '*://*.linkedin.com/*',
+  '*://*.tiktok.com/*',
+] as const;

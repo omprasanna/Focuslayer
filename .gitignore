@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# WXT & build outputs
+.wxt/
+.output/
+dist/
+
+# Environment files
+.env
+.env.*
+
+# IDE
+.idea/
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+#docs
+docs/

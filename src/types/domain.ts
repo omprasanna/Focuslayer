@@ -1,0 +1,488 @@
+import { z } from 'zod';
+
+// ---------------------------------------------------------------------------
+// Shared Enums & Primitives
+// ---------------------------------------------------------------------------
+
+export const PLATFORM_IDS = [
+  'youtube',
+  'facebook',
+  'instagram',
+  'x',
+  'reddit',
+  'linkedin',
+  'tiktok',
+] as const;
+
+export const PlatformIdSchema = z.enum(PLATFORM_IDS);
+export type PlatformId = z.infer<typeof PlatformIdSchema>;
+
+export const APP_MODES = ['USER', 'CREATOR'] as const;
+export const AppModeSchema = z.enum(APP_MODES);
+export type AppMode = z.infer<typeof AppModeSchema>;
+
+export const CONTENT_TYPES = [
+  'shorts',
+  'reels',
+  'stories',
+  'ads',
+  'recommendations',
+  'keywords',
+  'zapped',
+  'redirect',
+] as const;
+export const ContentTypeSchema = z.enum(CONTENT_TYPES);
+export type ContentType = z.infer<typeof ContentTypeSchema>;
+
+export const QUICK_INTENT_ACTIONS = [
+  'SEARCH',
+  'DMS',
+  'CREATE',
+  'TIMED_BREAK',
+] as const;
+export const QuickIntentActionSchema = z.enum(QUICK_INTENT_ACTIONS);
+export type QuickIntentAction = z.infer<typeof QuickIntentActionSchema>;
+
+export const SWITCH_CATEGORIES = [
+  'short_form',
+  'feeds',
+  'navigation',
+  'recommendations',
+  'metrics',
+  'comments',
+  'sponsored',
+  'upsells',
+  'visual_playback',
+] as const;
+export const SwitchCategorySchema = z.enum(SWITCH_CATEGORIES);
+export type SwitchCategory = z.infer<typeof SwitchCategorySchema>;
+
+export const SwitchScopeSchema = z.union([
+  PlatformIdSchema,
+  z.literal('global'),
+]);
+export type SwitchScope = z.infer<typeof SwitchScopeSchema>;
+
+export const IsoDateTimeSchema = z.iso.datetime({ offset: true });
+export const IsoDateSchema = z.iso.date();
+export const Time24hSchema = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected 24-hour HH:mm format');
+
+const FORBIDDEN_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+export const SafeKeySchema = z
+  .string()
+  .min(1)
+  .refine(
+    (key) => !FORBIDDEN_OBJECT_KEYS.has(key),
+    'Reserved prototype property key is not allowed',
+  );
+
+function rejectForbiddenOwnKeys(value: unknown, ctx: z.RefinementCtx): void {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key],
+          message: 'Reserved prototype property key is not allowed',
+        });
+      }
+    }
+  }
+}
+
+export function createSafeRecordSchema<T extends z.ZodTypeAny>(
+  valueSchema: T,
+) {
+  return z
+    .unknown()
+    .superRefine(rejectForbiddenOwnKeys)
+    .pipe(z.record(SafeKeySchema, valueSchema));
+}
+
+// ---------------------------------------------------------------------------
+// Visual Modifiers & Switch Catalog Definition
+// ---------------------------------------------------------------------------
+
+export const VisualModifiersSchema = z.object({
+  stopAutoplay: z.boolean(),
+  blurThumbnails: z.boolean(),
+  grayscaleMode: z.boolean(),
+});
+export type VisualModifiers = z.infer<typeof VisualModifiersSchema>;
+
+export const VisualModifierKeySchema = z.enum([
+  'stopAutoplay',
+  'blurThumbnails',
+  'grayscaleMode',
+]);
+export type VisualModifierKey = z.infer<typeof VisualModifierKeySchema>;
+
+export const SwitchDefinitionSchema = z.object({
+  id: z.string().min(1),
+  ruleKey: z.string().min(1),
+  platform: SwitchScopeSchema,
+  category: SwitchCategorySchema,
+  label: z.string().min(1),
+  description: z.string().min(1),
+  cssKey: z.string().regex(/^fl-[a-z0-9-]+$/),
+  defaultEnabled: z.literal(false),
+  visualModifierKey: VisualModifierKeySchema.optional(),
+});
+export type SwitchDefinition = z.infer<typeof SwitchDefinitionSchema>;
+
+// ---------------------------------------------------------------------------
+// 1. GlobalSettings (fl:settings)
+// ---------------------------------------------------------------------------
+
+export const QuickIntentSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  targetAction: QuickIntentActionSchema,
+  durationMinutes: z.number().int().min(1).max(240).optional(),
+});
+export type QuickIntent = z.infer<typeof QuickIntentSchema>;
+
+export const IntentionalityConfigSchema = z.object({
+  enabled: z.boolean(),
+  delaySeconds: z.number().int().min(0).max(60),
+  platforms: z.array(PlatformIdSchema),
+  quickIntents: z.array(QuickIntentSchema),
+});
+export type IntentionalityConfig = z.infer<typeof IntentionalityConfigSchema>;
+
+export const FrictionLockConfigSchema = z.object({
+  pinHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i, 'Expected 64-character SHA-256 hex digest')
+    .nullable(),
+  cooldownSeconds: z.number().int().min(0).max(600),
+  phraseLockEnabled: z.boolean(),
+  unlockedUntil: z.number().int().nonnegative().nullable(),
+});
+export type FrictionLockConfig = z.infer<typeof FrictionLockConfigSchema>;
+
+export const GlobalSettingsSchema = z.object({
+  schemaVersion: z.number().int().min(1),
+  activeMode: AppModeSchema,
+  activeProfileId: SafeKeySchema.nullable(),
+  intentionality: IntentionalityConfigSchema,
+  frictionLock: FrictionLockConfigSchema,
+  updatedAt: IsoDateTimeSchema,
+});
+export type GlobalSettings = z.infer<typeof GlobalSettingsSchema>;
+
+// ---------------------------------------------------------------------------
+// 2. ContextProfile & PlatformRuleState (fl:profiles)
+// ---------------------------------------------------------------------------
+
+export const PlatformRuleStateSchema = z.object({
+  id: z.string().min(1),
+  profileId: z.string().min(1),
+  platform: PlatformIdSchema,
+  ruleKey: z.string().min(1),
+  enabled: z.boolean(),
+});
+export type PlatformRuleState = z.infer<typeof PlatformRuleStateSchema>;
+
+export const PlatformRulesMapSchema = z.record(
+  PlatformIdSchema,
+  z.record(z.string(), z.boolean()),
+);
+export type PlatformRulesMap = z.infer<typeof PlatformRulesMapSchema>;
+
+export const DefaultRedirectsSchema = z.partialRecord(
+  PlatformIdSchema,
+  z
+    .string()
+    .regex(/^\/(?!\/)/, 'Expected a same-origin relative path starting with /'),
+);
+export type DefaultRedirects = z.infer<typeof DefaultRedirectsSchema>;
+
+export const ContextProfileSchema = z.object({
+  id: SafeKeySchema,
+  name: z.string().min(1).max(100),
+  baseMode: AppModeSchema,
+  isBuiltIn: z.boolean(),
+  visualModifiers: VisualModifiersSchema,
+  defaultRedirects: DefaultRedirectsSchema,
+  rules: PlatformRulesMapSchema,
+  createdAt: IsoDateTimeSchema,
+  updatedAt: IsoDateTimeSchema,
+});
+export type ContextProfile = z.infer<typeof ContextProfileSchema>;
+
+// ---------------------------------------------------------------------------
+// 3. FocusSchedule (fl:schedules)
+// ---------------------------------------------------------------------------
+
+export const FocusScheduleSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1).max(100),
+    profileId: z.string().min(1),
+    daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1),
+    startTime: Time24hSchema,
+    endTime: Time24hSchema,
+    enabled: z.boolean(),
+  })
+  .superRefine((schedule, ctx) => {
+    const uniqueDays = new Set(schedule.daysOfWeek);
+    if (uniqueDays.size !== schedule.daysOfWeek.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['daysOfWeek'],
+        message: 'daysOfWeek must not contain duplicate day values',
+      });
+    }
+  });
+export type FocusSchedule = z.infer<typeof FocusScheduleSchema>;
+
+// ---------------------------------------------------------------------------
+// 4. DailySiteLimit (fl:limits)
+// ---------------------------------------------------------------------------
+
+export const DailySiteLimitSchema = z.object({
+  platform: PlatformIdSchema,
+  dailyLimitMinutes: z.number().int().min(1).max(1440),
+  enabled: z.boolean(),
+  usedSecondsToday: z.number().int().nonnegative(),
+  lastResetDate: IsoDateSchema,
+});
+export type DailySiteLimit = z.infer<typeof DailySiteLimitSchema>;
+
+export const DailySiteLimitsMapSchema = z
+  .record(PlatformIdSchema, DailySiteLimitSchema)
+  .superRefine((limits, ctx) => {
+    for (const platform of PLATFORM_IDS) {
+      const entry = limits[platform];
+      if (entry.platform !== platform) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [platform, 'platform'],
+          message: `Expected platform '${platform}' to match key '${platform}'`,
+        });
+      }
+    }
+  });
+export type DailySiteLimitsMap = z.infer<typeof DailySiteLimitsMapSchema>;
+
+// ---------------------------------------------------------------------------
+// 5. KeywordFilter, WhitelistEntry & ZappedElement
+// ---------------------------------------------------------------------------
+
+export const KeywordFilterPlatformsSchema = z.union([
+  z.tuple([z.literal('ALL')]),
+  z.array(PlatformIdSchema).min(1),
+]);
+
+export const KeywordFilterSchema = z
+  .object({
+    id: z.string().min(1),
+    pattern: z.string().min(1),
+    isRegex: z.boolean(),
+    platforms: KeywordFilterPlatformsSchema,
+    enabled: z.boolean(),
+    createdAt: IsoDateTimeSchema,
+  })
+  .superRefine((rule, ctx) => {
+    if (rule.isRegex) {
+      try {
+        new RegExp(rule.pattern);
+      } catch (err) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pattern'],
+          message: `Invalid regular expression: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+  });
+export type KeywordFilter = z.infer<typeof KeywordFilterSchema>;
+
+export const WhitelistEntrySchema = z.object({
+  id: z.string().min(1),
+  platform: PlatformIdSchema,
+  identifier: z.string().min(1),
+  label: z.string().min(1),
+  exemptRules: z.array(z.string().min(1)),
+  createdAt: IsoDateTimeSchema,
+});
+export type WhitelistEntry = z.infer<typeof WhitelistEntrySchema>;
+
+export const ZappedElementSchema = z.object({
+  id: z.string().min(1),
+  platform: PlatformIdSchema,
+  hostname: z.string().min(1),
+  cssSelector: z.string().min(1),
+  label: z.string().min(1),
+  enabled: z.boolean(),
+  createdAt: IsoDateTimeSchema,
+});
+export type ZappedElement = z.infer<typeof ZappedElementSchema>;
+
+// ---------------------------------------------------------------------------
+// 6. AnalyticsDailyRollup (fl:analytics)
+// ---------------------------------------------------------------------------
+
+export const AnalyticsDailyRollupSchema = z.object({
+  id: SafeKeySchema,
+  dateKey: IsoDateSchema,
+  platform: PlatformIdSchema,
+  contentType: ContentTypeSchema,
+  hiddenCount: z.number().int().nonnegative(),
+  redirectsBlocked: z.number().int().nonnegative(),
+  estimatedSecondsSaved: z.number().int().nonnegative(),
+});
+export type AnalyticsDailyRollup = z.infer<typeof AnalyticsDailyRollupSchema>;
+
+export const AnalyticsMapSchema = createSafeRecordSchema(
+  AnalyticsDailyRollupSchema,
+).superRefine((analytics, ctx) => {
+    for (const [key, entry] of Object.entries(analytics)) {
+      if (entry.id !== key) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [key, 'id'],
+          message: `Analytics id '${entry.id}' must match map key '${key}'`,
+        });
+      }
+    }
+  });
+export type AnalyticsMap = z.infer<typeof AnalyticsMapSchema>;
+
+// ---------------------------------------------------------------------------
+// Effective Runtime State
+// ---------------------------------------------------------------------------
+
+export const EffectiveStateSchema = z.object({
+  activeMode: AppModeSchema,
+  activeProfileId: SafeKeySchema.nullable(),
+  effectiveProfileId: SafeKeySchema,
+  activeScheduleName: z.string().min(1).nullable(),
+  visualModifiers: VisualModifiersSchema,
+  defaultRedirects: DefaultRedirectsSchema,
+  rules: PlatformRulesMapSchema,
+  keywords: z.array(KeywordFilterSchema),
+  whitelist: z.array(WhitelistEntrySchema),
+  zapped: z.array(ZappedElementSchema),
+  limits: DailySiteLimitsMapSchema,
+  intentionality: IntentionalityConfigSchema,
+  isFrictionLocked: z.boolean(),
+  unlockedUntil: z.number().int().nonnegative().nullable(),
+});
+export type EffectiveState = z.infer<typeof EffectiveStateSchema>;
+
+// ---------------------------------------------------------------------------
+// 7. JSON Export / Import Envelope (v1)
+// ---------------------------------------------------------------------------
+
+export const ExportedFrictionLockSchema = z.strictObject({
+  cooldownSeconds: z.number().int().min(0).max(600),
+  phraseLockEnabled: z.boolean(),
+});
+
+export const ExportedSettingsSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  activeMode: AppModeSchema,
+  activeProfileId: SafeKeySchema.nullable(),
+  intentionality: IntentionalityConfigSchema,
+  frictionLock: ExportedFrictionLockSchema,
+  updatedAt: IsoDateTimeSchema,
+});
+
+export const ExportedDailySiteLimitSchema = z.strictObject({
+  platform: PlatformIdSchema,
+  dailyLimitMinutes: z.number().int().min(1).max(1440),
+  enabled: z.boolean(),
+});
+
+export const ExportedDailySiteLimitsMapSchema = z.record(
+  PlatformIdSchema,
+  ExportedDailySiteLimitSchema,
+);
+
+export const FocusLayerExportV1Schema = z
+  .strictObject({
+    app: z.literal('FocusLayer'),
+    schemaVersion: z.literal(1),
+    exportedAt: IsoDateTimeSchema,
+    data: z.strictObject({
+      settings: ExportedSettingsSchema,
+      profiles: createSafeRecordSchema(ContextProfileSchema),
+      schedules: z.array(FocusScheduleSchema),
+      limits: ExportedDailySiteLimitsMapSchema,
+      keywords: z.array(KeywordFilterSchema),
+      whitelist: z.array(WhitelistEntrySchema),
+      zapped: z.array(ZappedElementSchema),
+      analytics: AnalyticsMapSchema.optional(),
+    }),
+  })
+  .superRefine((envelope, ctx) => {
+    const profileIds = Object.keys(envelope.data.profiles);
+    if (profileIds.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['data', 'profiles'],
+        message: 'At least one profile must be present in exported data',
+      });
+    }
+
+    for (const [key, profile] of Object.entries(envelope.data.profiles)) {
+      if (profile.id !== key) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['data', 'profiles', key, 'id'],
+          message: `Profile id '${profile.id}' must match map key '${key}'`,
+        });
+      }
+    }
+
+    const activeProfileId = envelope.data.settings.activeProfileId;
+    if (
+      activeProfileId !== null &&
+      !Object.prototype.hasOwnProperty.call(
+        envelope.data.profiles,
+        activeProfileId,
+      )
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['data', 'settings', 'activeProfileId'],
+        message: `Referenced activeProfileId '${activeProfileId}' does not exist in data.profiles`,
+      });
+    }
+
+    envelope.data.schedules.forEach((schedule, index) => {
+      if (
+        !Object.prototype.hasOwnProperty.call(
+          envelope.data.profiles,
+          schedule.profileId,
+        )
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['data', 'schedules', index, 'profileId'],
+          message: `Referenced profileId '${schedule.profileId}' does not exist in data.profiles`,
+        });
+      }
+    });
+
+    for (const platform of PLATFORM_IDS) {
+      const limit = envelope.data.limits[platform];
+      if (limit.platform !== platform) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['data', 'limits', platform, 'platform'],
+          message: `Expected platform '${platform}' to match key '${platform}'`,
+        });
+      }
+    }
+  });
+export type FocusLayerExportV1 = z.infer<typeof FocusLayerExportV1Schema>;

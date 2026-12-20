@@ -1,0 +1,206 @@
+import { z } from 'zod';
+import {
+  AppModeSchema,
+  ContentTypeSchema,
+  ContextProfileSchema,
+  EffectiveStateSchema,
+  FocusScheduleSchema,
+  PlatformIdSchema,
+  type AppMode,
+  type ContextProfile,
+  type DailySiteLimit,
+  type EffectiveState,
+  type FocusLayerExportV1,
+  type FocusSchedule,
+  type GlobalSettings,
+  type PlatformId,
+  type ZappedElement,
+} from './domain.ts';
+
+// ---------------------------------------------------------------------------
+// Standardized Response Envelope
+// ---------------------------------------------------------------------------
+
+export const ERROR_CODES = [
+  'LOCKED_BY_FRICTION',
+  'INVALID_PIN',
+  'INVALID_PAYLOAD',
+  'PROFILE_NOT_FOUND',
+  'STORAGE_ERROR',
+  'UNSUPPORTED_TAB',
+] as const;
+
+export const ErrorCodeSchema = z.enum(ERROR_CODES);
+export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
+
+export type ApiResponse<T = void> =
+  | { ok: true; data: T }
+  | { ok: false; error: ErrorCode; message: string };
+
+// ---------------------------------------------------------------------------
+// Shared Event Schemas
+// ---------------------------------------------------------------------------
+
+export const AnalyticsBatchEventSchema = z.object({
+  platform: PlatformIdSchema,
+  contentType: ContentTypeSchema,
+  count: z.number().int().nonnegative(),
+  isRedirect: z.boolean().optional(),
+});
+export type AnalyticsBatchEvent = z.infer<typeof AnalyticsBatchEventSchema>;
+
+export const UnlockMethodSchema = z.enum(['PIN', 'COOLDOWN', 'PHRASE']);
+export type UnlockMethod = z.infer<typeof UnlockMethodSchema>;
+
+// ---------------------------------------------------------------------------
+// Request / Response Endpoints (UI / Content -> Background)
+// ---------------------------------------------------------------------------
+
+export const RequestPayloadSchemas = {
+  GET_EFFECTIVE_STATE: z.object({
+    platform: PlatformIdSchema.optional(),
+  }),
+  SET_MODE: z.object({
+    mode: AppModeSchema,
+  }),
+  ACTIVATE_PROFILE: z.object({
+    profileId: z.string().min(1),
+  }),
+  UPDATE_RULE: z.object({
+    profileId: z.string().min(1),
+    platform: PlatformIdSchema,
+    ruleKey: z.string().min(1),
+    enabled: z.boolean(),
+  }),
+  UPSERT_PROFILE: z.object({
+    profile: ContextProfileSchema,
+  }),
+  UPSERT_SCHEDULE: z.object({
+    schedule: FocusScheduleSchema,
+  }),
+  UPDATE_SITE_LIMIT: z.object({
+    platform: PlatformIdSchema,
+    dailyLimitMinutes: z.number().int().min(1).max(1440),
+    enabled: z.boolean(),
+  }),
+  SAVE_ZAPPED_ELEMENT: z.object({
+    platform: PlatformIdSchema,
+    hostname: z.string().min(1),
+    cssSelector: z.string().min(1),
+    label: z.string().min(1),
+  }),
+  RECORD_ANALYTICS_BATCH: z.object({
+    events: z.array(AnalyticsBatchEventSchema),
+  }),
+  VERIFY_FRICTION_UNLOCK: z.object({
+    method: UnlockMethodSchema,
+    value: z.string().optional(),
+  }),
+  START_ZAPPER_MODE: z.object({
+    tabId: z.number().int().nonnegative(),
+  }),
+  EXPORT_CONFIG: z.void(),
+  IMPORT_CONFIG: z.object({
+    payload: z.unknown(),
+  }),
+} as const;
+
+export type RequestType = keyof typeof RequestPayloadSchemas;
+
+export interface RequestPayloadMap {
+  GET_EFFECTIVE_STATE: { platform?: PlatformId };
+  SET_MODE: { mode: AppMode };
+  ACTIVATE_PROFILE: { profileId: string };
+  UPDATE_RULE: {
+    profileId: string;
+    platform: PlatformId;
+    ruleKey: string;
+    enabled: boolean;
+  };
+  UPSERT_PROFILE: { profile: ContextProfile };
+  UPSERT_SCHEDULE: { schedule: FocusSchedule };
+  UPDATE_SITE_LIMIT: {
+    platform: PlatformId;
+    dailyLimitMinutes: number;
+    enabled: boolean;
+  };
+  SAVE_ZAPPED_ELEMENT: {
+    platform: PlatformId;
+    hostname: string;
+    cssSelector: string;
+    label: string;
+  };
+  RECORD_ANALYTICS_BATCH: {
+    events: AnalyticsBatchEvent[];
+  };
+  VERIFY_FRICTION_UNLOCK: {
+    method: UnlockMethod;
+    value?: string;
+  };
+  START_ZAPPER_MODE: { tabId: number };
+  EXPORT_CONFIG: void;
+  IMPORT_CONFIG: { payload: unknown };
+}
+
+export interface RequestResponseMap {
+  GET_EFFECTIVE_STATE: EffectiveState;
+  SET_MODE: GlobalSettings;
+  ACTIVATE_PROFILE: GlobalSettings;
+  UPDATE_RULE: ContextProfile;
+  UPSERT_PROFILE: ContextProfile;
+  UPSERT_SCHEDULE: FocusSchedule[];
+  UPDATE_SITE_LIMIT: DailySiteLimit;
+  SAVE_ZAPPED_ELEMENT: ZappedElement;
+  RECORD_ANALYTICS_BATCH: void;
+  VERIFY_FRICTION_UNLOCK: { unlockedUntil: number };
+  START_ZAPPER_MODE: void;
+  EXPORT_CONFIG: FocusLayerExportV1;
+  IMPORT_CONFIG: { importedAt: string };
+}
+
+export interface RequestEnvelope<T extends RequestType = RequestType> {
+  kind: 'FL_REQUEST';
+  type: T;
+  payload: RequestPayloadMap[T];
+}
+
+// ---------------------------------------------------------------------------
+// Broadcast Events (Background -> Content Scripts & UI)
+// ---------------------------------------------------------------------------
+
+export const BroadcastPayloadSchemas = {
+  STATE_UPDATED: z.object({
+    effectiveState: EffectiveStateSchema,
+  }),
+  DAILY_LIMIT_REACHED: z.object({
+    platform: PlatformIdSchema,
+    limitMinutes: z.number().int().min(1).max(1440),
+  }),
+  SCHEDULE_STATE_CHANGED: z.object({
+    activeScheduleName: z.string().min(1).nullable(),
+    profileId: z.string().min(1),
+  }),
+  TOGGLE_ZAPPER_OVERLAY: z.object({
+    active: z.boolean(),
+  }),
+} as const;
+
+export type BroadcastEventType = keyof typeof BroadcastPayloadSchemas;
+
+export interface BroadcastPayloadMap {
+  STATE_UPDATED: { effectiveState: EffectiveState };
+  DAILY_LIMIT_REACHED: { platform: PlatformId; limitMinutes: number };
+  SCHEDULE_STATE_CHANGED: {
+    activeScheduleName: string | null;
+    profileId: string;
+  };
+  TOGGLE_ZAPPER_OVERLAY: { active: boolean };
+}
+
+export interface BroadcastEnvelope<
+  E extends BroadcastEventType = BroadcastEventType,
+> {
+  kind: 'FL_EVENT';
+  type: E;
+  payload: BroadcastPayloadMap[E];
+}
