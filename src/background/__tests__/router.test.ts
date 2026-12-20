@@ -9,6 +9,7 @@ import {
   PHRASE_LENGTH,
   PIN_LOCKOUT_MS,
   PIN_MAX_FAILURES,
+  PIN_RECOVERY_SECONDS,
   PRIVILEGED_REQUEST_TYPES,
   isAllowedSender,
   registerBackgroundMessageRouter,
@@ -734,5 +735,192 @@ describe('background message router', () => {
     expect(resetRes.ok).toBe(true);
     expect(await store.getKeywords()).toHaveLength(0);
     expect(await store.getZappedElements()).toHaveLength(0);
+  });
+
+  it('handles DELETE_SCHEDULE, schedule overlap rejection, UPDATE_FRICTION_LOCK, LOCK_FRICTION_NOW, PIN recovery, and CLEAR_ANALYTICS', async () => {
+    mountRouter();
+
+    // Create initial schedule
+    const schedA = {
+      id: 's-a',
+      name: 'Morning Focus',
+      profileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+      daysOfWeek: [1, 2, 3],
+      startTime: '09:00',
+      endTime: '12:00',
+      enabled: true,
+    };
+    expect((await sendRequest('UPSERT_SCHEDULE', { schedule: schedA })).ok).toBe(true);
+
+    // Overlapping schedule rejected
+    const overlapRes = await sendRequest('UPSERT_SCHEDULE', {
+      schedule: {
+        id: 's-b',
+        name: 'Conflict',
+        profileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+        daysOfWeek: [2],
+        startTime: '11:00',
+        endTime: '13:00',
+        enabled: true,
+      },
+    });
+    expect(overlapRes.ok).toBe(false);
+    if (!overlapRes.ok) {
+      expect(overlapRes.error).toBe('INVALID_PAYLOAD');
+      expect(overlapRes.message).toContain('Morning Focus');
+    }
+
+    // Setting first PIN + cooldown engages lock immediately (friction-free tightening)
+    const pinHash = await sha256Hex('5678');
+    const lockRes = await sendRequest('UPDATE_FRICTION_LOCK', {
+      pinHash,
+      cooldownSeconds: 60,
+      phraseLockEnabled: false,
+    });
+    expect(lockRes.ok).toBe(true);
+
+    // Tightening further (enabling phrase lock) while locked is allowed
+    const phraseOn = await sendRequest('UPDATE_FRICTION_LOCK', {
+      pinHash,
+      cooldownSeconds: 60,
+      phraseLockEnabled: true,
+    });
+    expect(phraseOn.ok).toBe(true);
+
+    // Deleting active schedule or lowering cooldown while locked is blocked
+    const delLocked = await sendRequest('DELETE_SCHEDULE', { scheduleId: 's-a' });
+    expect(delLocked.ok).toBe(false);
+    if (!delLocked.ok) expect(delLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    const loosenLock = await sendRequest('UPDATE_FRICTION_LOCK', {
+      pinHash,
+      cooldownSeconds: 0,
+      phraseLockEnabled: true,
+    });
+    expect(loosenLock.ok).toBe(false);
+    if (!loosenLock.ok) expect(loosenLock.error).toBe('LOCKED_BY_FRICTION');
+
+    // PIN Recovery enforces 60s wait, then clears PIN and unlocks
+    const recStart = await sendRequest('START_PIN_RECOVERY');
+    expect(recStart.ok).toBe(true);
+    if (!recStart.ok) return;
+
+    const tooEarly = await sendRequest('COMPLETE_PIN_RECOVERY', {
+      challengeId: recStart.data.challengeId,
+    });
+    expect(tooEarly.ok).toBe(false);
+    if (!tooEarly.ok) expect(tooEarly.error).toBe('CHALLENGE_PENDING');
+
+    fixedNow = new Date(fixedNow.getTime() + PIN_RECOVERY_SECONDS * 1000);
+    const recDone = await sendRequest('COMPLETE_PIN_RECOVERY', {
+      challengeId: recStart.data.challengeId,
+    });
+    expect(recDone.ok).toBe(true);
+    expect((await store.getSettings()).frictionLock.pinHash).toBeNull();
+
+    // Now unlocked: DELETE_SCHEDULE succeeds
+    const delUnlocked = await sendRequest('DELETE_SCHEDULE', { scheduleId: 's-a' });
+    expect(delUnlocked.ok).toBe(true);
+    expect(await store.getSchedules()).toHaveLength(0);
+
+    // LOCK_FRICTION_NOW re-arms lock immediately
+    const relock = await sendRequest('LOCK_FRICTION_NOW');
+    expect(relock.ok).toBe(true);
+    if (relock.ok) {
+      expect(relock.data.frictionLock.unlockedUntil).toBeNull();
+    }
+
+    // CLEAR_ANALYTICS wipes stored buckets
+    await store.recordAnalyticsBatch(
+      [{ platform: 'youtube', contentType: 'shorts', count: 5 }],
+      fixedNow,
+    );
+    expect(Object.keys(await store.getAnalytics())).toHaveLength(1);
+    const clearRes = await sendRequest('CLEAR_ANALYTICS');
+    expect(clearRes.ok).toBe(true);
+    expect(Object.keys(await store.getAnalytics())).toHaveLength(0);
+  });
+
+  it('blocks UPSERT_SCHEDULE profile-loosening bypass while locked and supports partial UPDATE_FRICTION_LOCK', async () => {
+    mountRouter();
+
+    // Activate strict just-the-video preset and arm Friction Lock
+    expect(
+      (
+        await sendRequest('ACTIVATE_PROFILE', {
+          profileId: BUILT_IN_PROFILE_IDS.JUST_THE_VIDEO,
+        })
+      ).ok,
+    ).toBe(true);
+
+    const pinHash = await sha256Hex('2468');
+    expect(
+      (
+        await sendRequest('UPDATE_FRICTION_LOCK', {
+          pinHash,
+          cooldownSeconds: 60,
+          phraseLockEnabled: true,
+        })
+      ).ok,
+    ).toBe(true);
+
+    // Creating a new enabled schedule bound to weaker "default" profile must be rejected
+    const bypassRes = await sendRequest('UPSERT_SCHEDULE', {
+      schedule: {
+        id: 'sched-bypass',
+        name: 'All Day Bypass',
+        profileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        startTime: '00:00',
+        endTime: '00:00',
+        enabled: true,
+      },
+    });
+    expect(bypassRes.ok).toBe(false);
+    if (!bypassRes.ok) {
+      expect(bypassRes.error).toBe('LOCKED_BY_FRICTION');
+    }
+    expect((await store.getSettings()).activeProfileId).toBe(
+      BUILT_IN_PROFILE_IDS.JUST_THE_VIDEO,
+    );
+    expect(await store.getSchedules()).toHaveLength(0);
+
+    // Unlock, verify partial UPDATE_FRICTION_LOCK preserves unspecified fields
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' }))
+        .ok,
+    ).toBe(true);
+    const partialRes = await sendRequest('UPDATE_FRICTION_LOCK', {
+      cooldownSeconds: 0,
+    });
+    expect(partialRes.ok).toBe(true);
+    if (partialRes.ok) {
+      expect(partialRes.data.frictionLock.cooldownSeconds).toBe(0);
+      expect(partialRes.data.frictionLock.pinHash).toBe(pinHash);
+      expect(partialRes.data.frictionLock.phraseLockEnabled).toBe(true);
+    }
+
+    // Switch to weaker default profile, re-lock, and confirm scheduling a stricter profile is still allowed
+    expect(
+      (
+        await sendRequest('ACTIVATE_PROFILE', {
+          profileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await sendRequest('LOCK_FRICTION_NOW')).ok).toBe(true);
+
+    const stricterRes = await sendRequest('UPSERT_SCHEDULE', {
+      schedule: {
+        id: 'sched-stricter',
+        name: 'Strict Block',
+        profileId: BUILT_IN_PROFILE_IDS.JUST_THE_VIDEO,
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        startTime: '00:00',
+        endTime: '00:00',
+        enabled: true,
+      },
+    });
+    expect(stricterRes.ok).toBe(true);
   });
 });

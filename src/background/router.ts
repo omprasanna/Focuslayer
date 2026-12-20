@@ -5,6 +5,7 @@ import {
   sendEventToTab,
   type RequestHandler,
 } from '../messaging/bus.ts';
+import { BUILT_IN_PROFILE_IDS } from '../storage/defaults.ts';
 import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
 import type {
   ApiResponse,
@@ -16,8 +17,12 @@ import type {
   RequestType,
 } from '../types/index.ts';
 import type { AnalyticsEngine } from './analytics.ts';
+import { sha256Hex } from '../utils/crypto.ts';
+import { findOverlappingSchedule } from '../utils/scheduleOverlap.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
 import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
+
+export { sha256Hex };
 import {
   BG_FRICTION_STATE_KEY,
   PLATFORM_URL_PATTERNS,
@@ -32,6 +37,7 @@ export const PHRASE_LENGTH = 40;
 export const MIN_FRICTION_PHRASE_LENGTH = PHRASE_LENGTH;
 export const PIN_MAX_FAILURES = 5;
 export const PIN_LOCKOUT_MS = 60 * 1000;
+export const PIN_RECOVERY_SECONDS = 60;
 export const PHRASE_ALPHABET =
   'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
 
@@ -44,6 +50,7 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPSERT_PROFILE',
   'DELETE_PROFILE',
   'UPSERT_SCHEDULE',
+  'DELETE_SCHEDULE',
   'UPDATE_SITE_LIMIT',
   'SAVE_KEYWORDS',
   'SAVE_WHITELIST',
@@ -51,6 +58,11 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'TEST_ZAPPED_SELECTOR',
   'UPDATE_INTENTIONALITY',
   'RESET_ALL_SETTINGS',
+  'CLEAR_ANALYTICS',
+  'UPDATE_FRICTION_LOCK',
+  'LOCK_FRICTION_NOW',
+  'START_PIN_RECOVERY',
+  'COMPLETE_PIN_RECOVERY',
   'START_FRICTION_CHALLENGE',
   'VERIFY_FRICTION_UNLOCK',
   'START_ZAPPER_MODE',
@@ -66,14 +78,22 @@ interface FrictionChallenge {
   expiresAt: number;
 }
 
+interface PinRecoveryChallenge {
+  id: string;
+  readyAt: number;
+  expiresAt: number;
+}
+
 interface FrictionRuntimeState {
   challenge: FrictionChallenge | null;
+  pinRecovery: PinRecoveryChallenge | null;
   pinFailures: number;
   pinLockedUntil: number | null;
 }
 
 const DEFAULT_FRICTION_STATE: FrictionRuntimeState = {
   challenge: null,
+  pinRecovery: null,
   pinFailures: 0,
   pinLockedUntil: null,
 };
@@ -215,6 +235,25 @@ function parseFrictionState(raw: unknown): FrictionRuntimeState {
     }
   }
 
+  let pinRecovery: PinRecoveryChallenge | null = null;
+  const rawRecovery = obj['pinRecovery'];
+  if (typeof rawRecovery === 'object' && rawRecovery !== null) {
+    const rec = rawRecovery as Record<string, unknown>;
+    if (
+      typeof rec['id'] === 'string' &&
+      typeof rec['readyAt'] === 'number' &&
+      Number.isFinite(rec['readyAt']) &&
+      typeof rec['expiresAt'] === 'number' &&
+      Number.isFinite(rec['expiresAt'])
+    ) {
+      pinRecovery = {
+        id: rec['id'],
+        readyAt: rec['readyAt'],
+        expiresAt: rec['expiresAt'],
+      };
+    }
+  }
+
   const pinFailures =
     typeof obj['pinFailures'] === 'number' &&
     Number.isFinite(obj['pinFailures']) &&
@@ -227,18 +266,7 @@ function parseFrictionState(raw: unknown): FrictionRuntimeState {
       ? obj['pinLockedUntil']
       : null;
 
-  return { challenge, pinFailures, pinLockedUntil };
-}
-
-/**
- * Computes a lowercase SHA-256 hex digest using Web Crypto (`crypto.subtle`).
- */
-export async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
+  return { challenge, pinRecovery, pinFailures, pinLockedUntil };
 }
 
 function isSettingsLocked(settings: GlobalSettings, nowMs: number): boolean {
@@ -252,10 +280,10 @@ function isSettingsLocked(settings: GlobalSettings, nowMs: number): boolean {
 }
 
 /**
- * Registers handlers for all 24 internal request endpoints (the 13 endpoints
- * in `docs/schema_and_api.md` §2.2 plus the 11 popup/options/friction/rules
- * endpoints), enforcing Friction Locks, sender restrictions, and broadcasting
- * `STATE_UPDATED` to all matching open tabs on mutations.
+ * Registers handlers for all 30 internal request endpoints (the 13 endpoints
+ * in `docs/schema_and_api.md` §2.2 plus the 17 popup/options/friction/rules/
+ * analytics endpoints), enforcing Friction Locks, sender restrictions, and
+ * broadcasting `STATE_UPDATED` to all matching open tabs on mutations.
  */
 export function registerBackgroundMessageRouter(
   deps: BackgroundRouterDeps,
@@ -440,10 +468,24 @@ export function registerBackgroundMessageRouter(
 
     UPSERT_SCHEDULE: guard('UPSERT_SCHEDULE', async ({ schedule }) => {
       const currentTime = now();
-      const settings = await deps.store.getSettings();
-      if (isSettingsLocked(settings, currentTime.getTime())) {
-        const existingSchedules = await deps.store.getSchedules();
-        if (existingSchedules.some((s) => s.id === schedule.id)) {
+      const [settings, existingSchedules] = await Promise.all([
+        deps.store.getSettings(),
+        deps.store.getSchedules(),
+      ]);
+      const existing = existingSchedules.find((s) => s.id === schedule.id);
+      if (existing && isSettingsLocked(settings, currentTime.getTime())) {
+        const sameDays =
+          existing.daysOfWeek.length === schedule.daysOfWeek.length &&
+          existing.daysOfWeek.every((d) => schedule.daysOfWeek.includes(d));
+        const isPureEnable =
+          !existing.enabled &&
+          schedule.enabled &&
+          existing.name === schedule.name &&
+          existing.profileId === schedule.profileId &&
+          existing.startTime === schedule.startTime &&
+          existing.endTime === schedule.endTime &&
+          sameDays;
+        if (!isPureEnable) {
           return {
             ok: false,
             error: 'LOCKED_BY_FRICTION',
@@ -462,7 +504,55 @@ export function registerBackgroundMessageRouter(
         };
       }
 
+      if (schedule.enabled && isSettingsLocked(settings, currentTime.getTime())) {
+        const activeProfile = await deps.store.getProfile(
+          settings.activeProfileId ?? BUILT_IN_PROFILE_IDS.DEFAULT,
+        );
+        if (activeProfile && isProfileLoosening(activeProfile, targetProfile)) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before scheduling a profile that loosens active protections.',
+          };
+        }
+      }
+
+      const conflict = findOverlappingSchedule(schedule, existingSchedules);
+      if (conflict) {
+        return {
+          ok: false,
+          error: 'INVALID_PAYLOAD',
+          message: `Schedule overlaps with "${conflict.name}" (${conflict.startTime}–${conflict.endTime}).`,
+        };
+      }
+
       const updatedSchedules = await deps.store.upsertSchedule(schedule);
+      await deps.scheduler.evaluateSchedules(currentTime);
+      await publishCurrentState();
+      return { ok: true, data: updatedSchedules };
+    }),
+
+    DELETE_SCHEDULE: guard('DELETE_SCHEDULE', async ({ scheduleId }) => {
+      const currentTime = now();
+      const [settings, existingSchedules] = await Promise.all([
+        deps.store.getSettings(),
+        deps.store.getSchedules(),
+      ]);
+      const existing = existingSchedules.find((s) => s.id === scheduleId);
+      if (
+        existing &&
+        existing.enabled &&
+        isSettingsLocked(settings, currentTime.getTime())
+      ) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before deleting an active schedule.',
+        };
+      }
+
+      const updatedSchedules = await deps.store.deleteSchedule(scheduleId);
       await deps.scheduler.evaluateSchedules(currentTime);
       await publishCurrentState();
       return { ok: true, data: updatedSchedules };
@@ -527,6 +617,226 @@ export function registerBackgroundMessageRouter(
       await deps.analytics.recordBatch(events, now());
       return { ok: true, data: undefined };
     },
+
+    UPDATE_FRICTION_LOCK: guard(
+      'UPDATE_FRICTION_LOCK',
+      frictionExclusive(
+        async ({ pinHash, cooldownSeconds, phraseLockEnabled }) => {
+          const currentTime = now();
+          const nowMs = currentTime.getTime();
+          const settings = await deps.store.getSettings();
+          const prev = settings.frictionLock;
+          const nextPinHash =
+            pinHash !== undefined ? (pinHash ? pinHash.toLowerCase() : null) : prev.pinHash;
+          const nextCooldownSeconds =
+            cooldownSeconds !== undefined ? cooldownSeconds : prev.cooldownSeconds;
+          const nextPhraseLockEnabled =
+            phraseLockEnabled !== undefined
+              ? phraseLockEnabled
+              : prev.phraseLockEnabled;
+
+          const pinRemoved = prev.pinHash !== null && nextPinHash === null;
+          const pinChanged =
+            prev.pinHash !== null &&
+            nextPinHash !== null &&
+            prev.pinHash.toLowerCase() !== nextPinHash.toLowerCase();
+          const cooldownLowered = nextCooldownSeconds < prev.cooldownSeconds;
+          const phraseDisabled =
+            prev.phraseLockEnabled && !nextPhraseLockEnabled;
+          const isLoosening =
+            pinRemoved || pinChanged || cooldownLowered || phraseDisabled;
+
+          if (isLoosening && isSettingsLocked(settings, nowMs)) {
+            return {
+              ok: false,
+              error: 'LOCKED_BY_FRICTION',
+              message:
+                'Unlock Friction Lock before modifying or disabling active locks.',
+            };
+          }
+
+          const hadLock =
+            prev.pinHash !== null ||
+            prev.cooldownSeconds > 0 ||
+            prev.phraseLockEnabled;
+          const hasNextLock =
+            nextPinHash !== null ||
+            nextCooldownSeconds > 0 ||
+            nextPhraseLockEnabled;
+
+          const nextUnlockedUntil =
+            !hasNextLock || !hadLock ? null : prev.unlockedUntil;
+
+          const pinUpdated =
+            pinHash !== undefined &&
+            (prev.pinHash?.toLowerCase() ?? null) !== nextPinHash;
+          const challengeConfigChanged =
+            nextCooldownSeconds !== prev.cooldownSeconds ||
+            nextPhraseLockEnabled !== prev.phraseLockEnabled;
+
+          if (pinUpdated || challengeConfigChanged) {
+            const frictionState = await readFrictionState();
+            await writeFrictionState({
+              ...frictionState,
+              ...(pinUpdated
+                ? {
+                    pinFailures: 0,
+                    pinLockedUntil: null,
+                    pinRecovery: null,
+                  }
+                : {}),
+              challenge: null,
+            });
+          }
+
+          const updated = await deps.store.saveSettings({
+            ...settings,
+            frictionLock: {
+              pinHash: nextPinHash,
+              cooldownSeconds: nextCooldownSeconds,
+              phraseLockEnabled: nextPhraseLockEnabled,
+              unlockedUntil: nextUnlockedUntil,
+            },
+            updatedAt: currentTime.toISOString(),
+          });
+          await publishCurrentState();
+          return { ok: true, data: updated };
+        },
+      ),
+    ),
+
+    LOCK_FRICTION_NOW: guard(
+      'LOCK_FRICTION_NOW',
+      frictionExclusive(async () => {
+        const currentTime = now();
+        const [settings, frictionState] = await Promise.all([
+          deps.store.getSettings(),
+          readFrictionState(),
+        ]);
+
+        await writeFrictionState({
+          ...frictionState,
+          challenge: null,
+          pinRecovery: null,
+        });
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          frictionLock: {
+            ...settings.frictionLock,
+            unlockedUntil: null,
+          },
+          updatedAt: currentTime.toISOString(),
+        });
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      }),
+    ),
+
+    START_PIN_RECOVERY: guard(
+      'START_PIN_RECOVERY',
+      frictionExclusive(async () => {
+        const currentTime = now();
+        const nowMs = currentTime.getTime();
+        const [settings, frictionState] = await Promise.all([
+          deps.store.getSettings(),
+          readFrictionState(),
+        ]);
+
+        if (settings.frictionLock.pinHash === null) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: 'No PIN is currently configured.',
+          };
+        }
+
+        const readyAt = nowMs + PIN_RECOVERY_SECONDS * 1000;
+        const pinRecovery: PinRecoveryChallenge = {
+          id: crypto.randomUUID(),
+          readyAt,
+          expiresAt: readyAt + CHALLENGE_GRACE_MS,
+        };
+
+        await writeFrictionState({
+          ...frictionState,
+          pinRecovery,
+        });
+
+        return {
+          ok: true,
+          data: {
+            challengeId: pinRecovery.id,
+            readyAt: pinRecovery.readyAt,
+            expiresAt: pinRecovery.expiresAt,
+          },
+        };
+      }),
+    ),
+
+    COMPLETE_PIN_RECOVERY: guard(
+      'COMPLETE_PIN_RECOVERY',
+      frictionExclusive(async ({ challengeId }) => {
+        const currentTime = now();
+        const nowMs = currentTime.getTime();
+        const [settings, frictionState] = await Promise.all([
+          deps.store.getSettings(),
+          readFrictionState(),
+        ]);
+
+        const recovery = frictionState.pinRecovery;
+        if (
+          !recovery ||
+          recovery.id !== challengeId ||
+          nowMs > recovery.expiresAt
+        ) {
+          if (recovery && nowMs > recovery.expiresAt) {
+            await writeFrictionState({ ...frictionState, pinRecovery: null });
+          }
+          return {
+            ok: false,
+            error: 'CHALLENGE_INVALID',
+            message:
+              'PIN recovery timer is missing, invalid, or expired. Start a new 60s recovery.',
+          };
+        }
+
+        if (nowMs < recovery.readyAt) {
+          const remainingSec = Math.ceil((recovery.readyAt - nowMs) / 1000);
+          return {
+            ok: false,
+            error: 'CHALLENGE_PENDING',
+            message: `PIN recovery in progress. Wait ${remainingSec}s more.`,
+          };
+        }
+
+        await writeFrictionState({
+          challenge: null,
+          pinRecovery: null,
+          pinFailures: 0,
+          pinLockedUntil: null,
+        });
+
+        const unlockedUntil = nowMs + FRICTION_UNLOCK_WINDOW_MS;
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          frictionLock: {
+            ...settings.frictionLock,
+            pinHash: null,
+            unlockedUntil,
+          },
+          updatedAt: currentTime.toISOString(),
+        });
+        await publishCurrentState();
+        return { ok: true, data: { unlockedUntil, settings: updated } };
+      }),
+    ),
+
+    CLEAR_ANALYTICS: guard('CLEAR_ANALYTICS', async () => {
+      await deps.store.clearAnalytics();
+      await publishCurrentState();
+      return { ok: true, data: undefined };
+    }),
 
     START_FRICTION_CHALLENGE: guard(
       'START_FRICTION_CHALLENGE',

@@ -3,6 +3,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { getLocalDateKey } from '../../storage/defaults.ts';
 import { createStorageStore } from '../../storage/store.ts';
 import {
+  computeFilteredTwelveWeekReport,
   computeNextMidnightMs,
   createAnalyticsEngine,
 } from '../analytics.ts';
@@ -100,5 +101,44 @@ describe('analyticsEngine', () => {
 
     const nextAlarm = await fakeBrowser.alarms.get(ALARM_MIDNIGHT_MAINTENANCE);
     expect(nextAlarm?.scheduledTime).toBe(computeNextMidnightMs(midnight));
+  });
+
+  it('computes filtered 12-week stacked buckets, site/type breakdowns, and week-over-week delta', async () => {
+    const now = new Date(2026, 11, 20, 12, 0, 0);
+    const engine = createAnalyticsEngine({ store });
+    const lastWeek = new Date(2026, 11, 11, 12, 0, 0); // 9 days ago (W11)
+    const olderWeek = new Date(2026, 10, 10, 12, 0, 0); // 40 days ago (W7)
+
+    await engine.recordItemsHidden('youtube', 'shorts', 6, now);
+    await engine.recordItemsHidden('instagram', 'reels', 4, now);
+    await engine.recordBlockedRedirect('youtube', 2, now);
+    await engine.recordItemsHidden('youtube', 'shorts', 3, lastWeek);
+    await engine.recordItemsHidden('reddit', 'ads', 5, olderWeek);
+
+    const analytics = await store.getAnalytics();
+    const allReport = computeFilteredTwelveWeekReport(analytics, { now });
+    expect(allReport.weeklyBuckets).toHaveLength(12);
+    expect(allReport.thisWeekHidden).toBe(10);
+    expect(allReport.lastWeekHidden).toBe(3);
+    expect(allReport.weekOverWeekDeltaPct).toBe(233);
+    expect(allReport.totals.hiddenCount).toBe(18);
+    expect(allReport.totals.redirectsBlocked).toBe(2);
+    // Newest-first sorting
+    expect(allReport.byDay[0]?.dateKey).toBe(getLocalDateKey(now));
+
+    const ytShorts = computeFilteredTwelveWeekReport(analytics, {
+      platform: 'youtube',
+      contentType: 'shorts',
+      now,
+    });
+    expect(ytShorts.totals.hiddenCount).toBe(9);
+    expect(ytShorts.thisWeekHidden).toBe(6);
+    expect(ytShorts.lastWeekHidden).toBe(3);
+    expect(ytShorts.weekOverWeekDeltaPct).toBe(100);
+    // bySite is cross-filtered by contentType only (so youtube shorts appear, reddit ads do not)
+    expect(ytShorts.bySite.youtube.hiddenCount).toBe(9);
+    expect(ytShorts.bySite.reddit.hiddenCount).toBe(0);
+    // byContentType is cross-filtered by platform only (youtube redirects still visible)
+    expect(ytShorts.byContentType.redirect.redirectsBlocked).toBe(2);
   });
 });

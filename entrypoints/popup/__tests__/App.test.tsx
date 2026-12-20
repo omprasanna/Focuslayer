@@ -194,7 +194,7 @@ describe('PopupApp', () => {
     );
   });
 
-  it('gates Master Pause behind Friction Lock and shows Unlock link', async () => {
+  it('gates Master Pause behind interactive Friction Lock modal and auto-retries on unlock', async () => {
     const pinHash = await sha256Hex('9999');
     const settings = await store.getSettings();
     await store.saveSettings({
@@ -214,17 +214,47 @@ describe('PopupApp', () => {
     ) as HTMLButtonElement;
     expect(masterSwitch.getAttribute('aria-checked')).toBe('true');
 
+    // First attempt opens interactive FrictionUnlockModal inside Popup
     await clickButton(masterSwitch);
+    expect((await store.getSettings()).isPaused).toBe(false);
+    expect(container.querySelector('dialog[open]')).not.toBeNull();
+    expect(container.textContent).toContain('Friction Lock Active');
 
-    // Blocked by Friction Lock
+    // Cancelling closes modal and shows alert banner with Unlock button
+    await clickButton(findButtonByText('Cancel'));
+    expect(container.querySelector('dialog[open]')).toBeNull();
     expect((await store.getSettings()).isPaused).toBe(false);
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('Unlock Friction Lock');
-    const unlockBtn = findButtonByText('Unlock');
-    await clickButton(unlockBtn);
-    expect(fakeBrowser.tabs.create).toHaveBeenCalledWith({
-      url: `${fakeBrowser.runtime.getURL('/options.html')}#friction`,
+
+    // Attempt again -> wrong PIN shows error -> correct PIN unlocks AND auto-pauses
+    await clickButton(masterSwitch);
+    const pinInput = container.querySelector('input[name="pin"]') as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(pinInput, '0000');
+      pinInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    await clickButton(findButtonByText('Unlock'));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Incorrect PIN',
+    );
+    expect((await store.getSettings()).isPaused).toBe(false);
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(pinInput, '9999');
+      pinInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await clickButton(findButtonByText('Unlock'));
+    expect((await store.getSettings()).isPaused).toBe(true);
+    expect(container.querySelector('dialog[open]')).toBeNull();
   });
 
   it('shows all 7 Facebook toggles on facebook.com and quick-switcher on unsupported tabs', async () => {

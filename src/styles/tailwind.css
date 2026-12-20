@@ -160,6 +160,8 @@ dialog.fl-dialog:modal {
   background: transparent;
   color: inherit;
   max-width: min(440px, calc(100vw - 32px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 
 dialog.fl-dialog:modal::backdrop {

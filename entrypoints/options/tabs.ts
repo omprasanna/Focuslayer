@@ -22,24 +22,9 @@ export const OPTIONS_TABS: readonly OptionsTabDefinition[] = [
   { id: 'controls', label: 'Controls (100+)', hash: 'controls' },
   { id: 'profiles', label: 'Profiles & Presets', hash: 'profiles' },
   { id: 'keywords', label: 'Keywords, Whitelist & Zapper', hash: 'keywords' },
-  {
-    id: 'schedules',
-    label: 'Schedules & Limits',
-    hash: 'schedules',
-    isPlaceholder: true,
-  },
-  {
-    id: 'friction',
-    label: 'Friction Locks',
-    hash: 'friction',
-    isPlaceholder: true,
-  },
-  {
-    id: 'reports',
-    label: '12-Week Reports',
-    hash: 'reports',
-    isPlaceholder: true,
-  },
+  { id: 'schedules', label: 'Schedules & Limits', hash: 'schedules' },
+  { id: 'friction', label: 'Friction Locks', hash: 'friction' },
+  { id: 'reports', label: '12-Week Reports', hash: 'reports' },
   { id: 'settings', label: 'Backup & Settings', hash: 'settings' },
 ];
 

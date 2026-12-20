@@ -1245,6 +1245,9 @@ export function createStorageStore(
     getAnalytics,
     recordAnalyticsBatch: exclusive(recordAnalyticsBatch),
     pruneExpiredAnalytics: exclusive(pruneExpiredAnalytics),
+    clearAnalytics: exclusive(async (): Promise<void> => {
+      await writeKey(STORAGE_KEYS.ANALYTICS, {});
+    }),
     getEffectiveState,
     exportConfig,
     importConfig,

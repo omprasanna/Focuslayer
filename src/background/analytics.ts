@@ -52,6 +52,38 @@ export interface TwelveWeekAnalyticsReport {
   byContentType: Record<ContentType, { hiddenCount: number; redirectsBlocked: number; estimatedSecondsSaved: number }>;
 }
 
+export interface WeeklyStackedBucket {
+  weekIndex: number; // 0 (oldest, W1) .. 11 (newest, W12)
+  label: string; // "W1" .. "W12"
+  startDateKey: string;
+  endDateKey: string;
+  totalHidden: number;
+  redirectsBlocked: number;
+  estimatedSecondsSaved: number;
+  byContentType: Record<ContentType, number>;
+}
+
+export interface FilteredTwelveWeekReport {
+  windowDays: number;
+  startDateKey: string;
+  endDateKey: string;
+  platformFilter: PlatformId | 'all';
+  contentTypeFilter: ContentType | 'all';
+  thisWeekHidden: number;
+  lastWeekHidden: number;
+  weekOverWeekDeltaPct: number | null;
+  totals: {
+    hiddenCount: number;
+    redirectsBlocked: number;
+    estimatedSecondsSaved: number;
+    estimatedMinutesSaved: number;
+  };
+  weeklyBuckets: WeeklyStackedBucket[];
+  byDay: DailyAnalyticsBucket[];
+  bySite: Record<PlatformId, { hiddenCount: number; redirectsBlocked: number; estimatedSecondsSaved: number }>;
+  byContentType: Record<ContentType, { hiddenCount: number; redirectsBlocked: number; estimatedSecondsSaved: number }>;
+}
+
 export interface AnalyticsEngineOptions {
   store?: StorageStore;
   weights?: Partial<TimeSavedWeights>;
@@ -229,6 +261,154 @@ export function computeTwelveWeekReport(
       estimatedSecondsSaved,
       estimatedMinutesSaved: Math.round(estimatedSecondsSaved / 60),
     },
+    byDay,
+    bySite,
+    byContentType,
+  };
+}
+
+/**
+ * Computes a filterable 12-week (84-day) local analytics report with 12 stacked
+ * weekly buckets (`W1` oldest .. `W12` newest), week-over-week delta, cross-filtered
+ * site & content-type breakdowns, and newest-first daily log rows.
+ */
+export function computeFilteredTwelveWeekReport(
+  analytics: AnalyticsMap,
+  options: {
+    platform?: PlatformId | 'all';
+    contentType?: ContentType | 'all';
+    now?: Date;
+  } = {},
+): FilteredTwelveWeekReport {
+  const platformFilter = options.platform ?? 'all';
+  const contentTypeFilter = options.contentType ?? 'all';
+  const now = options.now ?? new Date();
+  const windowDays = ANALYTICS_RETENTION_DAYS; // 84 days = 12 * 7
+
+  const startDateKey = dateKeyDaysAgo(now, windowDays - 1);
+  const endDateKey = getLocalDateKey(now);
+  const thisWeekStartKey = dateKeyDaysAgo(now, 6);
+  const lastWeekStartKey = dateKeyDaysAgo(now, 13);
+  const lastWeekEndKey = dateKeyDaysAgo(now, 7);
+
+  const weeklyBuckets: WeeklyStackedBucket[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    const bucketStartDaysAgo = (12 - i) * 7 - 1;
+    const bucketEndDaysAgo = (11 - i) * 7;
+    weeklyBuckets.push({
+      weekIndex: i,
+      label: `W${i + 1}`,
+      startDateKey: dateKeyDaysAgo(now, bucketStartDaysAgo),
+      endDateKey: dateKeyDaysAgo(now, bucketEndDaysAgo),
+      totalHidden: 0,
+      redirectsBlocked: 0,
+      estimatedSecondsSaved: 0,
+      byContentType: createZeroContentTypeMap(),
+    });
+  }
+
+  const byDayMap = new Map<string, DailyAnalyticsBucket>();
+  const bySite = createEmptySiteTotals();
+  const byContentType = createEmptyContentTypeTotals();
+
+  let thisWeekHidden = 0;
+  let lastWeekHidden = 0;
+  let hiddenCount = 0;
+  let redirectsBlocked = 0;
+  let estimatedSecondsSaved = 0;
+
+  for (const entry of Object.values(analytics)) {
+    if (entry.dateKey < startDateKey || entry.dateKey > endDateKey) continue;
+
+    const matchesPlatform =
+      platformFilter === 'all' || entry.platform === platformFilter;
+    const matchesContentType =
+      contentTypeFilter === 'all' || entry.contentType === contentTypeFilter;
+
+    if (matchesContentType && PLATFORM_IDS.includes(entry.platform)) {
+      const site = bySite[entry.platform];
+      site.hiddenCount += entry.hiddenCount;
+      site.redirectsBlocked += entry.redirectsBlocked;
+      site.estimatedSecondsSaved += entry.estimatedSecondsSaved;
+    }
+
+    if (matchesPlatform && CONTENT_TYPES.includes(entry.contentType)) {
+      const ct = byContentType[entry.contentType];
+      ct.hiddenCount += entry.hiddenCount;
+      ct.redirectsBlocked += entry.redirectsBlocked;
+      ct.estimatedSecondsSaved += entry.estimatedSecondsSaved;
+    }
+
+    if (!matchesPlatform || !matchesContentType) continue;
+
+    hiddenCount += entry.hiddenCount;
+    redirectsBlocked += entry.redirectsBlocked;
+    estimatedSecondsSaved += entry.estimatedSecondsSaved;
+
+    if (entry.dateKey >= thisWeekStartKey && entry.dateKey <= endDateKey) {
+      thisWeekHidden += entry.hiddenCount;
+    } else if (
+      entry.dateKey >= lastWeekStartKey &&
+      entry.dateKey <= lastWeekEndKey
+    ) {
+      lastWeekHidden += entry.hiddenCount;
+    }
+
+    for (const bucket of weeklyBuckets) {
+      if (
+        entry.dateKey >= bucket.startDateKey &&
+        entry.dateKey <= bucket.endDateKey
+      ) {
+        bucket.totalHidden += entry.hiddenCount;
+        bucket.redirectsBlocked += entry.redirectsBlocked;
+        bucket.estimatedSecondsSaved += entry.estimatedSecondsSaved;
+        if (CONTENT_TYPES.includes(entry.contentType)) {
+          bucket.byContentType[entry.contentType] += entry.hiddenCount;
+        }
+        break;
+      }
+    }
+
+    const existingDay = byDayMap.get(entry.dateKey) ?? {
+      dateKey: entry.dateKey,
+      hiddenCount: 0,
+      redirectsBlocked: 0,
+      estimatedSecondsSaved: 0,
+    };
+    byDayMap.set(entry.dateKey, {
+      dateKey: entry.dateKey,
+      hiddenCount: existingDay.hiddenCount + entry.hiddenCount,
+      redirectsBlocked: existingDay.redirectsBlocked + entry.redirectsBlocked,
+      estimatedSecondsSaved:
+        existingDay.estimatedSecondsSaved + entry.estimatedSecondsSaved,
+    });
+  }
+
+  const byDay = [...byDayMap.values()].sort((a, b) =>
+    b.dateKey.localeCompare(a.dateKey),
+  );
+
+  const weekOverWeekDeltaPct =
+    lastWeekHidden > 0
+      ? Math.round(((thisWeekHidden - lastWeekHidden) / lastWeekHidden) * 100)
+      : null;
+
+  return {
+    windowDays,
+    startDateKey,
+    endDateKey,
+    platformFilter,
+    contentTypeFilter,
+    thisWeekHidden,
+    lastWeekHidden,
+    weekOverWeekDeltaPct,
+    totals: {
+      hiddenCount,
+      redirectsBlocked,
+      estimatedSecondsSaved,
+      estimatedMinutesSaved: Math.round(estimatedSecondsSaved / 60),
+    },
+    weeklyBuckets,
     byDay,
     bySite,
     byContentType,

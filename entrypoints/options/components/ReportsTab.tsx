@@ -1,0 +1,870 @@
+import { useId, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  Clock,
+  Shield,
+  Trash2,
+  TrendingUp,
+} from 'lucide-react';
+import { computeFilteredTwelveWeekReport } from '../../../src/background/analytics.ts';
+import {
+  CONTENT_TYPES,
+  PLATFORM_IDS,
+  type AnalyticsMap,
+  type ContentType,
+  type PlatformId,
+} from '../../../src/types/index.ts';
+import { PLATFORM_DISPLAY_NAMES } from '../tabs.ts';
+
+export interface ReportsTabProps {
+  analytics: AnalyticsMap;
+  now: () => Date;
+  onClearAnalytics: () => Promise<boolean>;
+}
+
+const CONTENT_TYPE_LABELS: Readonly<Record<ContentType, string>> = {
+  shorts: 'Shorts',
+  reels: 'Reels',
+  stories: 'Stories',
+  ads: 'Ads & Sponsored',
+  recommendations: 'Recommendations',
+  keywords: 'Keywords',
+  zapped: 'Zapped Elements',
+  redirect: 'Redirects',
+};
+
+const STACK_SERIES: ReadonlyArray<{
+  key: ContentType;
+  label: string;
+  color: string;
+}> = [
+  { key: 'shorts', label: 'Shorts', color: '#10b981' },
+  { key: 'reels', label: 'Reels', color: '#38bdf8' },
+  { key: 'stories', label: 'Stories', color: '#a78bfa' },
+  { key: 'ads', label: 'Ads', color: '#f59e0b' },
+  { key: 'recommendations', label: 'Recs', color: '#fb7185' },
+  { key: 'keywords', label: 'Keywords', color: '#94a3b8' },
+  { key: 'zapped', label: 'Zapped', color: '#71717a' },
+];
+
+function formatReclaimedTime(seconds: number): string {
+  if (seconds <= 0) return '0m';
+  if (seconds < 60) return '< 1m';
+  const totalMinutes = Math.round(seconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+}
+
+function formatShortDate(dateKey: string): string {
+  const parts = dateKey.split('-');
+  if (parts.length !== 3) return dateKey;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]) - 1;
+  const day = Number(parts[2]);
+  const d = new Date(year, month, day);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+export function ReportsTab({
+  analytics,
+  now,
+  onClearAnalytics,
+}: ReportsTabProps) {
+  const siteFilterId = useId();
+  const typeFilterId = useId();
+  const clearDialogRef = useRef<HTMLDialogElement | null>(null);
+  const clearTitleId = useId();
+
+  const [siteFilter, setSiteFilter] = useState<PlatformId | 'all'>('all');
+  const [contentFilter, setContentFilter] = useState<ContentType | 'all'>('all');
+  const [selectedWeekIndex, setSelectedWeekIndex] = useState<number>(11);
+  const [showAllDays, setShowAllDays] = useState(false);
+
+  const report = useMemo(
+    () =>
+      computeFilteredTwelveWeekReport(analytics, {
+        platform: siteFilter,
+        contentType: contentFilter,
+        now: now(),
+      }),
+    [analytics, siteFilter, contentFilter, now],
+  );
+
+  const maxWeeklyTotal = useMemo(() => {
+    let max = 0;
+    for (const bucket of report.weeklyBuckets) {
+      const barVal =
+        contentFilter === 'redirect' ? bucket.redirectsBlocked : bucket.totalHidden;
+      if (barVal > max) max = barVal;
+    }
+    return Math.max(1, max);
+  }, [report.weeklyBuckets, contentFilter]);
+
+  const maxSiteCount = useMemo(() => {
+    let max = 0;
+    for (const pid of PLATFORM_IDS) {
+      const s = report.bySite[pid];
+      const val = s.hiddenCount + s.redirectsBlocked;
+      if (val > max) max = val;
+    }
+    return Math.max(1, max);
+  }, [report.bySite]);
+
+  const maxContentTypeCount = useMemo(() => {
+    let max = 0;
+    for (const ct of CONTENT_TYPES) {
+      const entry = report.byContentType[ct];
+      const val = entry.hiddenCount + entry.redirectsBlocked;
+      if (val > max) max = val;
+    }
+    return Math.max(1, max);
+  }, [report.byContentType]);
+
+  const activeWeek =
+    report.weeklyBuckets[selectedWeekIndex] ?? report.weeklyBuckets[11];
+
+  const hasAnyData =
+    report.totals.hiddenCount > 0 || report.totals.redirectsBlocked > 0;
+
+  const visibleDays = showAllDays ? report.byDay : report.byDay.slice(0, 14);
+
+  const openClearDialog = () => {
+    const dialog = clearDialogRef.current;
+    if (!dialog) return;
+    if (typeof dialog.showModal === 'function') {
+      if (!dialog.open) dialog.showModal();
+    } else {
+      dialog.setAttribute('open', '');
+    }
+  };
+
+  const closeClearDialog = () => {
+    const dialog = clearDialogRef.current;
+    if (!dialog) return;
+    if (typeof dialog.close === 'function') {
+      if (dialog.open) dialog.close();
+    } else {
+      dialog.removeAttribute('open');
+    }
+  };
+
+  const handleConfirmClear = async () => {
+    const ok = await onClearAnalytics();
+    if (ok) {
+      closeClearDialog();
+    }
+  };
+
+  // Pure SVG chart geometry
+  const chartW = 720;
+  const chartH = 220;
+  const padTop = 18;
+  const padBottom = 30;
+  const padLeft = 40;
+  const padRight = 14;
+  const plotW = chartW - padLeft - padRight;
+  const plotH = chartH - padTop - padBottom;
+  const colW = plotW / 12;
+  const barW = Math.min(34, colW * 0.62);
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Header + Filter Bar */}
+      <header className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight">
+              12-Week Reports
+            </h1>
+            <p
+              className="mt-1 text-xs leading-relaxed"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Rolling 84-day summary stored 100% locally in your browser. Zero
+              telemetry leaves this device.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openClearDialog}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-medium"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-error-border)',
+              color: 'var(--fl-error)',
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Clear History</span>
+          </button>
+        </div>
+
+        <div role="search" className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor={siteFilterId}
+              className="text-[11px] font-medium"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Platform
+            </label>
+            <select
+              id={siteFilterId}
+              aria-label="Filter by site"
+              value={siteFilter}
+              onChange={(e) => setSiteFilter(e.target.value as PlatformId | 'all')}
+              className="h-8 min-w-[160px] cursor-pointer rounded-md border px-2 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            >
+              <option value="all">All 7 Sites</option>
+              {PLATFORM_IDS.map((pid) => (
+                <option key={pid} value={pid}>
+                  {PLATFORM_DISPLAY_NAMES[pid]}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor={typeFilterId}
+              className="text-[11px] font-medium"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Content Type
+            </label>
+            <select
+              id={typeFilterId}
+              aria-label="Filter by content type"
+              value={contentFilter}
+              onChange={(e) =>
+                setContentFilter(e.target.value as ContentType | 'all')
+              }
+              className="h-8 min-w-[170px] cursor-pointer rounded-md border px-2 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            >
+              <option value="all">All Content Types</option>
+              {CONTENT_TYPES.map((ct) => (
+                <option key={ct} value={ct}>
+                  {CONTENT_TYPE_LABELS[ct]}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </header>
+
+      {/* 4 Summary KPI Cards */}
+      <section
+        aria-label="Summary Metrics"
+        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+      >
+        <div
+          data-fl-kpi="this-week"
+          className="flex flex-col gap-1 rounded-lg border p-4"
+          style={{
+            backgroundColor: 'var(--fl-surface)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <span
+            className="text-[11px] font-medium"
+            style={{ color: 'var(--fl-text-muted)' }}
+          >
+            Hidden This Week
+          </span>
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="tabular-nums text-2xl font-semibold tracking-tight">
+              {report.thisWeekHidden.toLocaleString()}
+            </span>
+            {report.weekOverWeekDeltaPct !== null ? (
+              <span
+                className="tabular-nums rounded border px-1.5 py-0.5 font-mono text-[10px]"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color:
+                    report.weekOverWeekDeltaPct >= 0
+                      ? 'var(--fl-accent)'
+                      : 'var(--fl-text-muted)',
+                }}
+              >
+                {report.weekOverWeekDeltaPct >= 0 ? '+' : ''}
+                {report.weekOverWeekDeltaPct}% vs last wk
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <div
+          data-fl-kpi="total-12w"
+          className="flex flex-col gap-1 rounded-lg border p-4"
+          style={{
+            backgroundColor: 'var(--fl-surface)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center gap-1.5">
+            <BarChart3
+              className="h-3.5 w-3.5"
+              style={{ color: 'var(--fl-text-muted)' }}
+              aria-hidden="true"
+            />
+            <span
+              className="text-[11px] font-medium"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              12-Week Total Hidden
+            </span>
+          </div>
+          <span className="tabular-nums text-2xl font-semibold tracking-tight">
+            {report.totals.hiddenCount.toLocaleString()}
+          </span>
+        </div>
+
+        <div
+          data-fl-kpi="redirects"
+          className="flex flex-col gap-1 rounded-lg border p-4"
+          style={{
+            backgroundColor: 'var(--fl-surface)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center gap-1.5">
+            <Shield
+              className="h-3.5 w-3.5"
+              style={{ color: 'var(--fl-text-muted)' }}
+              aria-hidden="true"
+            />
+            <span
+              className="text-[11px] font-medium"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Blocked Redirects
+            </span>
+          </div>
+          <span className="tabular-nums text-2xl font-semibold tracking-tight">
+            {report.totals.redirectsBlocked.toLocaleString()}
+          </span>
+        </div>
+
+        <div
+          data-fl-kpi="time-reclaimed"
+          className="flex flex-col gap-1 rounded-lg border p-4"
+          style={{
+            backgroundColor: 'var(--fl-surface)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center gap-1.5">
+            <Clock
+              className="h-3.5 w-3.5"
+              style={{ color: 'var(--fl-accent)' }}
+              aria-hidden="true"
+            />
+            <span
+              className="text-[11px] font-medium"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Est. Time Reclaimed
+            </span>
+          </div>
+          <span
+            className="tabular-nums text-2xl font-semibold tracking-tight"
+            style={{ color: 'var(--fl-accent)' }}
+          >
+            {formatReclaimedTime(report.totals.estimatedSecondsSaved)}
+          </span>
+        </div>
+      </section>
+
+      {/* Pure SVG 12-Week Stacked Bar Chart */}
+      <section
+        aria-label="12-Week Trend Chart"
+        className="flex flex-col gap-3 rounded-lg border p-5"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <TrendingUp
+              className="h-4 w-4 shrink-0"
+              style={{ color: 'var(--fl-accent)' }}
+              aria-hidden="true"
+            />
+            <h2 className="text-sm font-semibold">
+              12-Week Activity ({formatShortDate(report.startDateKey)} –{' '}
+              {formatShortDate(report.endDateKey)})
+            </h2>
+          </div>
+
+          {activeWeek ? (
+            <div
+              data-fl-chart-tooltip="true"
+              className="tabular-nums rounded border px-2.5 py-1 font-mono text-[11px]"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text-secondary)',
+              }}
+            >
+              {activeWeek.label} ({formatShortDate(activeWeek.startDateKey)} –{' '}
+              {formatShortDate(activeWeek.endDateKey)}):{' '}
+              <strong>{activeWeek.totalHidden}</strong> hidden ·{' '}
+              <strong>{activeWeek.redirectsBlocked}</strong> redirects · ~
+              {formatReclaimedTime(activeWeek.estimatedSecondsSaved)}
+            </div>
+          ) : null}
+        </div>
+
+        {!hasAnyData ? (
+          <div
+            className="flex h-[180px] items-center justify-center rounded-md border border-dashed text-xs"
+            style={{
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-muted)',
+            }}
+          >
+            No hidden items recorded for the selected filters yet. Browse a
+            supported platform with rules enabled to populate your local report.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <svg
+              viewBox={`0 0 ${chartW} ${chartH}`}
+              role="img"
+              aria-label="12-Week Distractions Hidden Chart"
+              className="h-auto w-full min-w-[560px]"
+            >
+              {/* Horizontal gridlines */}
+              {[0, 0.5, 1].map((ratio) => {
+                const y = padTop + plotH * (1 - ratio);
+                const tickVal = Math.round(maxWeeklyTotal * ratio);
+                return (
+                  <g key={ratio}>
+                    <line
+                      x1={padLeft}
+                      y1={y}
+                      x2={chartW - padRight}
+                      y2={y}
+                      stroke="var(--fl-border)"
+                      strokeDasharray={ratio === 0 ? undefined : '3 3'}
+                    />
+                    <text
+                      x={padLeft - 8}
+                      y={y + 3.5}
+                      textAnchor="end"
+                      fontSize="10"
+                      fontFamily="ui-monospace, monospace"
+                      fill="var(--fl-text-muted)"
+                    >
+                      {tickVal}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Stacked Weekly Bars */}
+              {report.weeklyBuckets.map((bucket, idx) => {
+                const cx = padLeft + colW * idx + colW / 2;
+                const x = cx - barW / 2;
+                const isSelected = idx === selectedWeekIndex;
+                let yCursor = padTop + plotH;
+
+                const segments =
+                  contentFilter === 'redirect'
+                    ? bucket.redirectsBlocked > 0
+                      ? [
+                          {
+                            key: 'redirect',
+                            value: bucket.redirectsBlocked,
+                            color: '#14b8a6',
+                          },
+                        ]
+                      : []
+                    : STACK_SERIES.map((series) => ({
+                        key: series.key,
+                        value: bucket.byContentType[series.key],
+                        color: series.color,
+                      })).filter((s) => s.value > 0);
+
+                return (
+                  <g
+                    key={bucket.label}
+                    tabIndex={0}
+                    role="button"
+                    aria-label={`${bucket.label}: ${bucket.totalHidden} hidden, ${bucket.redirectsBlocked} redirects`}
+                    onMouseEnter={() => setSelectedWeekIndex(idx)}
+                    onFocus={() => setSelectedWeekIndex(idx)}
+                    onClick={() => setSelectedWeekIndex(idx)}
+                    style={{ cursor: 'pointer', outline: 'none' }}
+                  >
+                    <rect
+                      x={padLeft + colW * idx + 2}
+                      y={padTop}
+                      width={colW - 4}
+                      height={plotH}
+                      rx={4}
+                      fill={
+                        isSelected
+                          ? 'var(--fl-surface-hover)'
+                          : 'transparent'
+                      }
+                      opacity={isSelected ? 0.55 : 0}
+                    />
+                    {segments.map((seg) => {
+                      const h = (seg.value / maxWeeklyTotal) * plotH;
+                      yCursor -= h;
+                      return (
+                        <rect
+                          key={seg.key}
+                          x={x}
+                          y={yCursor}
+                          width={barW}
+                          height={Math.max(1, h)}
+                          fill={seg.color}
+                        />
+                      );
+                    })}
+                    <text
+                      x={cx}
+                      y={chartH - 10}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontFamily="ui-monospace, monospace"
+                      fontWeight={isSelected ? '700' : '400'}
+                      fill={
+                        isSelected ? 'var(--fl-text)' : 'var(--fl-text-muted)'
+                      }
+                    >
+                      {bucket.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+        )}
+
+        {/* Legend */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t pt-3 text-[11px]" style={{ borderColor: 'var(--fl-border)', color: 'var(--fl-text-muted)' }}>
+          {(contentFilter === 'redirect'
+            ? [{ key: 'redirect', label: 'Redirects', color: '#14b8a6' }]
+            : STACK_SERIES
+          ).map((series) => (
+            <div key={series.key} className="inline-flex items-center gap-1.5">
+              <span
+                className="h-2.5 w-2.5 rounded-sm"
+                style={{ backgroundColor: series.color }}
+                aria-hidden="true"
+              />
+              <span>{series.label}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Bottom 2-Column Grid */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* Breakdown by Platform & Content Type */}
+        <div className="flex flex-col gap-5">
+          <section
+            aria-label="Breakdown by Platform"
+            className="flex flex-col gap-3 rounded-lg border p-5"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <h2 className="text-sm font-semibold">Breakdown by Platform</h2>
+            <div className="flex flex-col gap-2.5">
+              {PLATFORM_IDS.map((pid) => {
+                const entry = report.bySite[pid];
+                const total = entry.hiddenCount + entry.redirectsBlocked;
+                const pct = Math.round((total / maxSiteCount) * 100);
+                const selected = siteFilter === pid;
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    onClick={() => setSiteFilter(selected ? 'all' : pid)}
+                    className="flex cursor-pointer flex-col gap-1 rounded-md p-1.5 text-left transition-colors"
+                    style={{
+                      backgroundColor: selected
+                        ? 'var(--fl-accent-subtle)'
+                        : 'transparent',
+                    }}
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium">
+                        {PLATFORM_DISPLAY_NAMES[pid]}
+                      </span>
+                      <span
+                        className="tabular-nums font-mono text-[11px]"
+                        style={{ color: 'var(--fl-text-muted)' }}
+                      >
+                        {total.toLocaleString()} · ~
+                        {formatReclaimedTime(entry.estimatedSecondsSaved)}
+                      </span>
+                    </div>
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: 'var(--fl-border)' }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${total > 0 ? Math.max(3, pct) : 0}%`,
+                          backgroundColor: 'var(--fl-accent)',
+                        }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section
+            aria-label="Breakdown by Content Type"
+            className="flex flex-col gap-3 rounded-lg border p-5"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <h2 className="text-sm font-semibold">Breakdown by Content Type</h2>
+            <div className="flex flex-col gap-2">
+              {CONTENT_TYPES.map((ct) => {
+                const entry = report.byContentType[ct];
+                const total = entry.hiddenCount + entry.redirectsBlocked;
+                const pct = Math.round((total / maxContentTypeCount) * 100);
+                const selected = contentFilter === ct;
+                const seriesColor =
+                  STACK_SERIES.find((s) => s.key === ct)?.color ?? '#14b8a6';
+                return (
+                  <button
+                    key={ct}
+                    type="button"
+                    onClick={() => setContentFilter(selected ? 'all' : ct)}
+                    className="flex cursor-pointer flex-col gap-1 rounded-md p-1 text-left transition-colors"
+                    style={{
+                      backgroundColor: selected
+                        ? 'var(--fl-surface-hover)'
+                        : 'transparent',
+                    }}
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span>{CONTENT_TYPE_LABELS[ct]}</span>
+                      <span
+                        className="tabular-nums font-mono text-[11px]"
+                        style={{ color: 'var(--fl-text-muted)' }}
+                      >
+                        {total.toLocaleString()}
+                      </span>
+                    </div>
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: 'var(--fl-border)' }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${total > 0 ? Math.max(3, pct) : 0}%`,
+                          backgroundColor: seriesColor,
+                        }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+
+        {/* Recent Daily Log Table */}
+        <section
+          aria-label="Recent Daily Log"
+          className="flex flex-col gap-3 rounded-lg border p-5"
+          style={{
+            backgroundColor: 'var(--fl-surface)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Recent Daily Log</h2>
+            <span
+              className="tabular-nums font-mono text-[11px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              {report.byDay.length} active day{report.byDay.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          {report.byDay.length === 0 ? (
+            <p
+              className="py-8 text-center text-xs"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              No daily entries match your current filter.
+            </p>
+          ) : (
+            <>
+              <div
+                className="overflow-x-auto rounded-md border"
+                style={{ borderColor: 'var(--fl-border)' }}
+              >
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr
+                      className="border-b text-[10.5px] uppercase tracking-wider"
+                      style={{
+                        backgroundColor: 'var(--fl-surface-elevated)',
+                        borderColor: 'var(--fl-border)',
+                        color: 'var(--fl-text-muted)',
+                      }}
+                    >
+                      <th scope="col" className="px-3 py-2 font-medium">
+                        Date
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        Hidden
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        Redirects
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        Est. Saved
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleDays.map((day, idx) => (
+                      <tr
+                        key={day.dateKey}
+                        className={idx > 0 ? 'border-t' : undefined}
+                        style={{ borderColor: 'var(--fl-border)' }}
+                      >
+                        <td className="tabular-nums px-3 py-2 font-mono">
+                          {day.dateKey}
+                        </td>
+                        <td className="tabular-nums px-3 py-2 text-right font-mono">
+                          {day.hiddenCount.toLocaleString()}
+                        </td>
+                        <td className="tabular-nums px-3 py-2 text-right font-mono">
+                          {day.redirectsBlocked.toLocaleString()}
+                        </td>
+                        <td
+                          className="tabular-nums px-3 py-2 text-right font-mono"
+                          style={{ color: 'var(--fl-accent)' }}
+                        >
+                          {formatReclaimedTime(day.estimatedSecondsSaved)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {report.byDay.length > 14 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllDays((prev) => !prev)}
+                  className="cursor-pointer self-center text-xs font-medium underline underline-offset-2"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  {showAllDays
+                    ? 'Show recent 14 days'
+                    : `Show all ${report.byDay.length} days`}
+                </button>
+              ) : null}
+            </>
+          )}
+        </section>
+      </div>
+
+      {/* Clear History Confirmation Dialog */}
+      <dialog
+        ref={clearDialogRef}
+        aria-labelledby={clearTitleId}
+        className="fl-dialog"
+        onCancel={(e) => {
+          e.preventDefault();
+          closeClearDialog();
+        }}
+      >
+        <div
+          className="flex flex-col gap-4 rounded-lg border p-5 shadow-xl"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+            color: 'var(--fl-text)',
+          }}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className="mt-0.5 h-4 w-4 shrink-0"
+              style={{ color: 'var(--fl-error)' }}
+              aria-hidden="true"
+            />
+            <div>
+              <h2 id={clearTitleId} className="text-sm font-semibold">
+                Clear Analytics History?
+              </h2>
+              <p
+                className="mt-1 text-xs leading-relaxed"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                This permanently removes your local 12-week count history and
+                estimated time reclaimed stats. Your profiles, schedules, limits,
+                and filters will not be affected.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={closeClearDialog}
+              className="h-8 cursor-pointer rounded-md border px-3 text-xs font-medium"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text-secondary)',
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmClear()}
+              className="h-8 cursor-pointer rounded-md border px-3 text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--fl-error)',
+                borderColor: 'var(--fl-error)',
+                color: '#ffffff',
+              }}
+            >
+              Confirm Clear
+            </button>
+          </div>
+        </div>
+      </dialog>
+    </div>
+  );
+}
+
+export default ReportsTab;

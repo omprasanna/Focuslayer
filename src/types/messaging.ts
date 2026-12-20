@@ -5,6 +5,7 @@ import {
   ContextProfileSchema,
   EffectiveStateSchema,
   FocusScheduleSchema,
+  FrictionLockConfigSchema,
   IntentionalityConfigSchema,
   KeywordFilterSchema,
   PlatformIdSchema,
@@ -104,6 +105,9 @@ export const RequestPayloadSchemas = {
   UPSERT_SCHEDULE: z.object({
     schedule: FocusScheduleSchema,
   }),
+  DELETE_SCHEDULE: z.object({
+    scheduleId: z.string().min(1),
+  }),
   UPDATE_SITE_LIMIT: z.object({
     platform: PlatformIdSchema,
     dailyLimitMinutes: z.number().int().min(1).max(1440),
@@ -133,8 +137,19 @@ export const RequestPayloadSchemas = {
     intentionality: IntentionalityConfigSchema,
   }),
   RESET_ALL_SETTINGS: z.void(),
+  CLEAR_ANALYTICS: z.void(),
   RECORD_ANALYTICS_BATCH: z.object({
     events: z.array(AnalyticsBatchEventSchema),
+  }),
+  UPDATE_FRICTION_LOCK: z.object({
+    pinHash: FrictionLockConfigSchema.shape.pinHash.optional(),
+    cooldownSeconds: FrictionLockConfigSchema.shape.cooldownSeconds.optional(),
+    phraseLockEnabled: z.boolean().optional(),
+  }),
+  LOCK_FRICTION_NOW: z.void(),
+  START_PIN_RECOVERY: z.void(),
+  COMPLETE_PIN_RECOVERY: z.object({
+    challengeId: z.string().min(1),
   }),
   START_FRICTION_CHALLENGE: z.object({
     method: ChallengeMethodSchema,
@@ -181,6 +196,7 @@ export interface RequestPayloadMap {
   UPSERT_PROFILE: { profile: ContextProfile };
   DELETE_PROFILE: { profileId: string };
   UPSERT_SCHEDULE: { schedule: FocusSchedule };
+  DELETE_SCHEDULE: { scheduleId: string };
   UPDATE_SITE_LIMIT: {
     platform: PlatformId;
     dailyLimitMinutes: number;
@@ -202,9 +218,18 @@ export interface RequestPayloadMap {
   };
   UPDATE_INTENTIONALITY: { intentionality: IntentionalityConfig };
   RESET_ALL_SETTINGS: void;
+  CLEAR_ANALYTICS: void;
   RECORD_ANALYTICS_BATCH: {
     events: AnalyticsBatchEvent[];
   };
+  UPDATE_FRICTION_LOCK: {
+    pinHash?: string | null;
+    cooldownSeconds?: number;
+    phraseLockEnabled?: boolean;
+  };
+  LOCK_FRICTION_NOW: void;
+  START_PIN_RECOVERY: void;
+  COMPLETE_PIN_RECOVERY: { challengeId: string };
   START_FRICTION_CHALLENGE: {
     method: ChallengeMethod;
   };
@@ -229,6 +254,7 @@ export interface RequestResponseMap {
   UPSERT_PROFILE: ContextProfile;
   DELETE_PROFILE: void;
   UPSERT_SCHEDULE: FocusSchedule[];
+  DELETE_SCHEDULE: FocusSchedule[];
   UPDATE_SITE_LIMIT: DailySiteLimit;
   SAVE_KEYWORDS: KeywordFilter[];
   SAVE_WHITELIST: WhitelistEntry[];
@@ -242,7 +268,19 @@ export interface RequestResponseMap {
   };
   UPDATE_INTENTIONALITY: GlobalSettings;
   RESET_ALL_SETTINGS: GlobalSettings;
+  CLEAR_ANALYTICS: void;
   RECORD_ANALYTICS_BATCH: void;
+  UPDATE_FRICTION_LOCK: GlobalSettings;
+  LOCK_FRICTION_NOW: GlobalSettings;
+  START_PIN_RECOVERY: {
+    challengeId: string;
+    readyAt: number;
+    expiresAt: number;
+  };
+  COMPLETE_PIN_RECOVERY: {
+    unlockedUntil: number;
+    settings: GlobalSettings;
+  };
   START_FRICTION_CHALLENGE: {
     challengeId: string;
     method: ChallengeMethod;

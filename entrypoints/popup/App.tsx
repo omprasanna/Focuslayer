@@ -22,6 +22,7 @@ import {
   whitelistIdentifiersMatch,
   type PageIdentity,
 } from '../../src/engine/whitelist.ts';
+import { FrictionUnlockModal } from '../../src/components/FrictionUnlockModal.tsx';
 import { onBroadcastEvent, sendRequest } from '../../src/messaging/bus.ts';
 import { BUILT_IN_PROFILE_IDS } from '../../src/storage/defaults.ts';
 import {
@@ -58,6 +59,13 @@ export interface PopupAppProps {
 interface PopupNotice {
   message: string;
   isFrictionLock: boolean;
+}
+
+interface UnlockModalState {
+  open: boolean;
+  actionLabel?: string;
+  retry?: () => Promise<void>;
+  cancelMessage?: string;
 }
 
 interface ActiveTabInfo {
@@ -150,6 +158,9 @@ export function PopupApp({
   const [pageIdentity, setPageIdentity] = useState<PageIdentity | null>(null);
   const [notice, setNotice] = useState<PopupNotice | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [unlockModal, setUnlockModal] = useState<UnlockModalState>({
+    open: false,
+  });
 
   const closePopup = useCallback(() => {
     if (onClosePopup) {
@@ -300,12 +311,35 @@ export function PopupApp({
     });
   };
 
+  const openFrictionGate = (opts: {
+    actionLabel: string;
+    cancelMessage: string;
+    retry: () => Promise<void>;
+  }) => {
+    setUnlockModal({
+      open: true,
+      actionLabel: opts.actionLabel,
+      cancelMessage: opts.cancelMessage,
+      retry: opts.retry,
+    });
+  };
+
   const handleTogglePaused = async (nextPaused: boolean) => {
     setNotice(null);
     setBusyKey('paused');
     try {
       const res = await sendRequest('SET_PAUSED', { paused: nextPaused });
       if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          openFrictionGate({
+            actionLabel: 'Pause FocusLayer',
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleTogglePaused(nextPaused);
+            },
+          });
+          return;
+        }
         showError(res.message, res.error);
         return;
       }
@@ -333,12 +367,32 @@ export function PopupApp({
           profileId: targetProfileId,
         });
         if (!res.ok) {
+          if (res.error === 'LOCKED_BY_FRICTION') {
+            openFrictionGate({
+              actionLabel: `Switch to ${mode === 'CREATOR' ? 'Creator' : 'User'} Mode`,
+              cancelMessage: res.message,
+              retry: async () => {
+                await handleSwitchMode(mode);
+              },
+            });
+            return;
+          }
           showError(res.message, res.error);
           return;
         }
       } else {
         const res = await sendRequest('SET_MODE', { mode });
         if (!res.ok) {
+          if (res.error === 'LOCKED_BY_FRICTION') {
+            openFrictionGate({
+              actionLabel: `Switch to ${mode === 'CREATOR' ? 'Creator' : 'User'} Mode`,
+              cancelMessage: res.message,
+              retry: async () => {
+                await handleSwitchMode(mode);
+              },
+            });
+            return;
+          }
           showError(res.message, res.error);
           return;
         }
@@ -356,6 +410,16 @@ export function PopupApp({
     try {
       const res = await sendRequest('ACTIVATE_PROFILE', { profileId });
       if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          openFrictionGate({
+            actionLabel: `Switch to "${profiles[profileId]?.name ?? profileId}"`,
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleSelectProfile(profileId);
+            },
+          });
+          return;
+        }
         showError(res.message, res.error);
         return;
       }
@@ -378,6 +442,16 @@ export function PopupApp({
         profileId: nextProfileId,
       });
       if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          openFrictionGate({
+            actionLabel: `Apply preset "${profiles[nextProfileId]?.name ?? nextProfileId}"`,
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleTogglePreset(presetId);
+            },
+          });
+          return;
+        }
         showError(res.message, res.error);
         return;
       }
@@ -406,6 +480,16 @@ export function PopupApp({
           enabled: nextEnabled,
         });
         if (!res.ok) {
+          if (res.error === 'LOCKED_BY_FRICTION') {
+            openFrictionGate({
+              actionLabel: `Disable ${toggle.label}`,
+              cancelMessage: res.message,
+              retry: async () => {
+                await handleQuickToggle(toggle, nextEnabled);
+              },
+            });
+            return;
+          }
           showError(res.message, res.error);
           return;
         }
@@ -431,6 +515,16 @@ export function PopupApp({
           profile: updatedProfile,
         });
         if (!res.ok) {
+          if (res.error === 'LOCKED_BY_FRICTION') {
+            openFrictionGate({
+              actionLabel: `Disable ${toggle.label}`,
+              cancelMessage: res.message,
+              retry: async () => {
+                await handleQuickToggle(toggle, nextEnabled);
+              },
+            });
+            return;
+          }
           showError(res.message, res.error);
           return;
         }
@@ -471,6 +565,16 @@ export function PopupApp({
         exemptRules: ['*'],
       });
       if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          openFrictionGate({
+            actionLabel: `Whitelist ${pageIdentity.label}`,
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleToggleWhitelist();
+            },
+          });
+          return;
+        }
         showError(res.message, res.error);
         return;
       }
@@ -628,7 +732,12 @@ export function PopupApp({
             {notice.isFrictionLock ? (
               <button
                 type="button"
-                onClick={() => void openOptions('friction')}
+                onClick={() =>
+                  setUnlockModal({
+                    open: true,
+                    actionLabel: 'Unlock settings for 10 minutes',
+                  })
+                }
                 className="cursor-pointer font-semibold underline underline-offset-2"
               >
                 Unlock
@@ -1198,6 +1307,31 @@ export function PopupApp({
           />
         </button>
       </footer>
+
+      {settings ? (
+        <FrictionUnlockModal
+          open={unlockModal.open}
+          compact
+          frictionLock={settings.frictionLock}
+          actionLabel={unlockModal.actionLabel}
+          now={now}
+          onUnlocked={async () => {
+            const retry = unlockModal.retry;
+            setUnlockModal({ open: false });
+            await loadSnapshot();
+            if (retry) {
+              await retry();
+            }
+          }}
+          onClose={() => {
+            const cancelMessage = unlockModal.cancelMessage;
+            setUnlockModal({ open: false });
+            if (cancelMessage) {
+              showError(cancelMessage, 'LOCKED_BY_FRICTION');
+            }
+          }}
+        />
+      ) : null}
     </main>
   );
 }

@@ -13,10 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { browser, type Browser } from 'wxt/browser';
-import {
-  computeWeeklySummary,
-  type WeeklyAnalyticsSummary,
-} from '../../src/background/analytics.ts';
+import { FrictionUnlockModal } from '../../src/components/FrictionUnlockModal.tsx';
 import { onBroadcastEvent, sendRequest } from '../../src/messaging/bus.ts';
 import { BUILT_IN_PROFILE_IDS } from '../../src/storage/defaults.ts';
 import {
@@ -24,28 +21,31 @@ import {
   type StorageStore,
 } from '../../src/storage/store.ts';
 import { createAllOffPlatformRules } from '../../src/storage/switchRegistry.ts';
-import {
-  PLATFORM_IDS,
-  type AppMode,
-  type ContextProfile,
-  type EffectiveState,
-  type FocusLayerExportV1,
-  type FocusSchedule,
-  type GlobalSettings,
-  type IntentionalityConfig,
-  type KeywordFilter,
-  type PlatformId,
-  type VisualModifierKey,
-  type WhitelistEntry,
-  type ZappedElement,
+import type {
+  AnalyticsMap,
+  AppMode,
+  ContextProfile,
+  EffectiveState,
+  FocusLayerExportV1,
+  FocusSchedule,
+  GlobalSettings,
+  IntentionalityConfig,
+  KeywordFilter,
+  PlatformId,
+  VisualModifierKey,
+  WhitelistEntry,
+  ZappedElement,
 } from '../../src/types/index.ts';
 import { BackupSettingsTab } from './components/BackupSettingsTab.tsx';
 import { ControlsTab } from './components/ControlsTab.tsx';
-import { PlaceholderTab } from './components/PlaceholderTab.tsx';
+import { FrictionLocksTab } from './components/FrictionLocksTab.tsx';
 import { ProfilesTab } from './components/ProfilesTab.tsx';
+import { ReportsTab } from './components/ReportsTab.tsx';
 import { RulesZapperTab } from './components/RulesZapperTab.tsx';
+import { SchedulesLimitsTab } from './components/SchedulesLimitsTab.tsx';
 import {
   OPTIONS_TABS,
+  PLATFORM_DISPLAY_NAMES,
   resolveTabFromHash,
   type OptionsTabId,
   type RulesSubSection,
@@ -60,6 +60,14 @@ interface OptionsNotice {
   kind: 'error' | 'warning' | 'success';
   message: string;
   isFrictionLock?: boolean;
+}
+
+interface UnlockModalState {
+  open: boolean;
+  actionLabel?: string;
+  initialView?: 'default' | 'pin_recovery';
+  retry?: () => Promise<void>;
+  cancelMessage?: string;
 }
 
 const DEFAULT_NOW = (): Date => new Date();
@@ -114,42 +122,18 @@ export function OptionsApp({
   const [keywords, setKeywords] = useState<KeywordFilter[]>([]);
   const [whitelist, setWhitelist] = useState<WhitelistEntry[]>([]);
   const [zapped, setZapped] = useState<ZappedElement[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsMap>({});
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
   );
-  const [weeklySummary, setWeeklySummary] = useState<WeeklyAnalyticsSummary>({
-    startDateKey: '',
-    endDateKey: '',
-    totalHidden: 0,
-    totalRedirectsBlocked: 0,
-    estimatedSecondsReclaimed: 0,
-    estimatedMinutesReclaimed: 0,
-    label: 'This week: 0 hidden',
-    byPlatform: {
-      youtube: 0,
-      facebook: 0,
-      instagram: 0,
-      x: 0,
-      reddit: 0,
-      linkedin: 0,
-      tiktok: 0,
-    },
-    byContentType: {
-      shorts: 0,
-      reels: 0,
-      stories: 0,
-      ads: 0,
-      recommendations: 0,
-      keywords: 0,
-      zapped: 0,
-      redirect: 0,
-    },
-  });
   const [storageBytes, setStorageBytes] = useState(0);
   const [editingProfileId, setEditingProfileId] = useState<string>(
     BUILT_IN_PROFILE_IDS.DEFAULT,
   );
   const [notice, setNotice] = useState<OptionsNotice | null>(null);
+  const [unlockModal, setUnlockModal] = useState<UnlockModalState>({
+    open: false,
+  });
 
   const showNotice = useCallback((next: OptionsNotice) => {
     setNotice(next);
@@ -202,8 +186,8 @@ export function OptionsApp({
     setKeywords(nextKeywords);
     setWhitelist(nextWhitelist);
     setZapped(nextZapped);
+    setAnalytics(nextAnalytics);
     setEffectiveState(nextEffective);
-    setWeeklySummary(computeWeeklySummary(nextAnalytics, currentNow));
 
     setEditingProfileId((prev) =>
       Object.prototype.hasOwnProperty.call(nextProfiles, prev)
@@ -283,10 +267,38 @@ export function OptionsApp({
     }
   };
 
+  const openFrictionGate = useCallback(
+    (opts: {
+      actionLabel?: string;
+      initialView?: 'default' | 'pin_recovery';
+      cancelMessage?: string;
+      retry?: () => Promise<void>;
+    }) => {
+      setUnlockModal({
+        open: true,
+        actionLabel: opts.actionLabel,
+        initialView: opts.initialView,
+        cancelMessage: opts.cancelMessage,
+        retry: opts.retry,
+      });
+    },
+    [],
+  );
+
   const handleActivateProfile = async (profileId: string) => {
     setNotice(null);
     const res = await sendRequest('ACTIVATE_PROFILE', { profileId });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: `Switch to "${profiles[profileId]?.name ?? profileId}"`,
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleActivateProfile(profileId);
+          },
+        });
+        return;
+      }
       showError(res.message, res.error);
       return;
     }
@@ -312,6 +324,16 @@ export function OptionsApp({
       enabled,
     });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: `Disable ${ruleKey.replace(/_/g, ' ')} on ${PLATFORM_DISPLAY_NAMES[platform]}`,
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleToggleRule(profileId, platform, ruleKey, enabled);
+          },
+        });
+        return;
+      }
       showError(res.message, res.error);
       return;
     }
@@ -325,6 +347,16 @@ export function OptionsApp({
     setNotice(null);
     const res = await sendRequest('UPSERT_PROFILE', { profile: updated });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: `Modify profile "${updated.name}"`,
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpsertProfile(updated, successMessage);
+          },
+        });
+        return false;
+      }
       showError(res.message, res.error);
       return false;
     }
@@ -452,6 +484,16 @@ export function OptionsApp({
     setNotice(null);
     const res = await sendRequest('DELETE_PROFILE', { profileId });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: `Delete profile "${profiles[profileId]?.name ?? profileId}"`,
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleDeleteProfile(profileId);
+          },
+        });
+        return;
+      }
       showError(res.message, res.error);
       return;
     }
@@ -468,6 +510,16 @@ export function OptionsApp({
     setNotice(null);
     const res = await sendRequest('SAVE_KEYWORDS', { keywords: next });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Update keyword filters',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleSaveKeywords(next);
+          },
+        });
+        return false;
+      }
       showError(res.message, res.error);
       return false;
     }
@@ -481,6 +533,16 @@ export function OptionsApp({
     setNotice(null);
     const res = await sendRequest('SAVE_WHITELIST', { entries: next });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Update whitelist entries',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleSaveWhitelist(next);
+          },
+        });
+        return false;
+      }
       showError(res.message, res.error);
       return false;
     }
@@ -494,6 +556,16 @@ export function OptionsApp({
     setNotice(null);
     const res = await sendRequest('SAVE_ZAPPED_ELEMENTS', { entries: next });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Update zapped elements',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleSaveZapped(next);
+          },
+        });
+        return false;
+      }
       showError(res.message, res.error);
       return false;
     }
@@ -509,10 +581,164 @@ export function OptionsApp({
       intentionality: next,
     });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Update Intentionality Prompt settings',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateIntentionality(next);
+          },
+        });
+        return false;
+      }
       showError(res.message, res.error);
       return false;
     }
     await loadSnapshot();
+    return true;
+  };
+
+  const handleUpsertSchedule = async (
+    schedule: FocusSchedule,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPSERT_SCHEDULE', { schedule });
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: `Modify schedule "${schedule.name}"`,
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpsertSchedule(schedule);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: `Saved schedule "${schedule.name}".`,
+    });
+    return true;
+  };
+
+  const handleDeleteSchedule = async (
+    scheduleId: string,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const targetName =
+      schedules.find((s) => s.id === scheduleId)?.name ?? 'schedule';
+    const res = await sendRequest('DELETE_SCHEDULE', { scheduleId });
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: `Delete schedule "${targetName}"`,
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleDeleteSchedule(scheduleId);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: `Deleted schedule "${targetName}".`,
+    });
+    return true;
+  };
+
+  const handleUpdateSiteLimit = async (
+    platform: PlatformId,
+    dailyLimitMinutes: number,
+    enabled: boolean,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_SITE_LIMIT', {
+      platform,
+      dailyLimitMinutes,
+      enabled,
+    });
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: `Update ${PLATFORM_DISPLAY_NAMES[platform]} daily limit`,
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateSiteLimit(platform, dailyLimitMinutes, enabled);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleUpdateFrictionLock = async (config: {
+    pinHash?: string | null;
+    cooldownSeconds?: number;
+    phraseLockEnabled?: boolean;
+  }): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_FRICTION_LOCK', config);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify Friction Lock settings',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateFrictionLock(config);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Friction Lock settings updated.',
+    });
+    return true;
+  };
+
+  const handleLockNow = async (): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('LOCK_FRICTION_NOW');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Friction Lock re-armed immediately.',
+    });
+    return true;
+  };
+
+  const handleClearAnalytics = async (): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('CLEAR_ANALYTICS');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Local 12-week analytics history cleared.',
+    });
     return true;
   };
 
@@ -545,6 +771,16 @@ export function OptionsApp({
     setNotice(null);
     const res = await sendRequest('IMPORT_CONFIG', { payload });
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Import JSON backup',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleImportJson(payload);
+          },
+        });
+        return false;
+      }
       showError(res.message, res.error);
       return false;
     }
@@ -579,6 +815,16 @@ export function OptionsApp({
     setNotice(null);
     const res = await sendRequest('RESET_ALL_SETTINGS');
     if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Reset all settings to defaults',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleResetAllSettings();
+          },
+        });
+        return;
+      }
       showError(res.message, res.error);
       return;
     }
@@ -594,10 +840,6 @@ export function OptionsApp({
     profiles[editingProfileId] ??
     profiles[effectiveState?.effectiveProfileId ?? BUILT_IN_PROFILE_IDS.DEFAULT] ??
     profiles[BUILT_IN_PROFILE_IDS.DEFAULT];
-
-  const enabledLimitsCount = effectiveState
-    ? PLATFORM_IDS.filter((pid) => effectiveState.limits[pid].enabled).length
-    : 0;
 
   return (
     <div
@@ -764,10 +1006,14 @@ export function OptionsApp({
                 {notice.isFrictionLock ? (
                   <button
                     type="button"
-                    onClick={() => navigateTab('friction')}
+                    onClick={() =>
+                      openFrictionGate({
+                        actionLabel: 'Unlock settings for 10 minutes',
+                      })
+                    }
                     className="cursor-pointer font-semibold underline underline-offset-2"
                   >
-                    Open Friction Locks
+                    Unlock Now
                   </button>
                 ) : null}
                 <button
@@ -832,7 +1078,37 @@ export function OptionsApp({
               onSaveWhitelist={handleSaveWhitelist}
               onSaveZapped={handleSaveZapped}
             />
-          ) : activeTab === 'settings' ? (
+          ) : activeTab === 'schedules' ? (
+            <SchedulesLimitsTab
+              schedules={schedules}
+              profiles={profiles}
+              limits={effectiveState.limits}
+              isFrictionLocked={effectiveState.isFrictionLocked}
+              onUpsertSchedule={handleUpsertSchedule}
+              onDeleteSchedule={handleDeleteSchedule}
+              onUpdateSiteLimit={handleUpdateSiteLimit}
+            />
+          ) : activeTab === 'friction' ? (
+            <FrictionLocksTab
+              settings={settings}
+              isFrictionLocked={effectiveState.isFrictionLocked}
+              now={now}
+              onUpdateFrictionLock={handleUpdateFrictionLock}
+              onLockNow={handleLockNow}
+              onOpenUnlockModal={(opts) =>
+                openFrictionGate({
+                  actionLabel: opts?.actionLabel,
+                  initialView: opts?.initialView,
+                })
+              }
+            />
+          ) : activeTab === 'reports' ? (
+            <ReportsTab
+              analytics={analytics}
+              now={now}
+              onClearAnalytics={handleClearAnalytics}
+            />
+          ) : (
             <BackupSettingsTab
               settings={settings}
               isFrictionLocked={effectiveState.isFrictionLocked}
@@ -843,18 +1119,39 @@ export function OptionsApp({
               onResetAllSwitchesOff={handleResetAllSwitchesOff}
               onResetAllSettings={handleResetAllSettings}
             />
-          ) : (
-            <PlaceholderTab
-              tab={activeTab}
-              scheduleCount={schedules.length}
-              enabledLimitsCount={enabledLimitsCount}
-              frictionLocked={effectiveState.isFrictionLocked}
-              weeklyHidden={weeklySummary.totalHidden}
-              weeklyMinutesReclaimed={weeklySummary.estimatedMinutesReclaimed}
-            />
           )}
         </div>
       </main>
+
+      {settings ? (
+        <FrictionUnlockModal
+          open={unlockModal.open}
+          frictionLock={settings.frictionLock}
+          actionLabel={unlockModal.actionLabel}
+          initialView={unlockModal.initialView}
+          now={now}
+          onUnlocked={async () => {
+            const retry = unlockModal.retry;
+            setUnlockModal({ open: false });
+            await loadSnapshot();
+            if (retry) {
+              await retry();
+            } else {
+              showNotice({
+                kind: 'success',
+                message: 'Friction Lock unlocked for 10 minutes.',
+              });
+            }
+          }}
+          onClose={() => {
+            const cancelMessage = unlockModal.cancelMessage;
+            setUnlockModal({ open: false });
+            if (cancelMessage) {
+              showError(cancelMessage, 'LOCKED_BY_FRICTION');
+            }
+          }}
+        />
+      ) : null}
     </div>
   );
 }

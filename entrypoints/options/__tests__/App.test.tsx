@@ -12,12 +12,13 @@ import { createTimeTracker } from '../../../src/background/timeTracker.ts';
 import { broadcastToRuntime } from '../../../src/messaging/bus.ts';
 import { BUILT_IN_PROFILE_IDS } from '../../../src/storage/defaults.ts';
 import { createStorageStore } from '../../../src/storage/store.ts';
+import { sha256Hex } from '../../../src/utils/crypto.ts';
 import { OptionsApp } from '../App.tsx';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('OptionsApp', () => {
-  const fixedNow = new Date(2026, 11, 20, 10, 30, 0);
+  let fixedNow = new Date(2026, 11, 20, 10, 30, 0);
   let store: ReturnType<typeof createStorageStore>;
   let unsubRouter: (() => void) | null = null;
   let container: HTMLDivElement;
@@ -87,6 +88,12 @@ describe('OptionsApp', () => {
     });
   }
 
+  async function flush(ms = 25): Promise<void> {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, ms));
+    });
+  }
+
   function findButton(text: string): HTMLButtonElement {
     const match = [...container.querySelectorAll('button')].find((b) =>
       b.textContent?.includes(text),
@@ -97,6 +104,7 @@ describe('OptionsApp', () => {
 
   beforeEach(async () => {
     fakeBrowser.reset();
+    fixedNow = new Date(2026, 11, 20, 10, 30, 0);
     window.location.hash = '#controls';
     store = createStorageStore(fakeBrowser.storage.local);
     await store.initializeStorage(fixedNow);
@@ -119,7 +127,7 @@ describe('OptionsApp', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders all 7 sidebar tabs and routes hash aliases to Step 10 placeholder tabs', async () => {
+  it('renders all 7 sidebar tabs and routes hash aliases to live Step 10 tabs', async () => {
     await renderOptions('#limits');
 
     for (const label of [
@@ -133,7 +141,8 @@ describe('OptionsApp', () => {
     ]) {
       expect(container.querySelector('nav')?.textContent).toContain(label);
     }
-    expect(container.textContent).toContain('Coming in Step 10');
+    expect(container.querySelector('h1')?.textContent).toContain('Schedules & Limits');
+    expect(container.textContent).not.toContain('Coming in Step 10');
 
     await clickEl(findButton('Friction Locks'));
     expect(container.querySelector('h1')?.textContent).toContain('Friction Locks');
@@ -459,5 +468,303 @@ describe('OptionsApp', () => {
       'already whitelisted',
     );
     expect(await store.getWhitelist()).toHaveLength(1);
+  });
+
+  it('creates schedules, rejects overlaps, updates daily limits, and enforces presets', async () => {
+    await renderOptions('#schedules');
+
+    // Create a schedule block
+    await clickEl(findButton('New Schedule'));
+    const nameInput = container.querySelector(
+      'input[name="scheduleName"]',
+    ) as HTMLInputElement;
+    const startInput = container.querySelector(
+      'input[name="startTime"]',
+    ) as HTMLInputElement;
+    const endInput = container.querySelector(
+      'input[name="endTime"]',
+    ) as HTMLInputElement;
+    await setInputValue(nameInput, 'Work Deep Focus');
+    await setInputValue(startInput, '09:00');
+    await setInputValue(endInput, '12:00');
+    await clickEl(findButton('Save Schedule'));
+
+    expect(await store.getSchedules()).toHaveLength(1);
+    expect(container.textContent).toContain('Work Deep Focus');
+
+    // Attempt creating an overlapping block
+    await clickEl(findButton('New Schedule'));
+    await setInputValue(
+      container.querySelector('input[name="scheduleName"]') as HTMLInputElement,
+      'Conflict Block',
+    );
+    await setInputValue(
+      container.querySelector('input[name="startTime"]') as HTMLInputElement,
+      '11:00',
+    );
+    await setInputValue(
+      container.querySelector('input[name="endTime"]') as HTMLInputElement,
+      '14:00',
+    );
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'overlaps with "Work Deep Focus"',
+    );
+    await clickEl(findButton('Save Schedule'));
+    expect(await store.getSchedules()).toHaveLength(1);
+    await clickEl(findButton('Cancel'));
+
+    // Update YouTube daily limit via 30m preset and enable toggle
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable daily limit for YouTube"]',
+      )!,
+    );
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Set YouTube limit to 30 minutes"]',
+      )!,
+    );
+    let limits = await store.getLimits(fixedNow);
+    expect(limits.youtube.enabled).toBe(true);
+    expect(limits.youtube.dailyLimitMinutes).toBe(30);
+
+    // Custom minute input (45m)
+    const customInput = container.querySelector(
+      'input#fl-limit-custom-youtube',
+    ) as HTMLInputElement;
+    await setInputValue(customInput, '45');
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Apply custom limit for YouTube"]',
+      )!,
+    );
+    limits = await store.getLimits(fixedNow);
+    expect(limits.youtube.dailyLimitMinutes).toBe(45);
+  });
+
+  it('sets SHA-256 PIN, gates rule loosening with Unlock Modal auto-retry, and toggles lock layers', async () => {
+    await store.updateRule(
+      BUILT_IN_PROFILE_IDS.DEFAULT,
+      'youtube',
+      'hide_shorts_home',
+      true,
+    );
+    await renderOptions('#friction');
+
+    // Set PIN "4321" (must store SHA-256 hex, never plaintext)
+    await setInputValue(
+      container.querySelector('input[name="newPin"]') as HTMLInputElement,
+      '4321',
+    );
+    await setInputValue(
+      container.querySelector('input[name="confirmPin"]') as HTMLInputElement,
+      '4321',
+    );
+    await clickEl(findButton('Set PIN'));
+
+    const settingsAfterPin = await store.getSettings();
+    expect(settingsAfterPin.frictionLock.pinHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(settingsAfterPin.frictionLock.pinHash).not.toBe('4321');
+
+    // Tightening lock layers (cool-down + phrase) while locked stays friction-free
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable 60-Second Cool-Down"]',
+      )!,
+    );
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable 40-Character Friction-Phrase Unlock"]',
+      )!,
+    );
+    const tightened = await store.getSettings();
+    expect(tightened.frictionLock.cooldownSeconds).toBe(60);
+    expect(tightened.frictionLock.phraseLockEnabled).toBe(true);
+
+    // Go to Controls and try disabling Hide Shorts on Home -> Unlock Modal opens
+    await clickEl(findButton('Controls (100+)'));
+    const searchInput = container.querySelector(
+      'input[aria-label="Search switches"]',
+    ) as HTMLInputElement;
+    await setInputValue(searchInput, 'Hide Shorts on Home');
+    const shortsLabel = [...container.querySelectorAll('span')].find(
+      (s) => s.textContent === 'Hide Shorts on Home',
+    )!;
+    await clickEl(
+      container.querySelector(`button[aria-labelledby="${shortsLabel.id}"]`)!,
+    );
+
+    expect(container.querySelector('dialog[open]')).not.toBeNull();
+    await setInputValue(
+      container.querySelector('input[name="pin"]') as HTMLInputElement,
+      '4321',
+    );
+    await clickEl(findButton('Unlock'));
+
+    // Rule auto-retries and turns OFF after unlock
+    expect(
+      (await store.getProfile(BUILT_IN_PROFILE_IDS.DEFAULT))?.rules.youtube[
+        'hide_shorts_home'
+      ],
+    ).toBe(false);
+    expect(container.querySelector('dialog[open]')).toBeNull();
+  });
+
+  it('renders 12-Week Reports KPIs, SVG chart, filters, daily log, and Clear History dialog', async () => {
+    await store.recordAnalyticsBatch(
+      [
+        { platform: 'youtube', contentType: 'shorts', count: 8 },
+        { platform: 'instagram', contentType: 'reels', count: 4 },
+        { platform: 'youtube', contentType: 'redirect', count: 2, isRedirect: true },
+      ],
+      fixedNow,
+    );
+
+    await renderOptions('#reports');
+    expect(
+      container.querySelector('[data-fl-kpi="this-week"]')?.textContent,
+    ).toContain('12');
+    expect(
+      container.querySelector('[data-fl-kpi="redirects"]')?.textContent,
+    ).toContain('2');
+    expect(
+      container.querySelector('svg[aria-label="12-Week Distractions Hidden Chart"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('table')?.textContent).toContain('2026-12-20');
+
+    // Filter by Instagram
+    const siteSelect = container.querySelector(
+      'select[aria-label="Filter by site"]',
+    ) as HTMLSelectElement;
+    await setInputValue(siteSelect, 'instagram');
+    expect(
+      container.querySelector('[data-fl-kpi="total-12w"]')?.textContent,
+    ).toContain('4');
+
+    // Clear History confirmation dialog
+    await clickEl(findButton('Clear History'));
+    await clickEl(findButton('Confirm Clear'));
+    expect(Object.keys(await store.getAnalytics())).toHaveLength(0);
+    expect(
+      container.querySelector('[data-fl-kpi="total-12w"]')?.textContent,
+    ).toContain('0');
+  });
+
+  it('does not re-save forgotten PIN after Forgot-PIN recovery retry and reverts UI on unlock expiry', async () => {
+    const pinHash = await sha256Hex('4321');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 60,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    await renderOptions('#friction');
+
+    // Toggle 60-Second Cool-Down OFF while locked -> opens unlock modal
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable 60-Second Cool-Down"]',
+      )!,
+    );
+    expect(container.querySelector('dialog[open]')).not.toBeNull();
+
+    // Complete Forgot-PIN 60s recovery inside the modal -> retry must disable cooldown WITHOUT re-saving old pinHash
+    const dialog = container.querySelector('dialog[open]')!;
+    const forgotBtn = [...dialog.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Forgot PIN?'),
+    )!;
+    await clickEl(forgotBtn);
+    fixedNow = new Date(fixedNow.getTime() + 60_000);
+    await flush(320);
+    const resetPinBtn = [...dialog.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Reset PIN & Unlock'),
+    )!;
+    await clickEl(resetPinBtn);
+    await flush(40);
+
+    const afterRecovery = await store.getSettings();
+    expect(afterRecovery.frictionLock.pinHash).toBeNull();
+    expect(afterRecovery.frictionLock.cooldownSeconds).toBe(0);
+
+    // Re-arm phrase lock + temporary unlock window, then let the 10-minute window expire
+    const unlockAt = fixedNow.getTime() + 1000;
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      frictionLock: {
+        pinHash: null,
+        cooldownSeconds: 0,
+        phraseLockEnabled: true,
+        unlockedUntil: unlockAt,
+      },
+    });
+    await flush(40);
+    expect(container.textContent).toContain('Temporarily Unlocked');
+
+    // Advance past unlockedUntil and let the 1s interval tick
+    fixedNow = new Date(unlockAt + 500);
+    await flush(1150);
+    expect(container.textContent).toContain('1 Lock Armed');
+    expect(
+      [...container.querySelectorAll('button')].some((b) =>
+        b.textContent?.includes('Open Unlock Gate'),
+      ),
+    ).toBe(true);
+  });
+
+  it('reverts custom limit input on rejected preset and hides zero-redirect ghost bars in Reports', async () => {
+    const pinHash = await sha256Hex('2468');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+    await store.updateSiteLimit('youtube', 30, true, fixedNow);
+    await store.recordAnalyticsBatch(
+      [
+        { platform: 'youtube', contentType: 'shorts', count: 5 },
+        { platform: 'youtube', contentType: 'redirect', count: 2, isRedirect: true },
+      ],
+      fixedNow,
+    );
+
+    await renderOptions('#schedules');
+
+    const customInput = container.querySelector(
+      'input#fl-limit-custom-youtube',
+    ) as HTMLInputElement;
+    expect(customInput.value).toBe('30');
+
+    // Clicking loosening preset 60m opens Friction Lock modal; Cancel must NOT mutate custom input
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Set YouTube limit to 60 minutes"]',
+      )!,
+    );
+    expect(container.querySelector('dialog[open]')).not.toBeNull();
+    await clickEl(findButton('Cancel'));
+    expect(customInput.value).toBe('30');
+
+    // Reports redirect filter: only 1 week bar rect with fill="#14b8a6", and legend includes Redirects
+    await clickEl(findButton('12-Week Reports'));
+    const typeSelect = container.querySelector(
+      'select[aria-label="Filter by content type"]',
+    ) as HTMLSelectElement;
+    await setInputValue(typeSelect, 'redirect');
+
+    const svg = container.querySelector(
+      'svg[aria-label="12-Week Distractions Hidden Chart"]',
+    )!;
+    expect(svg.querySelectorAll('rect[fill="#14b8a6"]')).toHaveLength(1);
+    expect(container.textContent).toContain('Redirects');
   });
 });
