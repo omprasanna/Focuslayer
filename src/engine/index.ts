@@ -11,4 +11,8 @@ export * from './placeholder.ts';
 export * from './observer.ts';
 export * from './analyticsBuffer.ts';
 export * from './spaRouter.ts';
+export * from './keywordMuter.ts';
+export * from './whitelist.ts';
+export * from './zapper.ts';
+export * from './overlays/index.ts';
 export * from './controller.ts';

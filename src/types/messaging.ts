@@ -110,6 +110,12 @@ export const RequestPayloadSchemas = {
   START_ZAPPER_MODE: z.object({
     tabId: z.number().int().nonnegative(),
   }),
+  OPEN_OPTIONS_PAGE: z.object({
+    hash: z
+      .string()
+      .regex(/^[a-z0-9_-]{1,64}$/i)
+      .optional(),
+  }),
   EXPORT_CONFIG: z.void(),
   IMPORT_CONFIG: z.object({
     payload: z.unknown(),
@@ -153,6 +159,7 @@ export interface RequestPayloadMap {
     challengeId?: string;
   };
   START_ZAPPER_MODE: { tabId: number };
+  OPEN_OPTIONS_PAGE: { hash?: string };
   EXPORT_CONFIG: void;
   IMPORT_CONFIG: { payload: unknown };
 }
@@ -176,6 +183,7 @@ export interface RequestResponseMap {
   };
   VERIFY_FRICTION_UNLOCK: { unlockedUntil: number };
   START_ZAPPER_MODE: void;
+  OPEN_OPTIONS_PAGE: void;
   EXPORT_CONFIG: FocusLayerExportV1;
   IMPORT_CONFIG: { importedAt: string };
 }

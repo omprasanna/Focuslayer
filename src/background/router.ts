@@ -241,10 +241,10 @@ function isSettingsLocked(settings: GlobalSettings, nowMs: number): boolean {
 }
 
 /**
- * Registers handlers for all 14 internal request endpoints (the 13 endpoints
- * in `docs/schema_and_api.md` §2.2 plus `START_FRICTION_CHALLENGE`),
- * enforcing Friction Locks, sender restrictions, and broadcasting
- * `STATE_UPDATED` to all matching open tabs on mutations.
+ * Registers handlers for all 15 internal request endpoints (the 13 endpoints
+ * in `docs/schema_and_api.md` §2.2 plus `START_FRICTION_CHALLENGE` and
+ * `OPEN_OPTIONS_PAGE`), enforcing Friction Locks, sender restrictions, and
+ * broadcasting `STATE_UPDATED` to all matching open tabs on mutations.
  */
 export function registerBackgroundMessageRouter(
   deps: BackgroundRouterDeps,
@@ -717,6 +717,17 @@ export function registerBackgroundMessageRouter(
 
       return { ok: true, data: undefined };
     }),
+
+    OPEN_OPTIONS_PAGE: async ({ hash }) => {
+      const base = browser.runtime.getURL('/options.html');
+      const url = hash ? `${base}#${hash}` : base;
+      try {
+        await browser.tabs.create({ url });
+      } catch {
+        await browser.runtime.openOptionsPage();
+      }
+      return { ok: true, data: undefined };
+    },
 
     EXPORT_CONFIG: guard('EXPORT_CONFIG', async () => {
       const exported = await deps.store.exportConfig({ now: now() });

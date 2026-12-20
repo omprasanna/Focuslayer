@@ -1,3 +1,4 @@
+import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { browser, type Browser } from 'wxt/browser';
 import { onBroadcastEvent, sendRequest } from '../messaging/bus.ts';
 import type { SiteAdapter } from '../sites/types.ts';
@@ -21,8 +22,19 @@ import {
   markElementCounted,
 } from './counting.ts';
 import { createCssManager } from './cssManager.ts';
+import {
+  KEYWORD_MUTER_RULE_KEY,
+  applyKeywordMuter,
+  clearKeywordMuter,
+} from './keywordMuter.ts';
 import { createMediaGuard } from './mediaGuard.ts';
 import { createScopedObserver, yieldToMain } from './observer.ts';
+import { mountIntentionalityOverlay } from './overlays/IntentionalityOverlay.tsx';
+import {
+  mountLimitBlockedOverlay,
+  type MountedLimitOverlay,
+} from './overlays/LimitBlockedOverlay.tsx';
+import type { MountedShadowUi } from './overlays/shadowMount.ts';
 import {
   PLACEHOLDER_HOST_ATTR,
   collapseWithPlaceholder,
@@ -31,6 +43,16 @@ import {
 } from './placeholder.ts';
 import { createSpaRouter, type BlockedRedirectEvent } from './spaRouter.ts';
 import { createVisualModifiersController } from './visualModifiers.ts';
+import {
+  applyWhitelistToState,
+  detectCurrentIdentifiers,
+  resolveExemptRules,
+} from './whitelist.ts';
+import {
+  applyZappedElements,
+  clearZappedStyles,
+  createElementZapper,
+} from './zapper.ts';
 
 const IGNORED_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.ANALYTICS,
@@ -38,14 +60,24 @@ const IGNORED_STORAGE_KEYS = new Set<string>([
 ]);
 const ELEMENT_CHUNK_BUDGET_MS = 50;
 
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
 export interface ContentEngineOptions {
   adapter: SiteAdapter;
+  ctx?: ContentScriptContext;
   doc?: Document;
   win?: Window;
   sessionStorage?: Storage | null;
   storageStore?: StorageStore;
   throttleMs?: number;
   navigate?: (targetUrl: string) => void;
+  openOptions?: () => void;
   onBlockedRedirect?: (event: BlockedRedirectEvent) => void;
   onItemsHidden?: (event: ItemsHiddenEvent) => void;
   sendAnalyticsBatch?: (events: AnalyticsBatchEvent[]) => Promise<unknown>;
@@ -100,17 +132,248 @@ export function createContentEngine(options: ContentEngineOptions) {
     },
   });
 
+  let rawState: EffectiveState | null = null;
   let currentState: EffectiveState | null = null;
+  let currentExemptRules = new Set<string>();
+  let lastKeywordsSignature = '';
   let stateEpoch = 0;
   let started = false;
   let destroyed = false;
+  let limitForcedMinutes: number | null = null;
+  let limitOverlay: MountedLimitOverlay | null = null;
+  let intentionalityOverlay: MountedShadowUi | null = null;
   let unsubBroadcast: (() => void) | null = null;
+  let unsubZapperBroadcast: (() => void) | null = null;
+  let unsubLimitBroadcast: (() => void) | null = null;
   let storageChangedListener:
     | ((
         changes: Record<string, Browser.storage.StorageChange>,
         areaName: string,
       ) => void)
     | null = null;
+
+  const intentAckKey = `__focuslayer_intent_ack__:${adapter.platform}`;
+  const sessionStore: Storage | null = (() => {
+    if (options.sessionStorage !== undefined) return options.sessionStorage;
+    try {
+      return typeof win.sessionStorage !== 'undefined'
+        ? win.sessionStorage
+        : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  const zapper = createElementZapper({
+    platform: adapter.platform,
+    doc,
+    win,
+    ctx: options.ctx,
+    storageStore: store,
+    mediaGuard,
+    recordHidden: (contentType, count = 1) => {
+      analyticsBuffer.record({
+        platform: adapter.platform,
+        contentType,
+        count,
+      });
+    },
+    getZapped: () => rawState?.zapped ?? [],
+    onZappedChange: (entries) => {
+      if (rawState) {
+        rawState = { ...rawState, zapped: entries };
+      }
+      if (currentState) {
+        currentState = { ...currentState, zapped: entries };
+      }
+    },
+  });
+
+  function getIntentSessionState(): {
+    mode: 'none' | 'acked' | 'break';
+    remainingBreakSec: number;
+  } {
+    if (!sessionStore) return { mode: 'none', remainingBreakSec: 0 };
+    try {
+      const raw = sessionStore.getItem(intentAckKey);
+      if (raw === '1') {
+        return { mode: 'acked', remainingBreakSec: 0 };
+      }
+      if (raw && raw.startsWith('break:')) {
+        const expiresAt = Number(raw.slice('break:'.length));
+        if (Number.isFinite(expiresAt) && expiresAt > Date.now()) {
+          return {
+            mode: 'break',
+            remainingBreakSec: Math.ceil((expiresAt - Date.now()) / 1000),
+          };
+        }
+        sessionStore.removeItem(intentAckKey);
+      }
+    } catch {
+      // Ignore restricted sessionStorage errors.
+    }
+    return { mode: 'none', remainingBreakSec: 0 };
+  }
+
+  function setIntentAcknowledged(ack: boolean): void {
+    if (!sessionStore) return;
+    try {
+      if (ack) {
+        sessionStore.setItem(intentAckKey, '1');
+      } else {
+        sessionStore.removeItem(intentAckKey);
+      }
+    } catch {
+      // Ignore restricted sessionStorage errors.
+    }
+  }
+
+  function setIntentBreakExpiry(durationMinutes: number): void {
+    if (!sessionStore) return;
+    try {
+      const expiresAt = Date.now() + durationMinutes * 60_000;
+      sessionStore.setItem(intentAckKey, `break:${expiresAt}`);
+    } catch {
+      // Ignore restricted sessionStorage errors.
+    }
+  }
+
+  function openOptionsPage(): void {
+    if (options.openOptions) {
+      options.openOptions();
+      return;
+    }
+    void sendRequest('OPEN_OPTIONS_PAGE', { hash: 'limits' });
+  }
+
+  function leaveSite(): void {
+    try {
+      if (win.history.length > 1) {
+        win.history.back();
+        return;
+      }
+    } catch {
+      // Ignore history errors.
+    }
+    if (options.navigate) {
+      options.navigate('about:blank');
+    } else {
+      win.location.assign('about:blank');
+    }
+  }
+
+  function unmountIntentionality(): void {
+    if (intentionalityOverlay) {
+      intentionalityOverlay.remove();
+      intentionalityOverlay = null;
+    }
+  }
+
+  function unmountLimitOverlay(): void {
+    if (limitOverlay) {
+      limitOverlay.remove();
+      limitOverlay = null;
+    }
+  }
+
+  function isDailyLimitExceeded(state: EffectiveState): boolean {
+    if (limitForcedMinutes !== null) return true;
+    const entry = state.limits[adapter.platform];
+    if (!entry.enabled) return false;
+    return entry.usedSecondsToday >= entry.dailyLimitMinutes * 60;
+  }
+
+  function syncOverlays(state: EffectiveState): void {
+    if (destroyed) return;
+
+    if (isDailyLimitExceeded(state)) {
+      unmountIntentionality();
+      mediaGuard.silenceMediaInContainer(doc);
+      const entry = state.limits[adapter.platform];
+      const limitMinutes = limitForcedMinutes ?? entry.dailyLimitMinutes;
+      const limitProps = {
+        platform: adapter.platform,
+        hostname: win.location.hostname,
+        usedSecondsToday: entry.usedSecondsToday,
+        dailyLimitMinutes: limitMinutes,
+        isFrictionLocked: state.isFrictionLocked,
+        onCloseTab: leaveSite,
+        onOpenOptions: openOptionsPage,
+      };
+      if (limitOverlay) {
+        limitOverlay.update(limitProps);
+      } else {
+        limitOverlay = mountLimitBlockedOverlay({
+          ...limitProps,
+          doc,
+          ctx: options.ctx,
+        });
+      }
+      return;
+    }
+
+    unmountLimitOverlay();
+
+    const sessionState = getIntentSessionState();
+    const shouldRestoreBreak = sessionState.mode === 'break';
+    const shouldShowIntent =
+      sessionState.mode === 'none' &&
+      state.intentionality.enabled &&
+      state.intentionality.platforms.includes(adapter.platform);
+
+    if ((shouldShowIntent || shouldRestoreBreak) && !intentionalityOverlay) {
+      const entry = state.limits[adapter.platform];
+      intentionalityOverlay = mountIntentionalityOverlay({
+        platform: adapter.platform,
+        hostname: win.location.hostname,
+        delaySeconds: state.intentionality.delaySeconds,
+        initialBreakSeconds: shouldRestoreBreak
+          ? sessionState.remainingBreakSec
+          : undefined,
+        quickIntents: state.intentionality.quickIntents,
+        dailyLimit: entry,
+        doc,
+        ctx: options.ctx,
+        onSelectIntent: (action, meta) => {
+          if (action === 'TIMED_BREAK') {
+            setIntentBreakExpiry(meta?.durationMinutes ?? 10);
+            // Keep overlay mounted so its floating break timer pill remains visible.
+            return;
+          }
+          setIntentAcknowledged(true);
+          unmountIntentionality();
+          if (meta?.targetUrl && meta.targetUrl !== win.location.href) {
+            if (options.navigate) {
+              options.navigate(meta.targetUrl);
+            } else {
+              win.location.assign(meta.targetUrl);
+            }
+          }
+        },
+        onContinueAnyway: () => {
+          setIntentAcknowledged(true);
+          unmountIntentionality();
+        },
+        onLeaveSite: leaveSite,
+        onBreakExpired: () => {
+          setIntentAcknowledged(false);
+          unmountIntentionality();
+          if (rawState) {
+            syncOverlays(rawState);
+          }
+        },
+      });
+    } else if (
+      !(
+        state.intentionality.enabled &&
+        state.intentionality.platforms.includes(adapter.platform)
+      ) &&
+      !shouldRestoreBreak &&
+      intentionalityOverlay
+    ) {
+      unmountIntentionality();
+    }
+  }
 
   const observer = createScopedObserver({
     containerSelectors: adapter.containerSelectors,
@@ -145,6 +408,20 @@ export function createContentEngine(options: ContentEngineOptions) {
   ): Promise<void> {
     const stateSnapshot = currentState;
     if (!stateSnapshot || destroyed) return;
+
+    // Re-check whitelist identifiers after async SPA hydration (e.g., YouTube watch owner)
+    if (rawState && rawState.whitelist.length > 0) {
+      const detectedIds = detectCurrentIdentifiers(adapter.platform, doc, win);
+      const nextExempt = resolveExemptRules(
+        rawState.whitelist,
+        adapter.platform,
+        detectedIds,
+      );
+      if (!sameStringSet(nextExempt, currentExemptRules)) {
+        applyState(rawState);
+        return;
+      }
+    }
 
     const activeHiddenSelectors: string[] = [];
     let deadline = performance.now() + ELEMENT_CHUNK_BUDGET_MS;
@@ -228,6 +505,41 @@ export function createContentEngine(options: ContentEngineOptions) {
     mediaGuard.scanHiddenMedia(roots, activeHiddenSelectors);
     visualModifiers.enforceOnRoots(roots);
 
+    const isKeywordExempt =
+      currentExemptRules.has('*') ||
+      currentExemptRules.has('all') ||
+      currentExemptRules.has(KEYWORD_MUTER_RULE_KEY);
+
+    applyKeywordMuter({
+      platform: adapter.platform,
+      roots,
+      keywords: stateSnapshot.keywords,
+      mediaGuard,
+      isExempt: isKeywordExempt,
+      recordHidden: (contentType, count = 1) => {
+        analyticsBuffer.record({
+          platform: adapter.platform,
+          contentType,
+          count,
+        });
+      },
+    });
+
+    applyZappedElements({
+      platform: adapter.platform,
+      hostname: win.location.hostname,
+      zapped: stateSnapshot.zapped,
+      doc,
+      mediaGuard,
+      recordHidden: (contentType, count = 1) => {
+        analyticsBuffer.record({
+          platform: adapter.platform,
+          contentType,
+          count,
+        });
+      },
+    });
+
     adapter.processDom?.({
       platform: adapter.platform,
       doc,
@@ -250,9 +562,56 @@ export function createContentEngine(options: ContentEngineOptions) {
     });
   }
 
-  function applyState(nextState: EffectiveState): void {
+  function applyState(nextRawState: EffectiveState): void {
     if (destroyed) return;
     stateEpoch += 1;
+
+    rawState = nextRawState;
+
+    // Reset forced broadcast lock if limits are lifted in settings
+    const limitEntry = nextRawState.limits[adapter.platform];
+    if (
+      limitForcedMinutes !== null &&
+      (!limitEntry.enabled ||
+        limitEntry.usedSecondsToday < limitEntry.dailyLimitMinutes * 60)
+    ) {
+      limitForcedMinutes = null;
+    }
+
+    // Apply per-channel / per-subreddit whitelist exemptions non-destructively
+    const detectedIds = detectCurrentIdentifiers(adapter.platform, doc, win);
+    const nextExemptRules = resolveExemptRules(
+      nextRawState.whitelist,
+      adapter.platform,
+      detectedIds,
+    );
+    const nextState = applyWhitelistToState(
+      nextRawState,
+      adapter.platform,
+      nextExemptRules,
+    );
+
+    const wasKeywordExempt =
+      currentExemptRules.has('*') ||
+      currentExemptRules.has('all') ||
+      currentExemptRules.has(KEYWORD_MUTER_RULE_KEY);
+    const isKeywordExempt =
+      nextExemptRules.has('*') ||
+      nextExemptRules.has('all') ||
+      nextExemptRules.has(KEYWORD_MUTER_RULE_KEY);
+    const nextKeywordsSignature = JSON.stringify(
+      nextState.keywords
+        .filter((k) => k.enabled)
+        .map((k) => [k.id, k.pattern, k.isRegex, k.platforms]),
+    );
+    if (
+      (lastKeywordsSignature && lastKeywordsSignature !== nextKeywordsSignature) ||
+      (!wasKeywordExempt && isKeywordExempt)
+    ) {
+      clearKeywordMuter(doc, mediaGuard);
+    }
+    lastKeywordsSignature = nextKeywordsSignature;
+    currentExemptRules = nextExemptRules;
 
     // Restore placeholders & release media for any rule toggled OFF live
     if (currentState) {
@@ -283,10 +642,29 @@ export function createContentEngine(options: ContentEngineOptions) {
     // 3. Sync cross-platform visual & playback modifiers
     visualModifiers.apply(nextState.visualModifiers);
 
-    // 4. Re-evaluate active route against updated redirect rules
+    // 4. Sync user-zapped element stylesheet
+    applyZappedElements({
+      platform: adapter.platform,
+      hostname: win.location.hostname,
+      zapped: nextState.zapped,
+      doc,
+      mediaGuard,
+      recordHidden: (contentType, count = 1) => {
+        analyticsBuffer.record({
+          platform: adapter.platform,
+          contentType,
+          count,
+        });
+      },
+    });
+
+    // 5. Re-evaluate active route against updated redirect rules
     spaRouter.updateState(nextState);
 
-    // 5. Trigger batched DOM scan for newly enabled rules
+    // 6. Sync Shadow DOM guardrail overlays
+    syncOverlays(nextRawState);
+
+    // 7. Trigger batched DOM scan for newly enabled rules
     observer.triggerFullScan();
   }
 
@@ -323,8 +701,8 @@ export function createContentEngine(options: ContentEngineOptions) {
   function handleLocationChange(): void {
     if (destroyed) return;
     adapter.syncRoute?.({ doc, win });
-    if (currentState) {
-      adapter.onStateApplied?.({ doc, win, state: currentState });
+    if (rawState) {
+      applyState(rawState);
     }
     spaRouter.checkCurrentRoute();
     observer.rescope();
@@ -346,6 +724,7 @@ export function createContentEngine(options: ContentEngineOptions) {
     observer.registerProcessor('site-targets', processDomTargets);
     observer.start();
     analyticsBuffer.start();
+    zapper.startShortcutListener();
 
     // Live update channel 1: runtime broadcast events from Background
     unsubBroadcast = onBroadcastEvent(
@@ -355,12 +734,39 @@ export function createContentEngine(options: ContentEngineOptions) {
       },
     );
 
-    // Live update channel 2: direct storage.local changes (ignoring analytics & limits ticks)
+    unsubZapperBroadcast = onBroadcastEvent(
+      'TOGGLE_ZAPPER_OVERLAY',
+      ({ active }) => {
+        if (active) {
+          zapper.activate();
+        } else {
+          zapper.deactivate();
+        }
+      },
+    );
+
+    unsubLimitBroadcast = onBroadcastEvent(
+      'DAILY_LIMIT_REACHED',
+      ({ platform, limitMinutes }) => {
+        if (platform !== adapter.platform || destroyed) return;
+        limitForcedMinutes = limitMinutes;
+        if (rawState) {
+          syncOverlays(rawState);
+        } else {
+          mediaGuard.silenceMediaInContainer(doc);
+        }
+      },
+    );
+
+    // Live update channel 2: direct storage.local changes (ignore analytics & limits ticks unless limit overlay is active)
     storageChangedListener = (changes, areaName) => {
       if (areaName !== 'local' || destroyed) return;
       const changedKeys = Object.keys(changes);
       const hasRelevantChange = changedKeys.some(
-        (key) => key.startsWith('fl:') && !IGNORED_STORAGE_KEYS.has(key),
+        (key) =>
+          key.startsWith('fl:') &&
+          (!IGNORED_STORAGE_KEYS.has(key) ||
+            (key === STORAGE_KEYS.LIMITS && limitOverlay !== null)),
       );
       if (!hasRelevantChange) return;
       void refreshStateFromStorage();
@@ -383,21 +789,35 @@ export function createContentEngine(options: ContentEngineOptions) {
       unsubBroadcast();
       unsubBroadcast = null;
     }
+    if (unsubZapperBroadcast) {
+      unsubZapperBroadcast();
+      unsubZapperBroadcast = null;
+    }
+    if (unsubLimitBroadcast) {
+      unsubLimitBroadcast();
+      unsubLimitBroadcast = null;
+    }
     if (storageChangedListener) {
       browser.storage.onChanged.removeListener(storageChangedListener);
       storageChangedListener = null;
     }
 
+    zapper.destroy();
+    unmountIntentionality();
+    unmountLimitOverlay();
     observer.stop();
     spaRouter.stop();
     visualModifiers.destroy();
     mediaGuard.stop();
     analyticsBuffer.stop();
+    clearZappedStyles(doc);
+    clearKeywordMuter(doc, mediaGuard);
     restoreAllPlaceholders(doc, mediaGuard);
     mediaGuard.releaseAll();
     clearAllCounted(doc);
     adapter.onCleanup?.({ doc });
     cssManager.destroy();
+    rawState = null;
     currentState = null;
   }
 
@@ -407,6 +827,8 @@ export function createContentEngine(options: ContentEngineOptions) {
     handleLocationChange,
     destroy,
     getState: () => currentState,
+    getRawState: () => rawState,
+    zapper,
   };
 }
 

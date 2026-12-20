@@ -427,12 +427,28 @@ describe('background message router', () => {
       'GET_EFFECTIVE_STATE',
       'RECORD_ANALYTICS_BATCH',
       'SAVE_ZAPPED_ELEMENT',
+      'OPEN_OPTIONS_PAGE',
     ] as const) {
       expect(isAllowedSender(openType, popupSender)).toBe(true);
       expect(isAllowedSender(openType, optionsTabSender)).toBe(true);
       expect(isAllowedSender(openType, contentSender)).toBe(true);
       expect(isAllowedSender(openType, missingUrlTabSender)).toBe(true);
     }
+  });
+
+  it('opens the options page with an optional hash via OPEN_OPTIONS_PAGE', async () => {
+    mountRouter();
+    const createSpy = vi
+      .spyOn(fakeBrowser.tabs, 'create')
+      .mockImplementationOnce(
+        (async () => ({ id: 42 }) as Browser.tabs.Tab) as typeof fakeBrowser.tabs.create,
+      );
+
+    const res = await sendRequest('OPEN_OPTIONS_PAGE', { hash: 'limits' });
+    expect(res.ok).toBe(true);
+    expect(createSpy).toHaveBeenCalledWith({
+      url: `${fakeBrowser.runtime.getURL('/options.html')}#limits`,
+    });
   });
 
   it('validates tab URLs on START_ZAPPER_MODE and records analytics batches', async () => {

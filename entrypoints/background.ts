@@ -9,6 +9,7 @@ import {
   createTimeTracker,
   registerBackgroundMessageRouter,
 } from '../src/background/index.ts';
+import { broadcastEvent } from '../src/messaging/bus.ts';
 import { storageStore } from '../src/storage/store.ts';
 
 function runSafely(label: string, task: () => Promise<unknown>): void {
@@ -76,6 +77,12 @@ export default defineBackground(() => {
           await scheduler.evaluateSchedules(now);
         } catch (err) {
           console.error('[FocusLayer] scheduler midnight evaluation failed', err);
+        }
+        try {
+          const effectiveState = await storageStore.getEffectiveState({ now });
+          await broadcastEvent('STATE_UPDATED', { effectiveState });
+        } catch (err) {
+          console.error('[FocusLayer] midnight STATE_UPDATED broadcast failed', err);
         }
       });
     }
