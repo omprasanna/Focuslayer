@@ -24,6 +24,10 @@ import {
 export const ERROR_CODES = [
   'LOCKED_BY_FRICTION',
   'INVALID_PIN',
+  'CHALLENGE_PENDING',
+  'CHALLENGE_INVALID',
+  'RATE_LIMITED',
+  'FORBIDDEN_SENDER',
   'INVALID_PAYLOAD',
   'PROFILE_NOT_FOUND',
   'STORAGE_ERROR',
@@ -51,6 +55,9 @@ export type AnalyticsBatchEvent = z.infer<typeof AnalyticsBatchEventSchema>;
 
 export const UnlockMethodSchema = z.enum(['PIN', 'COOLDOWN', 'PHRASE']);
 export type UnlockMethod = z.infer<typeof UnlockMethodSchema>;
+
+export const ChallengeMethodSchema = z.enum(['COOLDOWN', 'PHRASE']);
+export type ChallengeMethod = z.infer<typeof ChallengeMethodSchema>;
 
 // ---------------------------------------------------------------------------
 // Request / Response Endpoints (UI / Content -> Background)
@@ -92,9 +99,13 @@ export const RequestPayloadSchemas = {
   RECORD_ANALYTICS_BATCH: z.object({
     events: z.array(AnalyticsBatchEventSchema),
   }),
+  START_FRICTION_CHALLENGE: z.object({
+    method: ChallengeMethodSchema,
+  }),
   VERIFY_FRICTION_UNLOCK: z.object({
     method: UnlockMethodSchema,
     value: z.string().optional(),
+    challengeId: z.string().min(1).optional(),
   }),
   START_ZAPPER_MODE: z.object({
     tabId: z.number().int().nonnegative(),
@@ -133,9 +144,13 @@ export interface RequestPayloadMap {
   RECORD_ANALYTICS_BATCH: {
     events: AnalyticsBatchEvent[];
   };
+  START_FRICTION_CHALLENGE: {
+    method: ChallengeMethod;
+  };
   VERIFY_FRICTION_UNLOCK: {
     method: UnlockMethod;
     value?: string;
+    challengeId?: string;
   };
   START_ZAPPER_MODE: { tabId: number };
   EXPORT_CONFIG: void;
@@ -152,6 +167,13 @@ export interface RequestResponseMap {
   UPDATE_SITE_LIMIT: DailySiteLimit;
   SAVE_ZAPPED_ELEMENT: ZappedElement;
   RECORD_ANALYTICS_BATCH: void;
+  START_FRICTION_CHALLENGE: {
+    challengeId: string;
+    method: ChallengeMethod;
+    phrase: string | null;
+    readyAt: number;
+    expiresAt: number;
+  };
   VERIFY_FRICTION_UNLOCK: { unlockedUntil: number };
   START_ZAPPER_MODE: void;
   EXPORT_CONFIG: FocusLayerExportV1;

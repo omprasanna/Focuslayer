@@ -833,4 +833,28 @@ describe('storageStore', () => {
       store.upsertProfile({ ...template, id: 'constructor', isBuiltIn: false }),
     ).rejects.toThrow();
   });
+
+  it('serializes concurrent incrementSiteUsage and recordAnalyticsBatch writes without losing updates', async () => {
+    await store.initializeStorage(fixedNow);
+
+    await Promise.all(
+      Array.from({ length: 10 }, () =>
+        store.incrementSiteUsage('youtube', 10, fixedNow),
+      ),
+    );
+    const limits = await store.getLimits(fixedNow);
+    expect(limits.youtube.usedSecondsToday).toBe(100);
+
+    await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        store.recordAnalyticsBatch(
+          [{ platform: 'youtube', contentType: 'shorts', count: idx + 1 }],
+          fixedNow,
+        ),
+      ),
+    );
+    const analytics = await store.getAnalytics();
+    const key = `${getLocalDateKey(fixedNow)}:youtube:shorts`;
+    expect(analytics[key]?.hiddenCount).toBe(55);
+  });
 });

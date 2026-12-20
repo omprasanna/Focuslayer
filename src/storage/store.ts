@@ -40,6 +40,7 @@ import {
   type WhitelistEntry,
   type ZappedElement,
 } from '../types/index.ts';
+import { createSerialQueue } from '../utils/serialQueue.ts';
 import {
   BUILT_IN_PROFILE_IDS,
   createBuiltInProfiles,
@@ -115,7 +116,7 @@ const WhitelistArraySchema = z.array(WhitelistEntrySchema);
 const ZappedArraySchema = z.array(ZappedElementSchema);
 
 // Standard time-saved heuristic (seconds per blocked item)
-const ESTIMATED_SECONDS_BY_CONTENT_TYPE: Record<ContentType, number> = {
+export const DEFAULT_TIME_SAVED_WEIGHTS: Readonly<Record<ContentType, number>> = {
   shorts: 45,
   reels: 45,
   stories: 20,
@@ -484,6 +485,7 @@ export function validateImportPayload(
 export function createStorageStore(
   storageArea: StorageAreaLike = browser.storage.local,
 ) {
+  const exclusive = createSerialQueue();
   async function readValidatedKey<K extends StorageKey>(
     key: K,
     schema: z.ZodType<StorageSchemaMap[K]>,
@@ -879,6 +881,7 @@ export function createStorageStore(
   async function recordAnalyticsBatch(
     events: readonly AnalyticsBatchEvent[],
     now: Date = new Date(),
+    weights?: Partial<Record<ContentType, number>>,
   ): Promise<AnalyticsMap> {
     const parsedEvents = z.array(AnalyticsBatchEventSchema).parse(events);
     const dateKey = getLocalDateKey(now);
@@ -903,8 +906,11 @@ export function createStorageStore(
       };
 
       const isRedirect = event.isRedirect === true || event.contentType === 'redirect';
+      const configuredWeight = weights?.[event.contentType];
       const secondsPerItem =
-        ESTIMATED_SECONDS_BY_CONTENT_TYPE[event.contentType];
+        typeof configuredWeight === 'number' && Number.isFinite(configuredWeight)
+          ? Math.max(0, configuredWeight)
+          : DEFAULT_TIME_SAVED_WEIGHTS[event.contentType];
 
       current[id] = {
         ...existing,
@@ -912,7 +918,8 @@ export function createStorageStore(
         redirectsBlocked:
           existing.redirectsBlocked + (isRedirect ? event.count : 0),
         estimatedSecondsSaved:
-          existing.estimatedSecondsSaved + event.count * secondsPerItem,
+          existing.estimatedSecondsSaved +
+          Math.round(event.count * secondsPerItem),
       };
     }
 
@@ -1173,19 +1180,19 @@ export function createStorageStore(
     upsertSchedule,
     deleteSchedule,
     getLimits,
-    resetStaleDailyLimits,
-    updateSiteLimit,
-    incrementSiteUsage,
+    resetStaleDailyLimits: exclusive(resetStaleDailyLimits),
+    updateSiteLimit: exclusive(updateSiteLimit),
+    incrementSiteUsage: exclusive(incrementSiteUsage),
     getKeywords,
     saveKeywords,
     getWhitelist,
     saveWhitelist,
     getZappedElements,
     saveZappedElements,
-    addZappedElement,
+    addZappedElement: exclusive(addZappedElement),
     getAnalytics,
-    recordAnalyticsBatch,
-    pruneExpiredAnalytics,
+    recordAnalyticsBatch: exclusive(recordAnalyticsBatch),
+    pruneExpiredAnalytics: exclusive(pruneExpiredAnalytics),
     getEffectiveState,
     exportConfig,
     importConfig,

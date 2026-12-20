@@ -1,0 +1,104 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { getLocalDateKey } from '../../storage/defaults.ts';
+import { createStorageStore } from '../../storage/store.ts';
+import {
+  computeNextMidnightMs,
+  createAnalyticsEngine,
+} from '../analytics.ts';
+import { ALARM_MIDNIGHT_MAINTENANCE } from '../constants.ts';
+
+describe('analyticsEngine', () => {
+  let store: ReturnType<typeof createStorageStore>;
+
+  beforeEach(async () => {
+    fakeBrowser.reset();
+    store = createStorageStore(fakeBrowser.storage.local);
+    await store.initializeStorage(new Date(2026, 11, 20, 10, 0, 0));
+  });
+
+  it('aggregates ITEMS_HIDDEN and BLOCKED_REDIRECT with configurable weights', async () => {
+    const now = new Date(2026, 11, 20, 10, 0, 0);
+    const engine = createAnalyticsEngine({
+      store,
+      weights: { shorts: 60, redirect: 180 },
+    });
+
+    await engine.recordItemsHidden('youtube', 'shorts', 3, now);
+    await engine.recordItemsHidden('instagram', 'reels', 2, now);
+    await engine.recordBlockedRedirect('youtube', 1, now);
+
+    const summary = await engine.getWeeklySummary(now);
+    expect(summary.totalHidden).toBe(5);
+    expect(summary.totalRedirectsBlocked).toBe(1);
+    expect(summary.label).toBe('This week: 5 hidden');
+    // 3*60 (custom) + 2*45 (default) + 1*180 (custom) = 450s
+    expect(summary.estimatedSecondsReclaimed).toBe(450);
+    // byPlatform matches byContentType: hiddenCount + redirectsBlocked (3 hidden + 1 redirect)
+    expect(summary.byPlatform.youtube).toBe(4);
+    expect(summary.byPlatform.instagram).toBe(2);
+
+    const report = await engine.getTwelveWeekReport(now);
+    expect(report.windowDays).toBe(84);
+    expect(report.totals.hiddenCount).toBe(5);
+    expect(report.totals.redirectsBlocked).toBe(1);
+    expect(report.bySite.youtube.redirectsBlocked).toBe(1);
+    expect(report.byContentType.shorts.hiddenCount).toBe(3);
+    expect(report.byContentType.reels.hiddenCount).toBe(2);
+    expect(report.byDay).toHaveLength(1);
+  });
+
+  it('runs midnight maintenance: resets daily site limits, prunes >84-day history, and re-arms alarm', async () => {
+    const today = new Date(2026, 11, 20, 23, 59, 0);
+    const midnight = new Date(2026, 11, 21, 0, 0, 1);
+
+    // Seed site usage on Dec 20
+    await store.updateSiteLimit('youtube', 30, true, today);
+    await store.incrementSiteUsage('youtube', 900, today);
+
+    // Seed analytics at exactly 84 days ago (kept) and 85 days ago (pruned)
+    const day84Ago = new Date(midnight.getFullYear(), midnight.getMonth(), midnight.getDate() - 84);
+    const day85Ago = new Date(midnight.getFullYear(), midnight.getMonth(), midnight.getDate() - 85);
+    const key84 = getLocalDateKey(day84Ago);
+    const key85 = getLocalDateKey(day85Ago);
+
+    await fakeBrowser.storage.local.set({
+      'fl:analytics': {
+        [`${key84}:youtube:shorts`]: {
+          id: `${key84}:youtube:shorts`,
+          dateKey: key84,
+          platform: 'youtube',
+          contentType: 'shorts',
+          hiddenCount: 4,
+          redirectsBlocked: 0,
+          estimatedSecondsSaved: 180,
+        },
+        [`${key85}:youtube:shorts`]: {
+          id: `${key85}:youtube:shorts`,
+          dateKey: key85,
+          platform: 'youtube',
+          contentType: 'shorts',
+          hiddenCount: 9,
+          redirectsBlocked: 0,
+          estimatedSecondsSaved: 405,
+        },
+      },
+    });
+
+    const engine = createAnalyticsEngine({ store });
+    const result = await engine.runMidnightMaintenance(midnight);
+
+    expect(result.limitsReset).toBe(true);
+    expect(result.prunedCount).toBe(1);
+
+    const limits = await store.getLimits(midnight);
+    expect(limits.youtube.usedSecondsToday).toBe(0);
+    expect(limits.youtube.lastResetDate).toBe(getLocalDateKey(midnight));
+
+    const analytics = await store.getAnalytics();
+    expect(Object.keys(analytics)).toEqual([`${key84}:youtube:shorts`]);
+
+    const nextAlarm = await fakeBrowser.alarms.get(ALARM_MIDNIGHT_MAINTENANCE);
+    expect(nextAlarm?.scheduledTime).toBe(computeNextMidnightMs(midnight));
+  });
+});

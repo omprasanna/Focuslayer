@@ -1,0 +1,10 @@
+/**
+ * MV3 Background Service Worker modules: active-tab time tracker,
+ * recurring Focus Schedule runner, 12-week local analytics engine, and
+ * typed internal message router.
+ */
+export * from './constants.ts';
+export * from './timeTracker.ts';
+export * from './scheduler.ts';
+export * from './analytics.ts';
+export * from './router.ts';

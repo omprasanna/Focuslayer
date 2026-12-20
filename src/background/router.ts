@@ -1,0 +1,752 @@
+import { browser, type Browser } from 'wxt/browser';
+import {
+  broadcastEvent,
+  registerRequestHandlers,
+  sendEventToTab,
+  type RequestHandler,
+} from '../messaging/bus.ts';
+import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
+import type {
+  ApiResponse,
+  ChallengeMethod,
+  ContextProfile,
+  EffectiveState,
+  GlobalSettings,
+  PlatformId,
+  RequestType,
+} from '../types/index.ts';
+import type { AnalyticsEngine } from './analytics.ts';
+import { createSerialQueue } from '../utils/serialQueue.ts';
+import {
+  BG_FRICTION_STATE_KEY,
+  resolvePlatformFromUrl,
+} from './constants.ts';
+import type { FocusScheduler } from './scheduler.ts';
+import type { TimeTracker } from './timeTracker.ts';
+
+export const FRICTION_UNLOCK_WINDOW_MS = 10 * 60 * 1000;
+export const CHALLENGE_GRACE_MS = 5 * 60 * 1000;
+export const PHRASE_LENGTH = 40;
+export const MIN_FRICTION_PHRASE_LENGTH = PHRASE_LENGTH;
+export const PIN_MAX_FAILURES = 5;
+export const PIN_LOCKOUT_MS = 60 * 1000;
+export const PHRASE_ALPHABET =
+  'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+
+export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
+  'SET_MODE',
+  'ACTIVATE_PROFILE',
+  'UPDATE_RULE',
+  'UPSERT_PROFILE',
+  'UPSERT_SCHEDULE',
+  'UPDATE_SITE_LIMIT',
+  'START_FRICTION_CHALLENGE',
+  'VERIFY_FRICTION_UNLOCK',
+  'START_ZAPPER_MODE',
+  'EXPORT_CONFIG',
+  'IMPORT_CONFIG',
+]);
+
+interface FrictionChallenge {
+  id: string;
+  method: ChallengeMethod;
+  phrase: string | null;
+  readyAt: number;
+  expiresAt: number;
+}
+
+interface FrictionRuntimeState {
+  challenge: FrictionChallenge | null;
+  pinFailures: number;
+  pinLockedUntil: number | null;
+}
+
+const DEFAULT_FRICTION_STATE: FrictionRuntimeState = {
+  challenge: null,
+  pinFailures: 0,
+  pinLockedUntil: null,
+};
+
+export interface BackgroundRouterDeps {
+  store: StorageStore;
+  analytics: AnalyticsEngine;
+  scheduler: FocusScheduler;
+  timeTracker: TimeTracker;
+  storageArea?: StorageAreaLike;
+  now?: () => Date;
+  broadcastState?: (effectiveState: EffectiveState) => Promise<void>;
+}
+
+/**
+ * Returns whether the given runtime message sender is permitted to invoke a
+ * request endpoint. Privileged mutations and friction endpoints permit the
+ * popup/background (`sender.tab === undefined`) and extension page tabs
+ * (`sender.url` under `browser.runtime.getURL('')`), while rejecting content
+ * scripts (`sender.tab !== undefined` with web URLs or missing `sender.url`).
+ */
+export function isAllowedSender(
+  type: RequestType,
+  sender: Browser.runtime.MessageSender,
+): boolean {
+  if (!PRIVILEGED_REQUEST_TYPES.has(type)) return true;
+  if (sender.tab === undefined) return true;
+
+  let extensionOriginPrefix = '';
+  try {
+    const rawPrefix = browser.runtime.getURL('/');
+    extensionOriginPrefix = rawPrefix.endsWith('/')
+      ? rawPrefix
+      : `${rawPrefix}/`;
+  } catch {
+    extensionOriginPrefix = '';
+  }
+
+  return (
+    extensionOriginPrefix.length > 0 &&
+    typeof sender.url === 'string' &&
+    sender.url.startsWith(extensionOriginPrefix)
+  );
+}
+
+/**
+ * Generates an unbiased random challenge phrase from `PHRASE_ALPHABET` using
+ * rejection sampling over `crypto.getRandomValues`.
+ */
+export function generateFrictionPhrase(length: number = PHRASE_LENGTH): string {
+  const alphabetLen = PHRASE_ALPHABET.length;
+  const limit = 256 - (256 % alphabetLen);
+  const buffer = new Uint8Array(Math.max(16, length * 2));
+  let result = '';
+
+  while (result.length < length) {
+    crypto.getRandomValues(buffer);
+    for (let i = 0; i < buffer.length && result.length < length; i += 1) {
+      const byte = buffer[i]!;
+      if (byte < limit) {
+        result += PHRASE_ALPHABET[byte % alphabetLen]!;
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Checks whether updating an existing ContextProfile loosens any active
+ * restriction (mode change, disabling a visual modifier, or disabling a rule).
+ */
+export function isProfileLoosening(
+  existing: ContextProfile,
+  incoming: ContextProfile,
+): boolean {
+  if (existing.baseMode !== incoming.baseMode) {
+    return true;
+  }
+
+  const modifierKeys: ReadonlyArray<keyof ContextProfile['visualModifiers']> = [
+    'stopAutoplay',
+    'blurThumbnails',
+    'grayscaleMode',
+  ];
+  for (const key of modifierKeys) {
+    if (
+      existing.visualModifiers[key] === true &&
+      incoming.visualModifiers[key] !== true
+    ) {
+      return true;
+    }
+  }
+
+  for (const platform of Object.keys(existing.rules) as PlatformId[]) {
+    const existingRules = existing.rules[platform];
+    if (!existingRules) continue;
+    const incomingRules = incoming.rules[platform];
+    for (const [ruleKey, enabled] of Object.entries(existingRules)) {
+      if (enabled === true && incomingRules?.[ruleKey] !== true) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function parseFrictionState(raw: unknown): FrictionRuntimeState {
+  if (typeof raw !== 'object' || raw === null) {
+    return { ...DEFAULT_FRICTION_STATE };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawChallenge = obj['challenge'];
+  let challenge: FrictionChallenge | null = null;
+
+  if (typeof rawChallenge === 'object' && rawChallenge !== null) {
+    const ch = rawChallenge as Record<string, unknown>;
+    const method =
+      ch['method'] === 'COOLDOWN' || ch['method'] === 'PHRASE'
+        ? ch['method']
+        : null;
+    if (
+      typeof ch['id'] === 'string' &&
+      method !== null &&
+      (ch['phrase'] === null || typeof ch['phrase'] === 'string') &&
+      typeof ch['readyAt'] === 'number' &&
+      Number.isFinite(ch['readyAt']) &&
+      typeof ch['expiresAt'] === 'number' &&
+      Number.isFinite(ch['expiresAt'])
+    ) {
+      challenge = {
+        id: ch['id'],
+        method,
+        phrase: ch['phrase'],
+        readyAt: ch['readyAt'],
+        expiresAt: ch['expiresAt'],
+      };
+    }
+  }
+
+  const pinFailures =
+    typeof obj['pinFailures'] === 'number' &&
+    Number.isFinite(obj['pinFailures']) &&
+    obj['pinFailures'] >= 0
+      ? Math.floor(obj['pinFailures'])
+      : 0;
+  const pinLockedUntil =
+    typeof obj['pinLockedUntil'] === 'number' &&
+    Number.isFinite(obj['pinLockedUntil'])
+      ? obj['pinLockedUntil']
+      : null;
+
+  return { challenge, pinFailures, pinLockedUntil };
+}
+
+/**
+ * Computes a lowercase SHA-256 hex digest using Web Crypto (`crypto.subtle`).
+ */
+export async function sha256Hex(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function isSettingsLocked(settings: GlobalSettings, nowMs: number): boolean {
+  const { pinHash, cooldownSeconds, phraseLockEnabled, unlockedUntil } =
+    settings.frictionLock;
+  const hasLock =
+    pinHash !== null || cooldownSeconds > 0 || phraseLockEnabled;
+  if (!hasLock) return false;
+  if (unlockedUntil !== null && unlockedUntil > nowMs) return false;
+  return true;
+}
+
+/**
+ * Registers handlers for all 14 internal request endpoints (the 13 endpoints
+ * in `docs/schema_and_api.md` §2.2 plus `START_FRICTION_CHALLENGE`),
+ * enforcing Friction Locks, sender restrictions, and broadcasting
+ * `STATE_UPDATED` to all matching open tabs on mutations.
+ */
+export function registerBackgroundMessageRouter(
+  deps: BackgroundRouterDeps,
+): () => void {
+  const storageArea = deps.storageArea ?? browser.storage.local;
+  const now = deps.now ?? (() => new Date());
+  const frictionExclusive = createSerialQueue();
+  const broadcastState =
+    deps.broadcastState ??
+    (async (effectiveState: EffectiveState) => {
+      await broadcastEvent('STATE_UPDATED', { effectiveState });
+    });
+
+  async function readFrictionState(): Promise<FrictionRuntimeState> {
+    const raw = await storageArea.get(BG_FRICTION_STATE_KEY);
+    return parseFrictionState(raw[BG_FRICTION_STATE_KEY]);
+  }
+
+  async function writeFrictionState(state: FrictionRuntimeState): Promise<void> {
+    await storageArea.set({ [BG_FRICTION_STATE_KEY]: state });
+  }
+
+  async function publishCurrentState(): Promise<EffectiveState> {
+    const effectiveState = await deps.store.getEffectiveState({ now: now() });
+    await broadcastState(effectiveState);
+    return effectiveState;
+  }
+
+  function guard<T extends RequestType>(
+    type: T,
+    handler: RequestHandler<T>,
+  ): RequestHandler<T> {
+    return (payload, sender) => {
+      if (!isAllowedSender(type, sender)) {
+        return {
+          ok: false,
+          error: 'FORBIDDEN_SENDER',
+          message: `Request '${type}' cannot be invoked from a content script.`,
+        } as ApiResponse<never>;
+      }
+      return handler(payload, sender);
+    };
+  }
+
+  return registerRequestHandlers({
+    GET_EFFECTIVE_STATE: async () => {
+      const effectiveState = await deps.store.getEffectiveState({ now: now() });
+      return { ok: true, data: effectiveState };
+    },
+
+    SET_MODE: guard('SET_MODE', async ({ mode }) => {
+      const current = await deps.store.getSettings();
+      if (
+        current.activeMode !== mode &&
+        isSettingsLocked(current, now().getTime())
+      ) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before changing mode.',
+        };
+      }
+
+      const updated = await deps.store.setMode(mode);
+      await publishCurrentState();
+      return { ok: true, data: updated };
+    }),
+
+    ACTIVATE_PROFILE: guard('ACTIVATE_PROFILE', async ({ profileId }) => {
+      const current = await deps.store.getSettings();
+      if (
+        current.activeProfileId !== profileId &&
+        isSettingsLocked(current, now().getTime())
+      ) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before switching profiles.',
+        };
+      }
+
+      const result = await deps.store.activateProfile(profileId);
+      if (!result.ok) return result;
+      await publishCurrentState();
+      return result;
+    }),
+
+    UPDATE_RULE: guard(
+      'UPDATE_RULE',
+      async ({ profileId, platform, ruleKey, enabled }) => {
+        if (!enabled) {
+          const current = await deps.store.getSettings();
+          if (isSettingsLocked(current, now().getTime())) {
+            return {
+              ok: false,
+              error: 'LOCKED_BY_FRICTION',
+              message: 'Unlock Friction Lock before disabling a filter rule.',
+            };
+          }
+        }
+
+        const result = await deps.store.updateRule(
+          profileId,
+          platform,
+          ruleKey,
+          enabled,
+        );
+        if (!result.ok) return result;
+        await publishCurrentState();
+        return result;
+      },
+    ),
+
+    UPSERT_PROFILE: guard('UPSERT_PROFILE', async ({ profile }) => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (isSettingsLocked(settings, currentTime.getTime())) {
+        const existing = await deps.store.getProfile(profile.id);
+        if (existing && isProfileLoosening(existing, profile)) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message: 'Unlock Friction Lock before loosening a profile.',
+          };
+        }
+      }
+
+      const saved = await deps.store.upsertProfile(profile);
+      await publishCurrentState();
+      return { ok: true, data: saved };
+    }),
+
+    UPSERT_SCHEDULE: guard('UPSERT_SCHEDULE', async ({ schedule }) => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (isSettingsLocked(settings, currentTime.getTime())) {
+        const existingSchedules = await deps.store.getSchedules();
+        if (existingSchedules.some((s) => s.id === schedule.id)) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before modifying an existing schedule.',
+          };
+        }
+      }
+
+      const targetProfile = await deps.store.getProfile(schedule.profileId);
+      if (!targetProfile) {
+        return {
+          ok: false,
+          error: 'PROFILE_NOT_FOUND',
+          message: `Profile '${schedule.profileId}' was not found.`,
+        };
+      }
+
+      const updatedSchedules = await deps.store.upsertSchedule(schedule);
+      await deps.scheduler.evaluateSchedules(currentTime);
+      await publishCurrentState();
+      return { ok: true, data: updatedSchedules };
+    }),
+
+    UPDATE_SITE_LIMIT: guard(
+      'UPDATE_SITE_LIMIT',
+      async ({ platform, dailyLimitMinutes, enabled }) => {
+        const currentTime = now();
+        const [settings, limits] = await Promise.all([
+          deps.store.getSettings(),
+          deps.store.resetStaleDailyLimits(currentTime),
+        ]);
+        const existing = limits[platform];
+
+        const isLoosening =
+          (existing.enabled && !enabled) ||
+          (existing.enabled &&
+            enabled &&
+            dailyLimitMinutes > existing.dailyLimitMinutes);
+
+        if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message: 'Unlock Friction Lock before loosening a daily site limit.',
+          };
+        }
+
+        const updated = await deps.store.updateSiteLimit(
+          platform,
+          dailyLimitMinutes,
+          enabled,
+          currentTime,
+        );
+        if (
+          updated.enabled &&
+          updated.usedSecondsToday >= updated.dailyLimitMinutes * 60
+        ) {
+          await deps.timeTracker.checkAndEnforceLimitForPlatform(
+            platform,
+            currentTime,
+          );
+        }
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    SAVE_ZAPPED_ELEMENT: async ({ platform, hostname, cssSelector, label }) => {
+      const entry = await deps.store.addZappedElement({
+        platform,
+        hostname,
+        cssSelector,
+        label,
+      });
+      await publishCurrentState();
+      return { ok: true, data: entry };
+    },
+
+    RECORD_ANALYTICS_BATCH: async ({ events }) => {
+      await deps.analytics.recordBatch(events, now());
+      return { ok: true, data: undefined };
+    },
+
+    START_FRICTION_CHALLENGE: guard(
+      'START_FRICTION_CHALLENGE',
+      frictionExclusive(async ({ method }) => {
+        const currentTime = now();
+        const nowMs = currentTime.getTime();
+        const [settings, frictionState] = await Promise.all([
+          deps.store.getSettings(),
+          readFrictionState(),
+        ]);
+        const { cooldownSeconds, phraseLockEnabled } = settings.frictionLock;
+
+        let readyAt = nowMs;
+        let phrase: string | null = null;
+
+        if (method === 'COOLDOWN') {
+          if (cooldownSeconds <= 0) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: 'Cool-down unlock is not enabled.',
+            };
+          }
+          readyAt = nowMs + cooldownSeconds * 1000;
+        } else {
+          if (!phraseLockEnabled) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: 'Friction phrase lock is not enabled.',
+            };
+          }
+          phrase = generateFrictionPhrase(PHRASE_LENGTH);
+        }
+
+        const challenge: FrictionChallenge = {
+          id: crypto.randomUUID(),
+          method,
+          phrase,
+          readyAt,
+          expiresAt: readyAt + CHALLENGE_GRACE_MS,
+        };
+
+        await writeFrictionState({
+          ...frictionState,
+          challenge,
+        });
+
+        return {
+          ok: true,
+          data: {
+            challengeId: challenge.id,
+            method: challenge.method,
+            phrase: challenge.phrase,
+            readyAt: challenge.readyAt,
+            expiresAt: challenge.expiresAt,
+          },
+        };
+      }),
+    ),
+
+    VERIFY_FRICTION_UNLOCK: guard(
+      'VERIFY_FRICTION_UNLOCK',
+      frictionExclusive(async ({ method, value, challengeId }) => {
+        const currentTime = now();
+        const nowMs = currentTime.getTime();
+        const [settings, frictionState] = await Promise.all([
+          deps.store.getSettings(),
+          readFrictionState(),
+        ]);
+        const { pinHash, cooldownSeconds, phraseLockEnabled } =
+          settings.frictionLock;
+
+        let nextFrictionState: FrictionRuntimeState = { ...frictionState };
+
+        if (method === 'PIN') {
+          if (!pinHash) {
+            return {
+              ok: false,
+              error: 'INVALID_PIN',
+              message: 'No PIN is currently configured.',
+            };
+          }
+
+          if (
+            frictionState.pinLockedUntil !== null &&
+            frictionState.pinLockedUntil > nowMs
+          ) {
+            const remainingSec = Math.ceil(
+              (frictionState.pinLockedUntil - nowMs) / 1000,
+            );
+            return {
+              ok: false,
+              error: 'RATE_LIMITED',
+              message: `Too many failed PIN attempts. Try again in ${remainingSec}s.`,
+            };
+          }
+
+          const computed = await sha256Hex(value ?? '');
+          if (computed.toLowerCase() !== pinHash.toLowerCase()) {
+            const failures = frictionState.pinFailures + 1;
+            if (failures >= PIN_MAX_FAILURES) {
+              nextFrictionState = {
+                ...frictionState,
+                pinFailures: 0,
+                pinLockedUntil: nowMs + PIN_LOCKOUT_MS,
+              };
+            } else {
+              nextFrictionState = {
+                ...frictionState,
+                pinFailures: failures,
+                pinLockedUntil: null,
+              };
+            }
+            await writeFrictionState(nextFrictionState);
+            return {
+              ok: false,
+              error: 'INVALID_PIN',
+              message: 'Incorrect PIN.',
+            };
+          }
+
+          nextFrictionState.pinFailures = 0;
+          nextFrictionState.pinLockedUntil = null;
+        } else if (method === 'COOLDOWN') {
+          if (cooldownSeconds <= 0) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: 'Cool-down unlock is not enabled.',
+            };
+          }
+
+          const challenge = frictionState.challenge;
+          if (
+            !challenge ||
+            challenge.method !== 'COOLDOWN' ||
+            !challengeId ||
+            challenge.id !== challengeId ||
+            nowMs > challenge.expiresAt
+          ) {
+            if (challenge && nowMs > challenge.expiresAt) {
+              await writeFrictionState({ ...frictionState, challenge: null });
+            }
+            return {
+              ok: false,
+              error: 'CHALLENGE_INVALID',
+              message:
+                'Cool-down challenge is missing, invalid, or expired. Start a new challenge.',
+            };
+          }
+
+          if (nowMs < challenge.readyAt) {
+            const remainingSec = Math.ceil((challenge.readyAt - nowMs) / 1000);
+            return {
+              ok: false,
+              error: 'CHALLENGE_PENDING',
+              message: `Cool-down in progress. Try again in ${remainingSec}s.`,
+            };
+          }
+        } else if (method === 'PHRASE') {
+          if (!phraseLockEnabled) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: 'Friction phrase lock is not enabled.',
+            };
+          }
+
+          const challenge = frictionState.challenge;
+          if (
+            !challenge ||
+            challenge.method !== 'PHRASE' ||
+            !challengeId ||
+            challenge.id !== challengeId ||
+            challenge.phrase === null ||
+            nowMs > challenge.expiresAt
+          ) {
+            if (challenge && nowMs > challenge.expiresAt) {
+              await writeFrictionState({ ...frictionState, challenge: null });
+            }
+            return {
+              ok: false,
+              error: 'CHALLENGE_INVALID',
+              message:
+                'Phrase challenge is missing, invalid, or expired. Start a new challenge.',
+            };
+          }
+
+          if (value !== challenge.phrase) {
+            await writeFrictionState({ ...frictionState, challenge: null });
+            return {
+              ok: false,
+              error: 'CHALLENGE_INVALID',
+              message: 'Friction phrase did not match. Start a new challenge.',
+            };
+          }
+        }
+
+        nextFrictionState.challenge = null;
+        await writeFrictionState(nextFrictionState);
+
+        const unlockedUntil = nowMs + FRICTION_UNLOCK_WINDOW_MS;
+        await deps.store.saveSettings({
+          ...settings,
+          frictionLock: {
+            ...settings.frictionLock,
+            unlockedUntil,
+          },
+          updatedAt: currentTime.toISOString(),
+        });
+        await publishCurrentState();
+        return { ok: true, data: { unlockedUntil } };
+      }),
+    ),
+
+    START_ZAPPER_MODE: guard('START_ZAPPER_MODE', async ({ tabId }) => {
+      let tabUrl: string | undefined;
+      try {
+        const tab = await browser.tabs.get(tabId);
+        tabUrl = tab?.url;
+      } catch {
+        return {
+          ok: false,
+          error: 'UNSUPPORTED_TAB',
+          message: `Tab '${tabId}' could not be found.`,
+        };
+      }
+
+      const platform = resolvePlatformFromUrl(tabUrl);
+      if (!platform) {
+        return {
+          ok: false,
+          error: 'UNSUPPORTED_TAB',
+          message: 'Element Zapper is only available on supported platforms.',
+        };
+      }
+
+      const sent = await sendEventToTab(tabId, 'TOGGLE_ZAPPER_OVERLAY', {
+        active: true,
+      });
+      if (!sent) {
+        return {
+          ok: false,
+          error: 'UNSUPPORTED_TAB',
+          message: 'Content script is not active on this tab.',
+        };
+      }
+
+      return { ok: true, data: undefined };
+    }),
+
+    EXPORT_CONFIG: guard('EXPORT_CONFIG', async () => {
+      const exported = await deps.store.exportConfig({ now: now() });
+      return { ok: true, data: exported };
+    }),
+
+    IMPORT_CONFIG: guard('IMPORT_CONFIG', async ({ payload }) => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before importing configuration.',
+        };
+      }
+
+      const result = await deps.store.importConfig(payload, currentTime);
+      if (!result.ok) {
+        return {
+          ok: false,
+          error: result.error,
+          message: result.message,
+        };
+      }
+
+      await deps.scheduler.evaluateSchedules(currentTime);
+      await deps.analytics.scheduleMidnightAlarm(currentTime);
+      await publishCurrentState();
+      return { ok: true, data: result.data };
+    }),
+  });
+}
