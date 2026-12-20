@@ -5,6 +5,7 @@
  */
 export * from './cssManager.ts';
 export * from './mediaGuard.ts';
+export * from './counting.ts';
 export * from './placeholder.ts';
 export * from './observer.ts';
 export * from './analyticsBuffer.ts';

@@ -1,20 +1,31 @@
+import { redditAdapter } from './reddit.ts';
 import type { SiteAdapter } from './types.ts';
-import { youtubeStubAdapter } from './stubAdapter.ts';
+import { xAdapter } from './x.ts';
+import { youtubeAdapter } from './youtube.ts';
 
 export * from './types.ts';
+export { youtubeAdapter } from './youtube.ts';
+export { xAdapter } from './x.ts';
+export { redditAdapter } from './reddit.ts';
 export { youtubeStubAdapter } from './stubAdapter.ts';
 
 /**
- * Registered platform adapters. Step 3 registers only the minimal YouTube
- * stub adapter to verify the reusable engine architecture.
+ * Registered platform adapters (Step 4: YouTube, X, and Reddit).
  */
-export const SITE_ADAPTERS: readonly SiteAdapter[] = [youtubeStubAdapter];
+export const SITE_ADAPTERS: readonly SiteAdapter[] = [
+  youtubeAdapter,
+  xAdapter,
+  redditAdapter,
+];
 
-export function resolveSiteAdapter(hostname: string): SiteAdapter | undefined {
+export function resolveSiteAdapter(
+  hostname: string,
+  adapters: readonly SiteAdapter[] = SITE_ADAPTERS,
+): SiteAdapter | undefined {
   const normalized = hostname.trim().toLowerCase().replace(/\.+$/, '');
   if (!normalized) return undefined;
 
-  return SITE_ADAPTERS.find((adapter) =>
+  return adapters.find((adapter) =>
     adapter.hostnames.some(
       (host) => normalized === host || normalized.endsWith(`.${host}`),
     ),

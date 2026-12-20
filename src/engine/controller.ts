@@ -11,7 +11,15 @@ import {
   type AnalyticsBatchEvent,
   type EffectiveState,
 } from '../types/index.ts';
-import { createAnalyticsBuffer } from './analyticsBuffer.ts';
+import {
+  createAnalyticsBuffer,
+  type ItemsHiddenEvent,
+} from './analyticsBuffer.ts';
+import {
+  clearAllCounted,
+  clearCountedByRule,
+  markElementCounted,
+} from './counting.ts';
 import { createCssManager } from './cssManager.ts';
 import { createMediaGuard } from './mediaGuard.ts';
 import { createScopedObserver, yieldToMain } from './observer.ts';
@@ -38,6 +46,7 @@ export interface ContentEngineOptions {
   throttleMs?: number;
   navigate?: (targetUrl: string) => void;
   onBlockedRedirect?: (event: BlockedRedirectEvent) => void;
+  onItemsHidden?: (event: ItemsHiddenEvent) => void;
   sendAnalyticsBatch?: (events: AnalyticsBatchEvent[]) => Promise<unknown>;
 }
 
@@ -66,6 +75,7 @@ export function createContentEngine(options: ContentEngineOptions) {
     doc,
     win,
     sendBatch: options.sendAnalyticsBatch,
+    onItemsHidden: options.onItemsHidden,
   });
 
   const spaRouter = createSpaRouter({
@@ -89,7 +99,6 @@ export function createContentEngine(options: ContentEngineOptions) {
   let started = false;
   let destroyed = false;
   let unsubBroadcast: (() => void) | null = null;
-  const countedNonPlaceholder = new WeakMap<Element, Set<string>>();
   let storageChangedListener:
     | ((
         changes: Record<string, Browser.storage.StorageChange>,
@@ -102,20 +111,10 @@ export function createContentEngine(options: ContentEngineOptions) {
     doc,
     throttleMs: options.throttleMs,
     onMutationBatch: () => {
+      adapter.syncRoute?.({ doc, win });
       spaRouter.checkCurrentRoute();
     },
   });
-
-  function markNonPlaceholderCounted(el: Element, ruleKey: string): boolean {
-    let seen = countedNonPlaceholder.get(el);
-    if (!seen) {
-      seen = new Set<string>();
-      countedNonPlaceholder.set(el, seen);
-    }
-    if (seen.has(ruleKey)) return false;
-    seen.add(ruleKey);
-    return true;
-  }
 
   function releaseNonPlaceholderRule(ruleKey: string): void {
     for (const target of adapter.domTargets) {
@@ -127,7 +126,6 @@ export function createContentEngine(options: ContentEngineOptions) {
         continue;
       }
       for (const el of matched) {
-        countedNonPlaceholder.get(el)?.delete(ruleKey);
         if (target.containsMedia) {
           mediaGuard.releaseMediaInContainer(el);
         }
@@ -187,9 +185,14 @@ export function createContentEngine(options: ContentEngineOptions) {
               collapsedHeightPx: target.collapsedHeightPx,
               mediaGuard,
             });
-            if (collapsed) newlyHidden += 1;
+            if (collapsed && markElementCounted(el, target.ruleKey)) {
+              newlyHidden += 1;
+            }
           } else {
-            if (markNonPlaceholderCounted(el, target.ruleKey)) {
+            if (el.parentElement?.closest(target.selector)) {
+              continue;
+            }
+            if (markElementCounted(el, target.ruleKey)) {
               newlyHidden += 1;
             }
             if (target.containsMedia) {
@@ -220,12 +223,15 @@ export function createContentEngine(options: ContentEngineOptions) {
 
     adapter.processDom?.({
       platform: adapter.platform,
+      doc,
+      win,
       roots,
       isFullScan: context.isFullScan,
       state: stateSnapshot,
       collapseElement: (el, placeholderOpts) =>
         collapseWithPlaceholder(el, { ...placeholderOpts, mediaGuard }),
       silenceMedia: (root) => mediaGuard.silenceMediaInContainer(root),
+      markCounted: markElementCounted,
       recordHidden: (contentType, count = 1) => {
         analyticsBuffer.record({
           platform: adapter.platform,
@@ -252,6 +258,8 @@ export function createContentEngine(options: ContentEngineOptions) {
         if (prevRules[ruleKey] === true && nextRules[ruleKey] !== true) {
           restorePlaceholdersByRule(ruleKey, doc, mediaGuard);
           releaseNonPlaceholderRule(ruleKey);
+          clearCountedByRule(ruleKey, doc);
+          adapter.onRuleDisabled?.({ doc, ruleKey });
         }
       }
     }
@@ -261,13 +269,16 @@ export function createContentEngine(options: ContentEngineOptions) {
     // 1. Synchronous CSS class / attribute toggle on <html>
     cssManager.applyState(nextState);
 
-    // 2. Sync autoplay policy
+    // 2. Sync adapter route/state attributes
+    adapter.onStateApplied?.({ doc, win, state: nextState });
+
+    // 3. Sync autoplay policy
     mediaGuard.setStopAutoplay(nextState.visualModifiers.stopAutoplay);
 
-    // 3. Re-evaluate active route against updated redirect rules
+    // 4. Re-evaluate active route against updated redirect rules
     spaRouter.updateState(nextState);
 
-    // 4. Trigger batched DOM scan for newly enabled rules
+    // 5. Trigger batched DOM scan for newly enabled rules
     observer.triggerFullScan();
   }
 
@@ -303,6 +314,10 @@ export function createContentEngine(options: ContentEngineOptions) {
 
   function handleLocationChange(): void {
     if (destroyed) return;
+    adapter.syncRoute?.({ doc, win });
+    if (currentState) {
+      adapter.onStateApplied?.({ doc, win, state: currentState });
+    }
     spaRouter.checkCurrentRoute();
     observer.rescope();
   }
@@ -314,6 +329,7 @@ export function createContentEngine(options: ContentEngineOptions) {
     // Synchronous zero-FOUC bootstrap before awaiting storage/messaging
     cssManager.ensureBaseStyles();
     cssManager.injectSiteCss(adapter.staticCss);
+    adapter.syncRoute?.({ doc, win });
     cssManager.hydrateFromSessionCache();
 
     mediaGuard.start();
@@ -369,6 +385,8 @@ export function createContentEngine(options: ContentEngineOptions) {
     analyticsBuffer.stop();
     restoreAllPlaceholders(doc, mediaGuard);
     mediaGuard.releaseAll();
+    clearAllCounted(doc);
+    adapter.onCleanup?.({ doc });
     cssManager.destroy();
     currentState = null;
   }

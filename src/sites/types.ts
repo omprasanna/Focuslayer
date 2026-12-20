@@ -10,6 +10,7 @@ export interface BlockedRouteRule {
   readonly pattern: RegExp;
   readonly defaultTarget: string;
   readonly contentType?: ContentType;
+  readonly resolveTarget?: (currentUrl: URL, state: EffectiveState) => string;
 }
 
 export interface DomRuleTarget {
@@ -24,6 +25,8 @@ export interface DomRuleTarget {
 
 export interface SiteProcessorContext {
   readonly platform: PlatformId;
+  readonly doc: Document;
+  readonly win: Window;
   readonly roots: readonly Element[];
   readonly isFullScan: boolean;
   readonly state: EffectiveState;
@@ -32,6 +35,7 @@ export interface SiteProcessorContext {
     options: Omit<PlaceholderOptions, 'mediaGuard'>,
   ) => boolean;
   readonly silenceMedia: (root: ParentNode) => number;
+  readonly markCounted: (el: Element, ruleKey: string) => boolean;
   readonly recordHidden: (contentType: ContentType, count?: number) => void;
 }
 
@@ -42,5 +46,13 @@ export interface SiteAdapter {
   readonly staticCss: string;
   readonly blockedRoutes: readonly BlockedRouteRule[];
   readonly domTargets: readonly DomRuleTarget[];
+  syncRoute?(context: { doc: Document; win: Window }): void;
+  onStateApplied?(context: {
+    doc: Document;
+    win: Window;
+    state: EffectiveState;
+  }): void;
+  onRuleDisabled?(context: { doc: Document; ruleKey: string }): void;
+  onCleanup?(context: { doc: Document }): void;
   processDom?(context: SiteProcessorContext): void;
 }

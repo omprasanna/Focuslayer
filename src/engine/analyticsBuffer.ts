@@ -1,9 +1,21 @@
 import { sendRequest } from '../messaging/bus.ts';
-import type { AnalyticsBatchEvent } from '../types/index.ts';
+import type {
+  AnalyticsBatchEvent,
+  ContentType,
+  PlatformId,
+} from '../types/index.ts';
+
+export interface ItemsHiddenEvent {
+  type: 'ITEMS_HIDDEN';
+  platform: PlatformId;
+  contentType: ContentType;
+  count: number;
+}
 
 export interface AnalyticsBufferOptions {
   flushIntervalMs?: number;
   sendBatch?: (events: AnalyticsBatchEvent[]) => Promise<unknown>;
+  onItemsHidden?: (event: ItemsHiddenEvent) => void;
   doc?: Document;
   win?: Window;
 }
@@ -69,6 +81,24 @@ export function createAnalyticsBuffer(options: AnalyticsBufferOptions = {}) {
 
     const batch = [...buckets.values()];
     buckets.clear();
+
+    if (options.onItemsHidden) {
+      for (const item of batch) {
+        if (item.isRedirect === true || item.contentType === 'redirect') {
+          continue;
+        }
+        try {
+          options.onItemsHidden({
+            type: 'ITEMS_HIDDEN',
+            platform: item.platform,
+            contentType: item.contentType,
+            count: item.count,
+          });
+        } catch (err) {
+          console.error('[FocusLayer] onItemsHidden callback failed:', err);
+        }
+      }
+    }
 
     try {
       const response: unknown = await sendBatch(batch);

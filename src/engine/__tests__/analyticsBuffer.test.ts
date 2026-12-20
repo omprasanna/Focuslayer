@@ -111,4 +111,20 @@ describe('analyticsBuffer', () => {
     buf2.record({ platform: 'youtube', contentType: 'shorts', count: 1 });
     expect(await buf2.flush()).toBe(0);
   });
+
+  it('still calls sendBatch when onItemsHidden throws', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const sendBatch = vi.fn(async () => ({ ok: true, data: undefined }));
+    const buffer = createAnalyticsBuffer({
+      sendBatch,
+      onItemsHidden: () => {
+        throw new Error('subscriber failed');
+      },
+    });
+
+    buffer.record({ platform: 'youtube', contentType: 'shorts', count: 2 });
+    expect(await buffer.flush()).toBe(1);
+    expect(sendBatch).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
 });

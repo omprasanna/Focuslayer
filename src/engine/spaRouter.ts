@@ -91,8 +91,9 @@ export function createSpaRouter(options: SpaRouterOptions) {
       return false;
     }
 
-    const configuredTarget =
-      currentState.defaultRedirects[platform] ?? matchedRoute.defaultTarget;
+    const configuredTarget = matchedRoute.resolveTarget
+      ? matchedRoute.resolveTarget(currentUrl, currentState)
+      : (currentState.defaultRedirects[platform] ?? matchedRoute.defaultTarget);
 
     let targetUrl: URL;
     try {

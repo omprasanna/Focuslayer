@@ -1,0 +1,156 @@
+/* FocusLayer — YouTube CSS Rules (mapped 1:1 to switchRegistry.ts) */
+
+/* 1. hide_shorts_home */
+html[data-fl-youtube-hide-shorts-home] ytd-browse[page-subtype="home"] ytd-reel-shelf-renderer:not([data-fl-placeholder-host="true"]),
+html[data-fl-youtube-hide-shorts-home] ytd-browse[page-subtype="home"] ytd-rich-shelf-renderer[is-shorts]:not([data-fl-placeholder-host="true"]),
+html[data-fl-youtube-hide-shorts-home] ytd-browse[page-subtype="home"] ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]:not([data-fl-placeholder-host="true"])),
+html[data-fl-youtube-hide-shorts-home] ytd-browse[page-subtype="home"] grid-shelf-view-model:has(a[href*="/shorts/"]):not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 2. hide_shorts_subscriptions */
+html[data-fl-youtube-hide-shorts-subscriptions] ytd-browse[page-subtype="subscriptions"] ytd-reel-shelf-renderer:not([data-fl-placeholder-host="true"]),
+html[data-fl-youtube-hide-shorts-subscriptions] ytd-browse[page-subtype="subscriptions"] ytd-rich-shelf-renderer[is-shorts]:not([data-fl-placeholder-host="true"]),
+html[data-fl-youtube-hide-shorts-subscriptions] ytd-browse[page-subtype="subscriptions"] ytd-rich-item-renderer:has(a[href*="/shorts/"]),
+html[data-fl-youtube-hide-shorts-subscriptions] ytd-browse[page-subtype="subscriptions"] ytd-grid-video-renderer:has(a[href*="/shorts/"]),
+html[data-fl-youtube-hide-shorts-subscriptions] ytd-browse[page-subtype="subscriptions"] ytd-video-renderer:has(a[href*="/shorts/"]) {
+  display: none !important;
+}
+
+/* 3. hide_shorts_search */
+html[data-fl-youtube-hide-shorts-search] ytd-search ytd-reel-shelf-renderer:not([data-fl-placeholder-host="true"]),
+html[data-fl-youtube-hide-shorts-search] ytd-search grid-shelf-view-model:has(a[href*="/shorts/"]):not([data-fl-placeholder-host="true"]),
+html[data-fl-youtube-hide-shorts-search] ytd-search ytd-video-renderer:has(a[href*="/shorts/"]) {
+  display: none !important;
+}
+
+/* 4. hide_shorts_channel */
+html[data-fl-youtube-hide-shorts-channel] ytd-browse[page-subtype="channels"] yt-tab-shape[tab-title="Shorts"],
+html[data-fl-youtube-hide-shorts-channel] ytd-browse[page-subtype="channels"] tp-yt-paper-tab:has(a[href$="/shorts"]),
+html[data-fl-youtube-hide-shorts-channel] ytd-browse[page-subtype="channels"] ytd-reel-shelf-renderer:not([data-fl-placeholder-host="true"]),
+html[data-fl-youtube-hide-shorts-channel] ytd-browse[page-subtype="channels"] ytd-rich-shelf-renderer[is-shorts]:not([data-fl-placeholder-host="true"]),
+html[data-fl-youtube-hide-shorts-channel] ytd-browse[page-subtype="channels"] ytd-rich-item-renderer:has(a[href*="/shorts/"]),
+html[data-fl-youtube-hide-shorts-channel] ytd-browse[page-subtype="channels"] ytd-grid-video-renderer:has(a[href*="/shorts/"]) {
+  display: none !important;
+}
+
+/* 5. hide_shorts_sidebar */
+html[data-fl-youtube-hide-shorts-sidebar] ytd-guide-entry-renderer:has(a[title="Shorts"]),
+html[data-fl-youtube-hide-shorts-sidebar] ytd-guide-entry-renderer:has(a[href="/shorts"]),
+html[data-fl-youtube-hide-shorts-sidebar] ytd-mini-guide-entry-renderer:has(a[title="Shorts"]),
+html[data-fl-youtube-hide-shorts-sidebar] ytd-mini-guide-entry-renderer[aria-label="Shorts"] {
+  display: none !important;
+}
+
+/* 6. hide_home_feed (preserves #masthead, searchbox, Create/Upload, and Studio) */
+html[data-fl-youtube-hide-home-feed] ytd-browse[page-subtype="home"] ytd-rich-grid-renderer,
+html[data-fl-youtube-hide-home-feed] ytd-browse[page-subtype="home"] ytd-feed-filter-chip-bar-renderer {
+  display: none !important;
+}
+
+/* 7. hide_mixes */
+html[data-fl-youtube-hide-mixes] ytd-radio-renderer,
+html[data-fl-youtube-hide-mixes] ytd-compact-radio-renderer,
+html[data-fl-youtube-hide-mixes] ytd-rich-item-renderer:has(a[href*="start_radio=1"]),
+html[data-fl-youtube-hide-mixes] ytd-rich-item-renderer:has(a[href*="list=RD"]),
+html[data-fl-youtube-hide-mixes] ytd-video-renderer:has(a[href*="list=RD"]),
+html[data-fl-youtube-hide-mixes] yt-lockup-view-model:has(a[href*="list=RD"]) {
+  display: none !important;
+}
+
+/* 8. hide_explore_sidebar (preserves Subscriptions, Your videos, and Studio) */
+html[data-fl-youtube-hide-explore-sidebar] ytd-guide-section-renderer:has(a[href^="/feed/trending"]),
+html[data-fl-youtube-hide-explore-sidebar] ytd-guide-section-renderer:has(a[href^="/gaming"]),
+html[data-fl-youtube-hide-explore-sidebar] ytd-guide-section-renderer:has(a[href^="/podcasts"]),
+html[data-fl-youtube-hide-explore-sidebar] ytd-guide-entry-renderer:has(a[href^="/feed/trending"]),
+html[data-fl-youtube-hide-explore-sidebar] ytd-guide-entry-renderer:has(a[href^="/feed/explore"]) {
+  display: none !important;
+}
+
+/* 9. hide_playables */
+html[data-fl-youtube-hide-playables] ytd-rich-section-renderer:has(a[href^="/playables"]),
+html[data-fl-youtube-hide-playables] ytd-guide-entry-renderer:has(a[href^="/playables"]) {
+  display: none !important;
+}
+
+/* 10. hide_breaking_news */
+html[data-fl-youtube-hide-breaking-news] ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-news-shelf]),
+html[data-fl-youtube-hide-breaking-news] ytd-rich-shelf-renderer[is-news-shelf] {
+  display: none !important;
+}
+
+/* 11. hide_merch_shelf (merch + feed ad slots) */
+html[data-fl-youtube-hide-merch-shelf] ytd-merch-shelf-renderer,
+html[data-fl-youtube-hide-merch-shelf] ytd-product-details-renderer,
+html[data-fl-youtube-hide-merch-shelf] ytd-ad-slot-renderer,
+html[data-fl-youtube-hide-merch-shelf] ytd-in-feed-ad-layout-renderer,
+html[data-fl-youtube-hide-merch-shelf] ytd-promoted-sparkles-web-renderer {
+  display: none !important;
+}
+
+/* 12. hide_watch_sidebar */
+html[data-fl-youtube-hide-watch-sidebar] ytd-watch-flexy #secondary #related,
+html[data-fl-youtube-hide-watch-sidebar] ytd-watch-flexy ytd-watch-next-secondary-results-renderer,
+html[data-fl-youtube-hide-watch-sidebar] ytd-watch-grid #secondary-inner #related {
+  display: none !important;
+}
+
+/* 13. hide_end_screens */
+html[data-fl-youtube-hide-end-screens] .ytp-ce-element,
+html[data-fl-youtube-hide-end-screens] .ytp-endscreen-content,
+html[data-fl-youtube-hide-end-screens] .ytp-videowall-still,
+html[data-fl-youtube-hide-end-screens] .ytp-autonav-endscreen-upnext-container {
+  display: none !important;
+}
+
+/* 14. hide_info_cards */
+html[data-fl-youtube-hide-info-cards] .ytp-cards-teaser,
+html[data-fl-youtube-hide-info-cards] .ytp-cards-button,
+html[data-fl-youtube-hide-info-cards] .iv-drawer,
+html[data-fl-youtube-hide-info-cards] .ytp-suggested-action {
+  display: none !important;
+}
+
+/* 15. hide_live_chat */
+html[data-fl-youtube-hide-live-chat] ytd-live-chat-frame,
+html[data-fl-youtube-hide-live-chat] #chat-container,
+html[data-fl-youtube-hide-live-chat] ytd-watch-flexy #chat {
+  display: none !important;
+}
+
+/* 16. hide_comments */
+html[data-fl-youtube-hide-comments] ytd-comments#comments,
+html[data-fl-youtube-hide-comments] ytd-item-section-renderer#sections[section-identifier="comment-item-section"] {
+  display: none !important;
+}
+
+/* 17. hide_like_counts */
+html[data-fl-youtube-hide-like-counts] like-button-view-model .yt-spec-button-shape-next__button-text-content,
+html[data-fl-youtube-hide-like-counts] #segmented-like-button .yt-spec-button-shape-next__button-text-content,
+html[data-fl-youtube-hide-like-counts] ytd-comment-engagement-bar #vote-count-middle,
+html[data-fl-youtube-hide-like-counts] #vote-count-left {
+  display: none !important;
+}
+
+/* 18. hide_view_counts */
+html[data-fl-youtube-hide-view-counts] ytd-video-meta-block #metadata-line > span:first-of-type,
+html[data-fl-youtube-hide-view-counts] ytd-video-view-count-renderer,
+html[data-fl-youtube-hide-view-counts] #info-container yt-formatted-string#info > span:first-child,
+html[data-fl-youtube-hide-view-counts] .yt-content-metadata-view-model-wiz__metadata-row:not(:first-child) > span:first-child {
+  display: none !important;
+}
+
+/* 19. hide_subscriber_counts */
+html[data-fl-youtube-hide-subscriber-counts] #owner-sub-count,
+html[data-fl-youtube-hide-subscriber-counts] #subscriber-count,
+html[data-fl-youtube-hide-subscriber-counts] yt-content-metadata-view-model [aria-label*="subscribers"] {
+  display: none !important;
+}
+
+/* 20. Global blur_thumbnails modifier for YouTube */
+html[data-fl-global-blur-thumbnails] ytd-thumbnail img,
+html[data-fl-global-blur-thumbnails] yt-thumbnail-view-model img,
+html[data-fl-global-blur-thumbnails] .ytp-videowall-still-image {
+  filter: blur(12px) !important;
+  transition: filter 150ms ease;
+}

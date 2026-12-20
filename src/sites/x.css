@@ -1,0 +1,103 @@
+/* FocusLayer — X (Twitter) CSS Rules (mapped 1:1 to switchRegistry.ts) */
+
+/* 1. hide_for_you_tab */
+html[data-fl-x-hide-for-you-tab] [data-fl-x-for-you-tab="true"] {
+  display: none !important;
+}
+
+/* 2. hide_home_timeline (preserves inline compose, Compose button, DMs, Search, Notifications, Analytics) */
+html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-testid="primaryColumn"] [aria-label^="Timeline: Your Home Timeline"] {
+  display: none !important;
+}
+
+/* 3. hide_trending */
+html[data-fl-x-hide-trending] [data-testid="sidebarColumn"] [aria-label="Timeline: Trending now"],
+html[data-fl-x-hide-trending] [data-testid="trend"],
+html[data-fl-x-hide-trending] [data-fl-x-widget="trending"] {
+  display: none !important;
+}
+
+/* 4. hide_who_to_follow */
+html[data-fl-x-hide-who-to-follow] [data-testid="sidebarColumn"] aside[aria-label="Who to follow"],
+html[data-fl-x-hide-who-to-follow] [data-fl-x-widget="who-to-follow"] {
+  display: none !important;
+}
+
+/* 5. hide_explore_nav */
+html[data-fl-x-hide-explore-nav] nav a[data-testid="AppTabBar_Explore_Link"],
+html[data-fl-x-hide-explore-nav] nav a[href="/explore"] {
+  display: none !important;
+}
+
+/* 6. hide_grok */
+html[data-fl-x-hide-grok] nav a[href="/i/grok"],
+html[data-fl-x-hide-grok] a[aria-label="Grok"],
+html[data-fl-x-hide-grok] [data-testid="GrokDrawer"],
+html[data-fl-x-hide-grok] [data-testid="grokImgGen"],
+html[data-fl-x-hide-grok] button[aria-label*="Grok" i] {
+  display: none !important;
+}
+
+/* 7. hide_premium_upsell */
+html[data-fl-x-hide-premium-upsell] nav a[href="/i/premium_sign_up"],
+html[data-fl-x-hide-premium-upsell] nav a[href="/i/verified-orgs-signup"],
+html[data-fl-x-hide-premium-upsell] aside[aria-label="Subscribe to Premium"],
+html[data-fl-x-hide-premium-upsell] [data-testid="super-upsell-UpsellCardRenderProperties"],
+html[data-fl-x-hide-premium-upsell] [data-fl-x-widget="premium"] {
+  display: none !important;
+}
+
+/* 8. hide_communities_nav */
+html[data-fl-x-hide-communities-nav] nav a[href$="/communities"],
+html[data-fl-x-hide-communities-nav] a[aria-label="Communities"] {
+  display: none !important;
+}
+
+/* 9. hide_promoted_posts */
+html[data-fl-x-hide-promoted-posts] [data-fl-x-promoted="true"]:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 10. hide_today_news */
+html[data-fl-x-hide-today-news] [data-testid="sidebarColumn"] [data-testid="news_sidebar"],
+html[data-fl-x-hide-today-news] [data-fl-x-widget="today-news"] {
+  display: none !important;
+}
+
+/* 11. hide_like_counts */
+html[data-fl-x-hide-like-counts] [data-testid="like"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-like-counts] [data-testid="unlike"] [data-testid="app-text-transition-container"] {
+  display: none !important;
+}
+
+/* 12. hide_repost_counts */
+html[data-fl-x-hide-repost-counts] [data-testid="retweet"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-repost-counts] [data-testid="unretweet"] [data-testid="app-text-transition-container"] {
+  display: none !important;
+}
+
+/* 13. hide_reply_counts */
+html[data-fl-x-hide-reply-counts] [data-testid="reply"] [data-testid="app-text-transition-container"] {
+  display: none !important;
+}
+
+/* 14. hide_view_counts (keeps Analytics icon & link intact for Creator Mode) */
+html[data-fl-x-hide-view-counts] a[href$="/analytics"] [data-testid="app-text-transition-container"] {
+  display: none !important;
+}
+
+/* 15. hide_follower_counts */
+html[data-fl-x-hide-follower-counts] a[href$="/verified_followers"] > span:first-child,
+html[data-fl-x-hide-follower-counts] a[href$="/followers"] > span:first-child,
+html[data-fl-x-hide-follower-counts] a[href$="/following"] > span:first-child {
+  display: none !important;
+}
+
+/* 16. Global blur_thumbnails modifier for X */
+html[data-fl-global-blur-thumbnails] [data-testid="tweetPhoto"] img,
+html[data-fl-global-blur-thumbnails] [data-testid="videoComponent"] img,
+html[data-fl-global-blur-thumbnails] [data-testid="previewInterstitial"] img,
+html[data-fl-global-blur-thumbnails] [data-testid="card.layoutLarge.media"] img {
+  filter: blur(12px) !important;
+  transition: filter 150ms ease;
+}

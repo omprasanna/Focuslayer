@@ -1,0 +1,141 @@
+/* FocusLayer — Reddit (Shreddit & Classic) CSS Rules (mapped 1:1 to switchRegistry.ts) */
+
+/* 1. hide_home_feed (preserves Create Post, Inbox/Messages, Search, and direct /r/<subName>) */
+html[data-fl-reddit-route="home"][data-fl-reddit-hide-home-feed] shreddit-feed,
+html[data-fl-reddit-route="home"][data-fl-reddit-hide-home-feed] .ListingLayout-outerContainer .rpBJOHq2PR60pnwJlUyP0,
+html[data-fl-reddit-route="home"][data-fl-reddit-hide-home-feed] #siteTable {
+  display: none !important;
+}
+
+/* 2. hide_popular_feed */
+html[data-fl-reddit-hide-popular-feed] a[href="/r/popular"],
+html[data-fl-reddit-hide-popular-feed] a[href="/r/popular/"],
+html[data-fl-reddit-hide-popular-feed] left-nav-top-section a[href*="/r/popular"],
+html[data-fl-reddit-route="popular"][data-fl-reddit-hide-popular-feed] shreddit-feed,
+html[data-fl-reddit-route="popular"][data-fl-reddit-hide-popular-feed] #siteTable {
+  display: none !important;
+}
+
+/* 3. hide_all_feed */
+html[data-fl-reddit-hide-all-feed] a[href="/r/all"],
+html[data-fl-reddit-hide-all-feed] a[href="/r/all/"],
+html[data-fl-reddit-hide-all-feed] left-nav-top-section a[href*="/r/all"],
+html[data-fl-reddit-route="all"][data-fl-reddit-hide-all-feed] shreddit-feed,
+html[data-fl-reddit-route="all"][data-fl-reddit-hide-all-feed] #siteTable {
+  display: none !important;
+}
+
+/* 4. hide_recent_posts */
+html[data-fl-reddit-hide-recent-posts] recent-posts,
+html[data-fl-reddit-hide-recent-posts] shreddit-recent-posts,
+html[data-fl-reddit-hide-recent-posts] [aria-label="Recent Posts"] {
+  display: none !important;
+}
+
+/* 5. hide_trending_today */
+html[data-fl-reddit-hide-trending-today] shreddit-gallery-carousel,
+html[data-fl-reddit-hide-trending-today] community-highlight-carousel,
+html[data-fl-reddit-hide-trending-today] [data-testid="trending-carousel"],
+html[data-fl-reddit-hide-trending-today] search-telemetry-tracker[data-faceplate-tracking-context*="trending"] {
+  display: none !important;
+}
+
+/* 6. hide_recommended_communities */
+html[data-fl-reddit-hide-recommended-communities] shreddit-post[recommendation-source]:not([data-fl-placeholder-host="true"]),
+html[data-fl-reddit-hide-recommended-communities] shreddit-post[is-recommended]:not([data-fl-placeholder-host="true"]),
+html[data-fl-reddit-hide-recommended-communities] faceplate-tracker[noun="recommended_communities"],
+html[data-fl-reddit-hide-recommended-communities] shreddit-async-loader[bundlename="community_recommendations"] {
+  display: none !important;
+}
+
+/* 7. hide_right_sidebar */
+html[data-fl-reddit-hide-right-sidebar] #right-sidebar-container,
+html[data-fl-reddit-hide-right-sidebar] .right-sidebar-contents,
+html[data-fl-reddit-hide-right-sidebar] [data-testid="frontpage-sidebar"] {
+  display: none !important;
+}
+
+/* 8. hide_promoted_posts */
+html[data-fl-reddit-hide-promoted-posts] shreddit-ad-post:not([data-fl-placeholder-host="true"]),
+html[data-fl-reddit-hide-promoted-posts] shreddit-dynamic-ad-link,
+html[data-fl-reddit-hide-promoted-posts] shreddit-comments-page-ad,
+html[data-fl-reddit-hide-promoted-posts] [data-testid="promoted-post"]:not([data-fl-placeholder-host="true"]),
+html[data-fl-reddit-hide-promoted-posts] .promotedlink:not([data-fl-placeholder-host="true"]) {
+  display: none !important;
+}
+
+/* 9. hide_games_on_reddit */
+html[data-fl-reddit-hide-games-on-reddit] a[href*="/r/GamesOnReddit"],
+html[data-fl-reddit-hide-games-on-reddit] left-nav-games-section,
+html[data-fl-reddit-hide-games-on-reddit] [data-testid="games-on-reddit"],
+html[data-fl-reddit-hide-games-on-reddit] shreddit-async-loader[bundlename*="games"] {
+  display: none !important;
+}
+
+/* 10. hide_premium_upsell */
+html[data-fl-reddit-hide-premium-upsell] a[href="/premium"],
+html[data-fl-reddit-hide-premium-upsell] shreddit-async-loader[bundlename*="get_app"],
+html[data-fl-reddit-hide-premium-upsell] xpromo-app-selector,
+html[data-fl-reddit-hide-premium-upsell] [data-testid="get-app-button"],
+html[data-fl-reddit-hide-premium-upsell] #get-app-modal {
+  display: none !important;
+}
+
+/* 11. hide_comments */
+html[data-fl-reddit-hide-comments] shreddit-comment-tree,
+html[data-fl-reddit-hide-comments] #comment-tree,
+html[data-fl-reddit-hide-comments] shreddit-comments-sort-dropdown,
+html[data-fl-reddit-hide-comments] [data-testid="comment-tree"],
+html[data-fl-reddit-hide-comments] .commentarea {
+  display: none !important;
+}
+
+/* 12. hide_upvotes */
+html[data-fl-reddit-hide-upvotes] [data-testid="post-vote-score"],
+html[data-fl-reddit-hide-upvotes] .score,
+html[data-fl-reddit-hide-upvotes] [id^="vote-arrows-"] faceplate-number,
+html[data-fl-reddit-hide-upvotes] shreddit-comment-action-row faceplate-number {
+  display: none !important;
+}
+
+/* 13. hide_karma */
+html[data-fl-reddit-hide-karma] [data-testid="karma-number"],
+html[data-fl-reddit-hide-karma] #profile--id-card--highlight-tooltip--karma,
+html[data-fl-reddit-hide-karma] [data-testid="profile-karma"],
+html[data-fl-reddit-hide-karma] a[href$="/karma"],
+html[data-fl-reddit-hide-karma] a[href$="/karma/"] {
+  display: none !important;
+}
+
+/* 14. hide_comment_counts */
+html[data-fl-reddit-hide-comment-counts] a[data-click-id="comments"] span,
+html[data-fl-reddit-hide-comment-counts] [data-testid="comment-count"] {
+  display: none !important;
+}
+
+/* 15. hide_awards */
+html[data-fl-reddit-hide-awards] award-button,
+html[data-fl-reddit-hide-awards] shreddit-award-button,
+html[data-fl-reddit-hide-awards] [data-testid="award-button"],
+html[data-fl-reddit-hide-awards] .awardings-bar {
+  display: none !important;
+}
+
+/* 16. hide_related_answers */
+html[data-fl-reddit-hide-related-answers] pdp-right-rail,
+html[data-fl-reddit-hide-related-answers] shreddit-related-posts,
+html[data-fl-reddit-hide-related-answers] reddit-pdp-right-rail-post,
+html[data-fl-reddit-hide-related-answers] shreddit-async-loader[bundlename*="related_posts"],
+html[data-fl-reddit-hide-related-answers] shreddit-async-loader[bundlename*="answers"] {
+  display: none !important;
+}
+
+/* 17. Global blur_thumbnails modifier for Reddit */
+html[data-fl-global-blur-thumbnails] shreddit-post img[slot="post-media-container"],
+html[data-fl-global-blur-thumbnails] shreddit-post img.preview-img,
+html[data-fl-global-blur-thumbnails] [data-testid="post-thumbnail"] img,
+html[data-fl-global-blur-thumbnails] shreddit-player img,
+html[data-fl-global-blur-thumbnails] shreddit-player [slot="poster"] {
+  filter: blur(12px) !important;
+  transition: filter 150ms ease;
+}
