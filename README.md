@@ -4,6 +4,83 @@ Local-first, cross-browser Manifest V3 extension that removes short-form video f
 
 Zero external network calls, zero telemetry, 100% free and open-source under the [MIT License](./LICENSE).
 
+## Installation (Prebuilt Release `v0.1.0`)
+
+Download the prebuilt extension archive for your browser from the **[`v0.1.0` GitHub Release](https://github.com/omprasanna/Focuslayer/releases/tag/v0.1.0)**:
+
+| Browser | Release Archive |
+| --- | --- |
+| Google Chrome, Microsoft Edge, Brave, Arc, & Chromium | [`focuslayer-0.1.0-chrome.zip`](https://github.com/omprasanna/Focuslayer/releases/download/v0.1.0/focuslayer-0.1.0-chrome.zip) |
+| Mozilla Firefox (109+) | [`focuslayer-0.1.0-firefox.zip`](https://github.com/omprasanna/Focuslayer/releases/download/v0.1.0/focuslayer-0.1.0-firefox.zip) |
+| Apple Safari (macOS — build from source) | [`focuslayer-0.1.0-sources.zip`](https://github.com/omprasanna/Focuslayer/releases/download/v0.1.0/focuslayer-0.1.0-sources.zip) |
+
+### Google Chrome (and Brave / Arc / Chromium)
+
+1. Download **`focuslayer-0.1.0-chrome.zip`** and extract it to a permanent folder on your computer.
+   > Keep this folder in place — unpacked extensions load directly from it.
+2. Open `chrome://extensions` in the address bar.
+3. Toggle **Developer mode** on (top-right corner).
+4. Click **Load unpacked** and select the extracted folder that contains `manifest.json`.
+5. Click the **Extensions** (puzzle piece) icon in the toolbar and pin **FocusLayer** for quick access.
+
+### Microsoft Edge
+
+1. Download **`focuslayer-0.1.0-chrome.zip`** and extract it to a permanent folder on your computer.
+2. Open `edge://extensions` in the address bar.
+3. Toggle **Developer mode** on (left sidebar).
+4. Click **Load unpacked** and select the extracted folder that contains `manifest.json`.
+5. Open the **Extensions** icon in the toolbar and pin **FocusLayer**.
+
+### Mozilla Firefox (109+)
+
+Download **`focuslayer-0.1.0-firefox.zip`**, then choose one of the options below:
+
+#### Option A: Standard Firefox (Temporary Add-on)
+
+1. Extract `focuslayer-0.1.0-firefox.zip` to a folder.
+2. Open `about:debugging#/runtime/this-firefox` in the address bar.
+3. Click **Load Temporary Add-on…** and select `manifest.json` inside the extracted folder (or select `focuslayer-0.1.0-firefox.zip` directly).
+   > Note: Standard Firefox removes temporary add-ons when you close the browser.
+
+#### Option B: Persistent Install (Developer Edition / Nightly / ESR / LibreWolf / Zen)
+
+1. Open `about:config`, search for `xpinstall.signatures.required`, and set it to `false`.
+2. Open `about:addons`, click the gear icon, choose **Install Add-on From File…**, and select `focuslayer-0.1.0-firefox.zip`.
+
+#### Granting MV3 Site Permissions in Firefox
+
+Firefox MV3 may require approving host permissions before filtering runs:
+
+1. Open `about:addons` → **FocusLayer** → **Permissions and Data**.
+2. Enable site access for the supported platforms (or click the **FocusLayer** toolbar icon on a supported site and allow access).
+
+### Apple Safari (macOS)
+
+Safari does not load unpacked `.zip` files directly — extensions must be wrapped in a lightweight local macOS app using Xcode.
+
+**Prerequisites:** macOS with [Xcode](https://developer.apple.com/xcode/) and Node.js installed.
+
+1. Download and extract **`focuslayer-0.1.0-sources.zip`** (or clone this repository), then build the Safari MV3 bundle:
+   ```bash
+   npm install
+   npm run build:safari
+   ```
+2. Convert the `.output/safari-mv3` bundle into an Xcode project:
+   ```bash
+   xcrun safari-web-extension-converter .output/safari-mv3 --app-name FocusLayer --bundle-identifier dev.focuslayer.FocusLayer
+   ```
+3. In Xcode, press **Run (`⌘R`)** to build and launch the **FocusLayer** host app once.
+4. In Safari, allow unsigned local extensions:
+   - Open **Safari → Settings → Advanced** and check **Show features for web developers**.
+   - Open **Safari → Settings → Developer** and check **Allow unsigned extensions**.
+   > Note: Safari resets **Allow unsigned extensions** each time Safari is quit.
+5. Open **Safari → Settings → Extensions**, enable **FocusLayer**, and grant website access permissions for the supported sites.
+
+### First-Time Setup & Updating
+
+- **Zero-Noise Default:** FocusLayer ships with all switches turned **OFF**, so nothing changes until you enable rules from the popup or configure profiles, schedules, daily site limits, and Friction Locks in the **Options Dashboard**.
+- **Updating later:** Download the newer release zip, extract it over the same folder, and click the **Reload** icon on `chrome://extensions` or `edge://extensions` (or reload the temporary add-on in Firefox).
+
 ## Tech Stack
 
 - [WXT](https://wxt.dev/) (Manifest V3 toolchain targeting Chromium, Firefox, and Safari)
