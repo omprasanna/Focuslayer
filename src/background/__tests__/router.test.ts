@@ -922,5 +922,33 @@ describe('background message router', () => {
       },
     });
     expect(stricterRes.ok).toBe(true);
+
+    // Clearing or replacing a defaultRedirect via UPSERT_PROFILE while locked must be blocked
+    const userProfile = (await store.getProfile(BUILT_IN_PROFILE_IDS.USER_MODE))!;
+    expect(userProfile.defaultRedirects.youtube).toBeTruthy();
+    const clearRedirectRes = await sendRequest('UPSERT_PROFILE', {
+      profile: {
+        ...userProfile,
+        defaultRedirects: {},
+      },
+    });
+    expect(clearRedirectRes.ok).toBe(false);
+    if (!clearRedirectRes.ok) {
+      expect(clearRedirectRes.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    const replaceRedirectRes = await sendRequest('UPSERT_PROFILE', {
+      profile: {
+        ...userProfile,
+        defaultRedirects: {
+          ...userProfile.defaultRedirects,
+          youtube: '/',
+        },
+      },
+    });
+    expect(replaceRedirectRes.ok).toBe(false);
+    if (!replaceRedirectRes.ok) {
+      expect(replaceRedirectRes.error).toBe('LOCKED_BY_FRICTION');
+    }
   });
 });

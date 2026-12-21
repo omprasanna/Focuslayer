@@ -287,12 +287,32 @@ export const PLATFORM_QUICK_TOGGLES: Readonly<
   ],
 };
 
+export type QuickToggleState = 'on' | 'partial' | 'off';
+
+export function getQuickToggleState(
+  platformRules: Record<string, boolean>,
+  ruleKeys: readonly string[],
+): { enabledCount: number; totalCount: number; state: QuickToggleState } {
+  const totalCount = ruleKeys.length;
+  if (totalCount === 0) {
+    return { enabledCount: 0, totalCount: 0, state: 'off' };
+  }
+  let enabledCount = 0;
+  for (const key of ruleKeys) {
+    if (platformRules[key] === true) {
+      enabledCount += 1;
+    }
+  }
+  const state: QuickToggleState =
+    enabledCount === 0 ? 'off' : enabledCount === totalCount ? 'on' : 'partial';
+  return { enabledCount, totalCount, state };
+}
+
 export function isQuickToggleEnabled(
   platformRules: Record<string, boolean>,
   ruleKeys: readonly string[],
 ): boolean {
-  if (ruleKeys.length === 0) return false;
-  return ruleKeys.every((key) => platformRules[key] === true);
+  return getQuickToggleState(platformRules, ruleKeys).state === 'on';
 }
 
 export function countActivePlatformSwitches(

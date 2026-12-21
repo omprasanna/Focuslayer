@@ -122,4 +122,32 @@ describe('cssManager', () => {
     expect(document.getElementById(ENGINE_STYLES_ID)).toBeNull();
     expect(document.getElementById('focuslayer-site-youtube')).toBeNull();
   });
+
+  it('self-heals removed <style> elements and stripped data-fl-* attributes on applyState', () => {
+    const manager = createCssManager({
+      platform: 'linkedin',
+      siteCss: 'html[data-fl-linkedin-hide-news-feed] [data-testid="mainFeed"] { display: none; }',
+    });
+    const state = makeState();
+    state.rules.linkedin['hide_news_feed'] = true;
+
+    manager.applyState(state);
+    expect(document.getElementById(ENGINE_STYLES_ID)).not.toBeNull();
+    expect(document.getElementById('focuslayer-site-linkedin')).not.toBeNull();
+    expect(document.documentElement.hasAttribute('data-fl-linkedin-hide-news-feed')).toBe(true);
+
+    // Simulate SPA hydration stripping injected styles and root attributes
+    document.getElementById(ENGINE_STYLES_ID)?.remove();
+    document.getElementById('focuslayer-site-linkedin')?.remove();
+    document.documentElement.removeAttribute('data-fl-linkedin-hide-news-feed');
+    document.documentElement.classList.remove('fl-linkedin-hide-news-feed');
+    document.documentElement.removeAttribute('data-fl-active');
+
+    manager.applyState(state);
+    expect(document.getElementById(ENGINE_STYLES_ID)).not.toBeNull();
+    expect(document.getElementById('focuslayer-site-linkedin')).not.toBeNull();
+    expect(document.documentElement.getAttribute('data-fl-active')).toBe('true');
+    expect(document.documentElement.hasAttribute('data-fl-linkedin-hide-news-feed')).toBe(true);
+    expect(document.documentElement.classList.contains('fl-linkedin-hide-news-feed')).toBe(true);
+  });
 });

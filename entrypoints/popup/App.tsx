@@ -46,7 +46,7 @@ import {
   findActiveSchedule,
   formatFrictionStatus,
   formatWeeklyFooterText,
-  isQuickToggleEnabled,
+  getQuickToggleState,
   type PlatformQuickToggle,
 } from './quickToggles.ts';
 
@@ -966,10 +966,13 @@ export function PopupApp({
             style={{ borderColor: 'var(--fl-border)' }}
           >
             {quickToggles.map((toggle, idx) => {
-              const checked = isQuickToggleEnabled(
+              const toggleState = getQuickToggleState(
                 platformRules,
                 toggle.ruleKeys,
               );
+              const isActive = toggleState.state !== 'off';
+              const isPartial =
+                toggle.ruleKeys.length > 1 && toggleState.state === 'partial';
               const labelId = `fl-qt-${toggle.id}`;
               return (
                 <div
@@ -979,19 +982,36 @@ export function PopupApp({
                   }`}
                   style={{ borderColor: 'var(--fl-border)' }}
                 >
-                  <span
-                    id={labelId}
-                    className="truncate text-[12.5px] font-medium"
-                    style={{
-                      color: checked
-                        ? 'var(--fl-text-secondary)'
-                        : 'var(--fl-text-muted)',
-                    }}
-                  >
-                    {toggle.label}
-                  </span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      id={labelId}
+                      className="truncate text-[12.5px] font-medium"
+                      style={{
+                        color: isActive
+                          ? 'var(--fl-text-secondary)'
+                          : 'var(--fl-text-muted)',
+                      }}
+                    >
+                      {toggle.label}
+                    </span>
+                    {isPartial ? (
+                      <button
+                        type="button"
+                        onClick={() => void openOptions('controls')}
+                        title="Some sub-rules are disabled in Options. Click to customize."
+                        className="tabular-nums shrink-0 cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-medium leading-none"
+                        style={{
+                          backgroundColor: 'var(--fl-warning-subtle)',
+                          borderColor: 'var(--fl-warning-border)',
+                          color: 'var(--fl-warning)',
+                        }}
+                      >
+                        {toggleState.enabledCount}/{toggleState.totalCount} · Custom
+                      </button>
+                    ) : null}
+                  </div>
                   <Switch
-                    checked={checked}
+                    checked={isActive}
                     disabled={loading || busyKey === toggle.id}
                     aria-labelledby={labelId}
                     onChange={(next) => void handleQuickToggle(toggle, next)}

@@ -51,6 +51,16 @@ import {
   type RulesSubSection,
 } from './tabs.ts';
 
+export interface CreateProfileInput {
+  name: string;
+  baseMode: AppMode;
+  startFrom?: 'scratch' | 'clone';
+  cloneFromId?: string;
+  initialVisualModifiers?: Partial<ContextProfile['visualModifiers']>;
+  initialRules?: Partial<Record<PlatformId, string[]>>;
+  activateAfterCreate?: boolean;
+  openControlsAfterCreate?: boolean;
+}
 export interface OptionsAppProps {
   storageStore?: StorageStore;
   now?: () => Date;
@@ -127,9 +137,8 @@ export function OptionsApp({
     null,
   );
   const [storageBytes, setStorageBytes] = useState(0);
-  const [editingProfileId, setEditingProfileId] = useState<string>(
-    BUILT_IN_PROFILE_IDS.DEFAULT,
-  );
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const lastEffectiveProfileIdRef = useRef<string | null>(null);
   const [notice, setNotice] = useState<OptionsNotice | null>(null);
   const [unlockModal, setUnlockModal] = useState<UnlockModalState>({
     open: false,
@@ -189,11 +198,21 @@ export function OptionsApp({
     setAnalytics(nextAnalytics);
     setEffectiveState(nextEffective);
 
-    setEditingProfileId((prev) =>
-      Object.prototype.hasOwnProperty.call(nextProfiles, prev)
-        ? prev
-        : nextEffective.effectiveProfileId,
-    );
+    const nextActiveId = nextEffective.effectiveProfileId;
+    setEditingProfileId((prev) => {
+      if (nextEffective.isFrictionLocked) {
+        return nextActiveId;
+      }
+      if (
+        prev === null ||
+        !Object.prototype.hasOwnProperty.call(nextProfiles, prev) ||
+        prev === lastEffectiveProfileIdRef.current
+      ) {
+        return nextActiveId;
+      }
+      return prev;
+    });
+    lastEffectiveProfileIdRef.current = nextActiveId;
 
     try {
       const serialized = JSON.stringify({
@@ -285,29 +304,35 @@ export function OptionsApp({
     [],
   );
 
-  const handleActivateProfile = async (profileId: string) => {
+  const handleActivateProfile = async (
+    profileId: string,
+    opts?: { displayName?: string; onActivated?: () => void },
+  ): Promise<boolean> => {
     setNotice(null);
+    const label = opts?.displayName ?? profiles[profileId]?.name ?? profileId;
     const res = await sendRequest('ACTIVATE_PROFILE', { profileId });
     if (!res.ok) {
       if (res.error === 'LOCKED_BY_FRICTION') {
         openFrictionGate({
-          actionLabel: `Switch to "${profiles[profileId]?.name ?? profileId}"`,
+          actionLabel: `Switch to "${label}"`,
           cancelMessage: res.message,
           retry: async () => {
-            await handleActivateProfile(profileId);
+            await handleActivateProfile(profileId, opts);
           },
         });
-        return;
+        return false;
       }
       showError(res.message, res.error);
-      return;
+      return false;
     }
     setEditingProfileId(profileId);
     await loadSnapshot();
     showNotice({
       kind: 'success',
-      message: `Activated profile "${profiles[profileId]?.name ?? profileId}".`,
+      message: `Activated profile "${label}".`,
     });
+    opts?.onActivated?.();
+    return true;
   };
 
   const handleToggleRule = async (
@@ -418,25 +443,56 @@ export function OptionsApp({
     );
   };
 
-  const handleCreateProfile = async (input: {
-    name: string;
-    baseMode: AppMode;
-    cloneFromId: string;
-  }): Promise<boolean> => {
-    const source =
-      profiles[input.cloneFromId] ?? profiles[BUILT_IN_PROFILE_IDS.DEFAULT];
+  const handleCreateProfile = async (
+    input: CreateProfileInput,
+  ): Promise<boolean> => {
+    const startFrom = input.startFrom ?? 'clone';
     const timestamp = now().toISOString();
     const id = `custom-${crypto.randomUUID().slice(0, 8)}`;
+
+    let visualModifiers: ContextProfile['visualModifiers'];
+    let defaultRedirects: ContextProfile['defaultRedirects'];
+    let rules: ContextProfile['rules'];
+
+    if (startFrom === 'scratch') {
+      visualModifiers = {
+        stopAutoplay: input.initialVisualModifiers?.stopAutoplay === true,
+        blurThumbnails: input.initialVisualModifiers?.blurThumbnails === true,
+        grayscaleMode: input.initialVisualModifiers?.grayscaleMode === true,
+      };
+      defaultRedirects = {};
+      rules = createAllOffPlatformRules();
+      if (input.initialRules) {
+        for (const [platform, ruleKeys] of Object.entries(input.initialRules) as Array<
+          [PlatformId, string[] | undefined]
+        >) {
+          if (!ruleKeys || !rules[platform]) continue;
+          for (const key of ruleKeys) {
+            rules[platform][key] = true;
+          }
+        }
+      }
+    } else {
+      const sourceId = input.cloneFromId ?? BUILT_IN_PROFILE_IDS.DEFAULT;
+      const source =
+        profiles[sourceId] ?? profiles[BUILT_IN_PROFILE_IDS.DEFAULT];
+      visualModifiers = source
+        ? { ...source.visualModifiers }
+        : { stopAutoplay: false, blurThumbnails: false, grayscaleMode: false };
+      defaultRedirects = source ? { ...source.defaultRedirects } : {};
+      rules = source
+        ? structuredClone(source.rules)
+        : createAllOffPlatformRules();
+    }
+
     const nextProfile: ContextProfile = {
       id,
       name: input.name,
       baseMode: input.baseMode,
       isBuiltIn: false,
-      visualModifiers: source
-        ? { ...source.visualModifiers }
-        : { stopAutoplay: false, blurThumbnails: false, grayscaleMode: false },
-      defaultRedirects: source ? { ...source.defaultRedirects } : {},
-      rules: source ? structuredClone(source.rules) : createAllOffPlatformRules(),
+      visualModifiers,
+      defaultRedirects,
+      rules,
       createdAt: timestamp,
       updatedAt: timestamp,
     };
@@ -445,7 +501,28 @@ export function OptionsApp({
       `Created profile "${input.name}".`,
     );
     if (ok) {
-      setEditingProfileId(id);
+      if (input.activateAfterCreate) {
+        await handleActivateProfile(id, {
+          displayName: input.name,
+          onActivated: () => {
+            if (input.openControlsAfterCreate) {
+              navigateTab('controls');
+            }
+          },
+        });
+      } else if (effectiveState?.isFrictionLocked) {
+        if (input.openControlsAfterCreate) {
+          handleSelectEditingProfile(id, {
+            navigateToControls: true,
+            displayName: input.name,
+          });
+        }
+      } else {
+        setEditingProfileId(id);
+        if (input.openControlsAfterCreate) {
+          navigateTab('controls');
+        }
+      }
     }
     return ok;
   };
@@ -465,7 +542,7 @@ export function OptionsApp({
       },
       `Cloned "${source.name}".`,
     );
-    if (ok) {
+    if (ok && !effectiveState?.isFrictionLocked) {
       setEditingProfileId(id);
     }
   };
@@ -836,10 +913,43 @@ export function OptionsApp({
     });
   };
 
+  const activeProfileIdResolved =
+    effectiveState?.effectiveProfileId ?? BUILT_IN_PROFILE_IDS.DEFAULT;
   const editingProfile =
-    profiles[editingProfileId] ??
-    profiles[effectiveState?.effectiveProfileId ?? BUILT_IN_PROFILE_IDS.DEFAULT] ??
+    (editingProfileId !== null ? profiles[editingProfileId] : undefined) ??
+    profiles[activeProfileIdResolved] ??
     profiles[BUILT_IN_PROFILE_IDS.DEFAULT];
+  const isEditingActiveProfile = editingProfile?.id === activeProfileIdResolved;
+  const activeProfileName =
+    profiles[activeProfileIdResolved]?.name ?? activeProfileIdResolved;
+
+  const handleSelectEditingProfile = (
+    nextId: string,
+    opts?: { navigateToControls?: boolean; displayName?: string },
+  ) => {
+    if (
+      effectiveState?.isFrictionLocked &&
+      nextId !== effectiveState.effectiveProfileId
+    ) {
+      const targetName = opts?.displayName ?? profiles[nextId]?.name ?? nextId;
+      openFrictionGate({
+        actionLabel: `Switch editing profile to "${targetName}"`,
+        cancelMessage:
+          'Unlock Friction Lock before editing a different profile.',
+        retry: async () => {
+          setEditingProfileId(nextId);
+          if (opts?.navigateToControls) {
+            navigateTab('controls');
+          }
+        },
+      });
+      return;
+    }
+    setEditingProfileId(nextId);
+    if (opts?.navigateToControls) {
+      navigateTab('controls');
+    }
+  };
 
   return (
     <div
@@ -930,24 +1040,37 @@ export function OptionsApp({
               borderColor: 'var(--fl-border)',
             }}
           >
-            <div className="flex items-center gap-1.5">
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: 'var(--fl-accent)' }}
-                aria-hidden="true"
-              />
-              <label
-                htmlFor={editingSelectId}
-                className="font-mono text-[10px] uppercase tracking-wider"
-                style={{ color: 'var(--fl-text-muted)' }}
-              >
-                Editing profile
-              </label>
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{
+                    backgroundColor: isEditingActiveProfile
+                      ? 'var(--fl-accent)'
+                      : 'var(--fl-warning)',
+                  }}
+                  aria-hidden="true"
+                />
+                <label
+                  htmlFor={editingSelectId}
+                  className="font-mono text-[10px] uppercase tracking-wider"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Editing profile
+                </label>
+              </div>
+              {effectiveState?.isFrictionLocked ? (
+                <Lock
+                  className="h-3 w-3 shrink-0"
+                  style={{ color: 'var(--fl-warning)' }}
+                  aria-label="Locked to active profile"
+                />
+              ) : null}
             </div>
             <select
               id={editingSelectId}
               value={editingProfile?.id ?? BUILT_IN_PROFILE_IDS.DEFAULT}
-              onChange={(e) => setEditingProfileId(e.target.value)}
+              onChange={(e) => handleSelectEditingProfile(e.target.value)}
               className="h-7 w-full cursor-pointer rounded border px-1.5 text-xs font-medium"
               style={{
                 backgroundColor: 'var(--fl-surface-low)',
@@ -955,11 +1078,14 @@ export function OptionsApp({
                 color: 'var(--fl-text)',
               }}
             >
-              {Object.values(profiles).map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profile.name}
-                </option>
-              ))}
+              {Object.values(profiles).map((profile) => {
+                const isActive = profile.id === activeProfileIdResolved;
+                return (
+                  <option key={profile.id} value={profile.id}>
+                    {isActive ? `${profile.name} (Active)` : profile.name}
+                  </option>
+                );
+              })}
             </select>
           </div>
         </div>
@@ -1045,7 +1171,13 @@ export function OptionsApp({
               isProfileActive={
                 effectiveState.effectiveProfileId === editingProfile.id
               }
-              onActivateProfile={handleActivateProfile}
+              activeProfileName={activeProfileName}
+              onEditActiveProfile={() =>
+                setEditingProfileId(effectiveState.effectiveProfileId)
+              }
+              onActivateProfile={async (id) => {
+                await handleActivateProfile(id);
+              }}
               onToggleRule={handleToggleRule}
               onToggleVisualModifier={handleToggleVisualModifier}
               onUpdateRedirect={handleUpdateRedirect}
@@ -1057,11 +1189,14 @@ export function OptionsApp({
               schedules={schedules}
               activeProfileId={effectiveState.activeProfileId}
               effectiveProfileId={effectiveState.effectiveProfileId}
-              onActivateProfile={handleActivateProfile}
-              onCustomizeProfile={(profileId) => {
-                setEditingProfileId(profileId);
-                navigateTab('controls');
+              onActivateProfile={async (id) => {
+                await handleActivateProfile(id);
               }}
+              onCustomizeProfile={(profileId) =>
+                handleSelectEditingProfile(profileId, {
+                  navigateToControls: true,
+                })
+              }
               onCreateProfile={handleCreateProfile}
               onCloneProfile={handleCloneProfile}
               onRenameProfile={handleRenameProfile}

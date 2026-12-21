@@ -3,14 +3,28 @@
 /* 1. hide_news_feed (strictly preserves Jobs, Messaging, Notifications, Search, and Compose box) */
 html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] .scaffold-finite-scroll,
 html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-testid="main-feed"],
-html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] main .feed-shared-update-v2 {
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] main .feed-shared-update-v2,
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-testid="mainFeed"]:not(:has([data-view-name*="share-box" i], [data-view-name*="create-post" i])),
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-testid="mainFeed"] [role="listitem"],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-testid="mainFeed"] [data-view-name*="feed-full-update" i],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-component-type="LazyColumn"][data-testid*="feed" i],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-component-type="LazyColumn"] [role="listitem"],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [aria-label^="Main Feed" i] [role="listitem"],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] main [data-view-name*="feed-full-update" i],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] main [data-urn*="urn:li:activity"],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] main [data-id*="urn:li:activity"],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-fl-li-feed-item="true"],
+html[data-fl-linkedin-route="feed"][data-fl-linkedin-hide-news-feed] [data-fl-li-sort="true"] {
   display: none !important;
 }
 
 /* 2. hide_feed_sort_algorithmic */
 html[data-fl-linkedin-hide-feed-sort-algorithmic] .feed-sort-dropdown,
 html[data-fl-linkedin-hide-feed-sort-algorithmic] button[aria-label*="Sort order" i],
-html[data-fl-linkedin-hide-feed-sort-algorithmic] [data-testid="feed-sort-dropdown"] {
+html[data-fl-linkedin-hide-feed-sort-algorithmic] button[aria-label*="Sort by" i],
+html[data-fl-linkedin-hide-feed-sort-algorithmic] [data-testid="feed-sort-dropdown"],
+html[data-fl-linkedin-hide-feed-sort-algorithmic] [data-view-name*="feed-sort" i],
+html[data-fl-linkedin-hide-feed-sort-algorithmic] [data-fl-li-sort="true"] {
   display: none !important;
 }
 
@@ -28,15 +42,23 @@ html[data-fl-linkedin-hide-promoted-posts] [data-fl-li-promoted="true"]:not([dat
 html[data-fl-linkedin-hide-linkedin-news] #feed-news-module,
 html[data-fl-linkedin-hide-linkedin-news] .news-module,
 html[data-fl-linkedin-hide-linkedin-news] [data-testid="linkedin-news"],
-html[data-fl-linkedin-hide-linkedin-news] section[aria-label*="LinkedIn News" i] {
+html[data-fl-linkedin-hide-linkedin-news] [data-testid*="news" i]:not([data-testid*="newsletter" i]),
+html[data-fl-linkedin-hide-linkedin-news] [data-view-name*="news" i]:not([data-view-name*="newsletter" i]),
+html[data-fl-linkedin-hide-linkedin-news] section[aria-label*="LinkedIn News" i],
+html[data-fl-linkedin-hide-linkedin-news] aside [aria-label*="LinkedIn News" i],
+html[data-fl-linkedin-hide-linkedin-news] aside [aria-label*="Today's news" i] {
   display: none !important;
 }
 
 /* 6. hide_puzzles */
 html[data-fl-linkedin-hide-puzzles] .games-entrypoints-module,
 html[data-fl-linkedin-hide-puzzles] [data-testid="linkedin-puzzles"],
+html[data-fl-linkedin-hide-puzzles] [data-testid*="puzzle" i],
+html[data-fl-linkedin-hide-puzzles] [data-view-name*="puzzle" i],
+html[data-fl-linkedin-hide-puzzles] [data-view-name*="game" i],
 html[data-fl-linkedin-hide-puzzles] aside a[href*="/games/"],
-html[data-fl-linkedin-hide-puzzles] nav a[href*="/games/"] {
+html[data-fl-linkedin-hide-puzzles] nav a[href*="/games/"],
+html[data-fl-linkedin-hide-puzzles] a[href*="/games/"] {
   display: none !important;
 }
 
@@ -50,15 +72,25 @@ html[data-fl-linkedin-hide-people-also-viewed] section[aria-label*="People also 
 /* 8. hide_right_rail_ads */
 html[data-fl-linkedin-hide-right-rail-ads] .ad-banner-container,
 html[data-fl-linkedin-hide-right-rail-ads] iframe[data-ad-banner],
-html[data-fl-linkedin-hide-right-rail-ads] [data-testid="right-rail-ad"] {
+html[data-fl-linkedin-hide-right-rail-ads] iframe[title*="advertisement" i],
+html[data-fl-linkedin-hide-right-rail-ads] iframe[aria-label*="advertisement" i],
+html[data-fl-linkedin-hide-right-rail-ads] [data-testid="right-rail-ad"],
+html[data-fl-linkedin-hide-right-rail-ads] [data-view-name*="right-rail-ad" i],
+html[data-fl-linkedin-hide-right-rail-ads] [data-view-name*="ad-banner" i],
+html[data-fl-linkedin-hide-right-rail-ads] [data-fl-li-right-ad="true"] {
   display: none !important;
 }
 
 /* 9. hide_premium_upsells */
 html[data-fl-linkedin-hide-premium-upsells] .premium-upsell-link,
 html[data-fl-linkedin-hide-premium-upsells] a[href*="/premium/"],
+html[data-fl-linkedin-hide-premium-upsells] a[href*="/premium?"],
+html[data-fl-linkedin-hide-premium-upsells] a[href*="/try-premium"],
 html[data-fl-linkedin-hide-premium-upsells] .feed-identity-module__premium-upsell,
-html[data-fl-linkedin-hide-premium-upsells] [data-testid="premium-upsell"] {
+html[data-fl-linkedin-hide-premium-upsells] [data-testid="premium-upsell"],
+html[data-fl-linkedin-hide-premium-upsells] [data-testid*="premium" i],
+html[data-fl-linkedin-hide-premium-upsells] [data-view-name*="premium" i],
+html[data-fl-linkedin-hide-premium-upsells] [data-fl-li-premium="true"] {
   display: none !important;
 }
 
@@ -71,29 +103,40 @@ html[data-fl-linkedin-hide-my-network-suggestions] section[aria-label*="People y
 }
 
 /* 11. hide_messaging_overlay (full /messaging/* page remains untouched) */
-html[data-fl-linkedin-hide-messaging-overlay] #msg-overlay,
-html[data-fl-linkedin-hide-messaging-overlay] .msg-overlay-list-bubble {
+html:not([data-fl-linkedin-route="messaging"])[data-fl-linkedin-hide-messaging-overlay] #msg-overlay,
+html:not([data-fl-linkedin-route="messaging"])[data-fl-linkedin-hide-messaging-overlay] .msg-overlay-list-bubble,
+html:not([data-fl-linkedin-route="messaging"])[data-fl-linkedin-hide-messaging-overlay] aside[aria-label*="Messaging" i],
+html:not([data-fl-linkedin-route="messaging"])[data-fl-linkedin-hide-messaging-overlay] [data-testid*="msg-overlay" i],
+html:not([data-fl-linkedin-route="messaging"])[data-fl-linkedin-hide-messaging-overlay] [data-view-name*="msg-overlay" i],
+html:not([data-fl-linkedin-route="messaging"])[data-fl-linkedin-hide-messaging-overlay] [data-view-name*="messaging-drawer" i],
+html:not([data-fl-linkedin-route="messaging"])[data-fl-linkedin-hide-messaging-overlay] [data-fl-li-msg-overlay="true"] {
   display: none !important;
 }
 
 /* 12. hide_reaction_counts */
 html[data-fl-linkedin-hide-reaction-counts] .social-details-social-counts__reactions-count,
 html[data-fl-linkedin-hide-reaction-counts] .social-details-social-counts__social-proof-text,
-html[data-fl-linkedin-hide-reaction-counts] [data-testid="reaction-count"] {
+html[data-fl-linkedin-hide-reaction-counts] [data-testid="reaction-count"],
+html[data-fl-linkedin-hide-reaction-counts] [data-view-name*="reaction-count" i],
+html[data-fl-linkedin-hide-reaction-counts] [aria-label*="reactions" i] {
   display: none !important;
 }
 
 /* 13. hide_comment_counts */
 html[data-fl-linkedin-hide-comment-counts] .social-details-social-counts__comments,
 html[data-fl-linkedin-hide-comment-counts] .social-details-social-counts__item--with-social-proof,
-html[data-fl-linkedin-hide-comment-counts] [data-testid="comment-count"] {
+html[data-fl-linkedin-hide-comment-counts] [data-testid="comment-count"],
+html[data-fl-linkedin-hide-comment-counts] [data-view-name*="comment-count" i],
+html[data-fl-linkedin-hide-comment-counts] [aria-label*="comments on this post" i] {
   display: none !important;
 }
 
 /* 14. hide_follower_counts */
 html[data-fl-linkedin-hide-follower-counts] .feed-identity-module__stat,
 html[data-fl-linkedin-hide-follower-counts] .pv-top-card--list-bullet,
-html[data-fl-linkedin-hide-follower-counts] [data-testid="follower-count"] {
+html[data-fl-linkedin-hide-follower-counts] [data-testid="follower-count"],
+html[data-fl-linkedin-hide-follower-counts] [data-view-name*="follower-count" i],
+html[data-fl-linkedin-hide-follower-counts] [aria-label*="followers" i] {
   display: none !important;
 }
 

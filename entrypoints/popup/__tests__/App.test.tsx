@@ -488,4 +488,44 @@ describe('PopupApp', () => {
     await clickButton(wlBtn);
     expect(await store.getWhitelist()).toHaveLength(0);
   });
+
+  it('shows partial N/M · Custom badge on multi-rule quick toggles and reflects active sub-rules', async () => {
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
+    // Disable 2 of 6 YouTube Shorts rules (home + sidebar), leaving 4/6 active
+    await store.updateRule(
+      BUILT_IN_PROFILE_IDS.USER_MODE,
+      'youtube',
+      'hide_shorts_home',
+      false,
+    );
+    await store.updateRule(
+      BUILT_IN_PROFILE_IDS.USER_MODE,
+      'youtube',
+      'hide_shorts_sidebar',
+      false,
+    );
+
+    mockTabUrl = 'https://www.youtube.com/';
+    setupRouter();
+    await renderPopup();
+
+    const customBadge = findButtonByText('4/6 · Custom');
+    expect(customBadge).toBeDefined();
+
+    // Hide Shorts switch reflects partial-active (ON) rather than falsely OFF
+    const shortsLabel = [...container.querySelectorAll('span')].find(
+      (s) => s.textContent === 'Hide Shorts',
+    )!;
+    const shortsSwitch = container.querySelector(
+      `button[aria-labelledby="${shortsLabel.id}"]`,
+    ) as HTMLButtonElement;
+    expect(shortsSwitch.getAttribute('aria-checked')).toBe('true');
+
+    // Clicking the Custom badge opens Options #controls
+    const tabsCreateSpy = vi.spyOn(fakeBrowser.tabs, 'create');
+    await clickButton(customBadge);
+    expect(tabsCreateSpy).toHaveBeenCalledWith({
+      url: `${fakeBrowser.runtime.getURL('/options.html')}#controls`,
+    });
+  });
 });

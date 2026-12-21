@@ -767,4 +767,167 @@ describe('OptionsApp', () => {
     expect(svg.querySelectorAll('rect[fill="#14b8a6"]')).toHaveLength(1);
     expect(container.textContent).toContain('Redirects');
   });
+
+  it('syncs editingProfile to active profile, gates editing profile switches behind Friction Lock, and warns when editing inactive profile', async () => {
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
+    await renderOptions('#controls');
+
+    const editingSelect = container.querySelector('aside select') as HTMLSelectElement;
+    expect(editingSelect.value).toBe(BUILT_IN_PROFILE_IDS.USER_MODE);
+    expect(container.querySelector('[data-fl-inactive-profile-banner]')).toBeNull();
+
+    // Toggling Hide Shorts on Home modifies User Mode directly (reflected in effective state)
+    const searchInput = container.querySelector(
+      'input[aria-label="Search switches"]',
+    ) as HTMLInputElement;
+    await setInputValue(searchInput, 'Hide Shorts on Home');
+    const shortsLabel = [...container.querySelectorAll('span')].find(
+      (s) => s.textContent === 'Hide Shorts on Home',
+    )!;
+    await clickEl(
+      container.querySelector(`button[aria-labelledby="${shortsLabel.id}"]`)!,
+    );
+    expect(
+      (await store.getEffectiveState()).rules.youtube['hide_shorts_home'],
+    ).toBe(false);
+
+    // Switching editing profile to Safe Defaults while unlocked shows inactive warning banner
+    await setInputValue(editingSelect, BUILT_IN_PROFILE_IDS.DEFAULT);
+    const banner = container.querySelector('[data-fl-inactive-profile-banner]');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('Safe Defaults');
+    expect(banner?.textContent).toContain('User Mode');
+
+    await clickEl(findButton('Edit Active (User Mode)'));
+    expect(editingSelect.value).toBe(BUILT_IN_PROFILE_IDS.USER_MODE);
+    expect(container.querySelector('[data-fl-inactive-profile-banner]')).toBeNull();
+
+    // Arm Friction Lock -> changing editing profile dropdown opens Unlock Modal instead of switching
+    const pinHash = await sha256Hex('2468');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    await setInputValue(editingSelect, BUILT_IN_PROFILE_IDS.DEFAULT);
+    expect(container.querySelector('dialog[open]')).not.toBeNull();
+    expect(editingSelect.value).toBe(BUILT_IN_PROFILE_IDS.USER_MODE);
+
+    // Cancelling keeps editing profile pinned to active User Mode
+    await clickEl(findButton('Cancel'));
+    expect(editingSelect.value).toBe(BUILT_IN_PROFILE_IDS.USER_MODE);
+  });
+
+  it('creates custom profile from scratch with chosen starter rules and opens Controls directly', async () => {
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
+    await renderOptions('#profiles');
+
+    await clickEl(findButton('New Profile'));
+    // Defaults to "Start from scratch"
+    const scratchRadio = container.querySelector(
+      'input[type="radio"][value="scratch"]',
+    ) as HTMLInputElement;
+    expect(scratchRadio.checked).toBe(true);
+
+    const nameInput = container.querySelector(
+      '#fl-new-profile-name',
+    ) as HTMLInputElement;
+    await setInputValue(nameInput, 'My Scratch Profile');
+
+    // Pick only Stop Autoplay and YouTube: Hide Shorts on Home
+    const autoPlayCheckbox = [...container.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Stop Autoplay'))
+      ?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    const ytShortsCheckbox = [...container.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('YouTube: Hide Shorts on Home'))
+      ?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await clickEl(autoPlayCheckbox);
+    await clickEl(ytShortsCheckbox);
+
+    await clickEl(findButton('Create & Customize All Switches'));
+
+    // Jumps straight to Controls tab editing the new custom profile
+    expect(container.querySelector('h1')?.textContent).toContain('Granular Controls');
+    const created = Object.values(await store.getProfiles()).find(
+      (p) => p.name === 'My Scratch Profile',
+    )!;
+    expect(created).toBeDefined();
+    expect(created.visualModifiers.stopAutoplay).toBe(true);
+    expect(created.rules.youtube['hide_shorts_home']).toBe(true);
+    // Unchecked rules must remain OFF (not cloned from User Mode!)
+    expect(created.rules.youtube['hide_comments']).toBe(false);
+    expect(created.rules.linkedin['hide_news_feed']).toBe(false);
+  });
+
+  it('gates ProfilesTab Customize behind Friction Lock and shows profile name (not raw ID) on activate-after-create', async () => {
+    await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
+    await renderOptions('#profiles');
+
+    // Create with "Activate profile immediately" checked -> notice must show name, not custom-... ID
+    await clickEl(findButton('New Profile'));
+    await setInputValue(
+      container.querySelector('#fl-new-profile-name') as HTMLInputElement,
+      'Deep Study Plan',
+    );
+    const activateCheckbox = [...container.querySelectorAll('label')]
+      .find((l) => l.textContent?.includes('Activate profile immediately'))
+      ?.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    await clickEl(activateCheckbox);
+    await clickEl(findButton('Create Profile'));
+
+    const noticeText = container.querySelector('[role="status"]')?.textContent ?? '';
+    expect(noticeText).toContain('Activated profile "Deep Study Plan".');
+    expect(noticeText).not.toMatch(/custom-[a-f0-9]{8}/i);
+
+    // Arm Friction Lock, then click Customize on inactive "User Mode (Focus)" card -> must open unlock modal
+    const pinHash = await sha256Hex('2468');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+    await flush(40);
+
+    const userModeCard = [...container.querySelectorAll('article')].find((el) =>
+      el.textContent?.includes('User Mode (Focus)'),
+    )!;
+    const customizeBtn = [...userModeCard.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Customize'),
+    )!;
+    await clickEl(customizeBtn);
+
+    // Stays on Profiles tab with unlock modal open
+    expect(container.querySelector('h1')?.textContent).toContain('Profiles & Presets');
+    const dialog = container.querySelector('dialog[open]')!;
+    expect(dialog).not.toBeNull();
+
+    // Unlock -> navigates to Controls editing User Mode
+    await setInputValue(
+      dialog.querySelector('input[name="pin"]') as HTMLInputElement,
+      '2468',
+    );
+    const unlockBtn = [...dialog.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Unlock'),
+    )!;
+    await clickEl(unlockBtn);
+    await flush(40);
+
+    expect(container.querySelector('h1')?.textContent).toContain('Granular Controls');
+    expect(
+      (container.querySelector('aside select') as HTMLSelectElement).value,
+    ).toBe(BUILT_IN_PROFILE_IDS.USER_MODE);
+  });
 });

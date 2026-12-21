@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, RotateCcw, Search } from 'lucide-react';
+import { AlertTriangle, ChevronDown, RotateCcw, Search } from 'lucide-react';
 import { Switch } from '../../../src/components/Switch.tsx';
 import {
   GLOBAL_SWITCHES,
@@ -25,6 +25,8 @@ type FilterScope = 'all' | 'visual' | PlatformId;
 export interface ControlsTabProps {
   profile: ContextProfile;
   isProfileActive: boolean;
+  activeProfileName: string;
+  onEditActiveProfile: () => void;
   onActivateProfile: (profileId: string) => Promise<void>;
   onToggleRule: (
     profileId: string,
@@ -74,6 +76,8 @@ function countEnabledForPlatform(
 export function ControlsTab({
   profile,
   isProfileActive,
+  activeProfileName,
+  onEditActiveProfile,
   onActivateProfile,
   onToggleRule,
   onToggleVisualModifier,
@@ -254,6 +258,55 @@ export function ControlsTab({
           ) : null}
         </div>
       </header>
+
+      {/* Inactive Profile Warning Banner */}
+      {!isProfileActive ? (
+        <div
+          role="status"
+          data-fl-inactive-profile-banner="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-xs"
+          style={{
+            backgroundColor: 'var(--fl-warning-subtle)',
+            borderColor: 'var(--fl-warning-border)',
+            color: 'var(--fl-warning)',
+          }}
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              You are editing <strong>&ldquo;{profile.name}&rdquo;</strong>, which
+              is not active. Active profile:{' '}
+              <strong>&ldquo;{activeProfileName}&rdquo;</strong>. Changes won&apos;t
+              affect open tabs or the popup until activated.
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onEditActiveProfile}
+              className="h-7 cursor-pointer rounded border px-2.5 text-[11.5px] font-medium"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-warning-border)',
+                color: 'var(--fl-text)',
+              }}
+            >
+              Edit Active ({activeProfileName})
+            </button>
+            <button
+              type="button"
+              onClick={() => void onActivateProfile(profile.id)}
+              className="h-7 cursor-pointer rounded px-2.5 text-[11.5px] font-semibold"
+              style={{
+                backgroundColor: 'var(--fl-accent)',
+                color: '#ffffff',
+              }}
+            >
+              Activate {profile.name}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Sticky Search & Filter Bar */}
       <section

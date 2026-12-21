@@ -2,12 +2,16 @@ import { useState, type FormEvent } from 'react';
 import { Check, Copy, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Switch } from '../../../src/components/Switch.tsx';
 import { BUILT_IN_PROFILE_IDS } from '../../../src/storage/defaults.ts';
+import { SWITCH_REGISTRY } from '../../../src/storage/switchRegistry.ts';
 import {
   PLATFORM_IDS,
   type AppMode,
   type ContextProfile,
   type FocusSchedule,
+  type PlatformId,
+  type VisualModifierKey,
 } from '../../../src/types/index.ts';
+import type { CreateProfileInput } from '../App.tsx';
 
 export interface ProfilesTabProps {
   profiles: Record<string, ContextProfile>;
@@ -16,15 +20,70 @@ export interface ProfilesTabProps {
   effectiveProfileId: string;
   onActivateProfile: (profileId: string) => Promise<void>;
   onCustomizeProfile: (profileId: string) => void;
-  onCreateProfile: (input: {
-    name: string;
-    baseMode: AppMode;
-    cloneFromId: string;
-  }) => Promise<boolean>;
+  onCreateProfile: (input: CreateProfileInput) => Promise<boolean>;
   onCloneProfile: (profile: ContextProfile) => Promise<void>;
   onRenameProfile: (profile: ContextProfile, nextName: string) => Promise<boolean>;
   onDeleteProfile: (profileId: string) => Promise<void>;
 }
+
+const STARTER_RULES: ReadonlyArray<{
+  id: string;
+  label: string;
+  platform: PlatformId;
+  ruleKey: string;
+}> = [
+  {
+    id: 'starter-yt-shorts',
+    label: 'YouTube: Hide Shorts on Home',
+    platform: 'youtube',
+    ruleKey: 'hide_shorts_home',
+  },
+  {
+    id: 'starter-fb-feed',
+    label: 'Facebook: Hide News Feed',
+    platform: 'facebook',
+    ruleKey: 'hide_news_feed',
+  },
+  {
+    id: 'starter-ig-reels',
+    label: 'Instagram: Hide Reels',
+    platform: 'instagram',
+    ruleKey: 'hide_reels_feed',
+  },
+  {
+    id: 'starter-x-foryou',
+    label: 'X: Hide For You Tab',
+    platform: 'x',
+    ruleKey: 'hide_for_you_tab',
+  },
+  {
+    id: 'starter-rd-home',
+    label: 'Reddit: Hide Home Feed',
+    platform: 'reddit',
+    ruleKey: 'hide_home_feed',
+  },
+  {
+    id: 'starter-li-feed',
+    label: 'LinkedIn: Hide News Feed',
+    platform: 'linkedin',
+    ruleKey: 'hide_news_feed',
+  },
+  {
+    id: 'starter-tt-foryou',
+    label: 'TikTok: Hide For You Feed',
+    platform: 'tiktok',
+    ruleKey: 'hide_for_you_feed',
+  },
+];
+
+const STARTER_MODIFIERS: ReadonlyArray<{
+  key: VisualModifierKey;
+  label: string;
+}> = [
+  { key: 'stopAutoplay', label: 'Stop Autoplay' },
+  { key: 'blurThumbnails', label: 'Blur Thumbnails' },
+  { key: 'grayscaleMode', label: 'Grayscale Mode' },
+];
 
 function countEnabledSwitches(profile: ContextProfile): number {
   let count = 0;
@@ -58,9 +117,17 @@ export function ProfilesTab({
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
   const [newBaseMode, setNewBaseMode] = useState<AppMode>('USER');
+  const [startFrom, setStartFrom] = useState<'scratch' | 'clone'>('scratch');
   const [cloneFromId, setCloneFromId] = useState<string>(
     BUILT_IN_PROFILE_IDS.DEFAULT,
   );
+  const [starterMods, setStarterMods] = useState<Record<VisualModifierKey, boolean>>({
+    stopAutoplay: false,
+    blurThumbnails: false,
+    grayscaleMode: false,
+  });
+  const [starterRuleIds, setStarterRuleIds] = useState<string[]>([]);
+  const [activateAfterCreate, setActivateAfterCreate] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -78,25 +145,68 @@ export function ProfilesTab({
 
   const allProfilesList = Object.values(profiles);
 
-  const handleCreateSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const resetCreateForm = () => {
+    setNewName('');
+    setNewBaseMode('USER');
+    setStartFrom('scratch');
+    setCloneFromId(BUILT_IN_PROFILE_IDS.DEFAULT);
+    setStarterMods({
+      stopAutoplay: false,
+      blurThumbnails: false,
+      grayscaleMode: false,
+    });
+    setStarterRuleIds([]);
+    setActivateAfterCreate(false);
+    setCreateError(null);
+  };
+
+  const submitCreateProfile = async (openControlsAfterCreate: boolean) => {
     const trimmed = newName.trim();
     if (!trimmed) {
       setCreateError('Enter a profile name.');
       return;
     }
     setCreateError(null);
+
+    const initialRules: Partial<Record<PlatformId, string[]>> = {};
+    if (startFrom === 'scratch') {
+      for (const starter of STARTER_RULES) {
+        if (!starterRuleIds.includes(starter.id)) continue;
+        const list = initialRules[starter.platform] ?? [];
+        list.push(starter.ruleKey);
+        initialRules[starter.platform] = list;
+      }
+    }
+
     const ok = await onCreateProfile({
       name: trimmed,
       baseMode: newBaseMode,
-      cloneFromId,
+      startFrom,
+      ...(startFrom === 'clone' ? { cloneFromId } : {}),
+      ...(startFrom === 'scratch'
+        ? {
+            initialVisualModifiers: starterMods,
+            initialRules,
+          }
+        : {}),
+      activateAfterCreate,
+      openControlsAfterCreate,
     });
     if (ok) {
-      setNewName('');
-      setNewBaseMode('USER');
-      setCloneFromId(BUILT_IN_PROFILE_IDS.DEFAULT);
+      resetCreateForm();
       setShowCreate(false);
     }
+  };
+
+  const handleCreateSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await submitCreateProfile(false);
+  };
+
+  const toggleStarterRule = (id: string) => {
+    setStarterRuleIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
   };
 
   const handleRenameSubmit = async (profile: ContextProfile) => {
@@ -158,7 +268,7 @@ export function ProfilesTab({
         >
           <h2 className="text-sm font-semibold">Create Custom Context Profile</h2>
 
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="flex flex-col gap-1">
               <label
                 htmlFor="fl-new-profile-name"
@@ -206,8 +316,41 @@ export function ProfilesTab({
                 <option value="CREATOR">Creator Mode</option>
               </select>
             </div>
+          </div>
 
-            <div className="flex flex-col gap-1">
+          <fieldset className="flex flex-col gap-2">
+            <legend
+              className="text-xs font-medium"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Starting rules
+            </legend>
+            <div className="flex flex-wrap gap-4 text-xs">
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="radio"
+                  name="fl-profile-start-from"
+                  value="scratch"
+                  checked={startFrom === 'scratch'}
+                  onChange={() => setStartFrom('scratch')}
+                />
+                <span>Start from scratch (choose your own rules)</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="radio"
+                  name="fl-profile-start-from"
+                  value="clone"
+                  checked={startFrom === 'clone'}
+                  onChange={() => setStartFrom('clone')}
+                />
+                <span>Clone an existing profile</span>
+              </label>
+            </div>
+          </fieldset>
+
+          {startFrom === 'clone' ? (
+            <div className="flex flex-col gap-1 md:max-w-xs">
               <label
                 htmlFor="fl-new-profile-clone"
                 className="text-xs font-medium"
@@ -233,7 +376,72 @@ export function ProfilesTab({
                 ))}
               </select>
             </div>
-          </div>
+          ) : (
+            <div
+              className="flex flex-col gap-3 rounded-md border p-3"
+              style={{
+                backgroundColor: 'var(--fl-surface-low)',
+                borderColor: 'var(--fl-border)',
+              }}
+            >
+              <div className="flex flex-col gap-1.5">
+                <span
+                  className="text-[11px] font-medium uppercase tracking-wider"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Quick starting rules (optional — customize all {SWITCH_REGISTRY.length} switches after)
+                </span>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                  {STARTER_MODIFIERS.map((mod) => (
+                    <label
+                      key={mod.key}
+                      className="inline-flex cursor-pointer items-center gap-2 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={starterMods[mod.key]}
+                        onChange={(e) =>
+                          setStarterMods((prev) => ({
+                            ...prev,
+                            [mod.key]: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>{mod.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                className="grid grid-cols-1 gap-1.5 border-t pt-2.5 sm:grid-cols-2 md:grid-cols-3"
+                style={{ borderColor: 'var(--fl-border)' }}
+              >
+                {STARTER_RULES.map((starter) => (
+                  <label
+                    key={starter.id}
+                    className="inline-flex cursor-pointer items-center gap-2 text-xs"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={starterRuleIds.includes(starter.id)}
+                      onChange={() => toggleStarterRule(starter.id)}
+                    />
+                    <span>{starter.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={activateAfterCreate}
+              onChange={(e) => setActivateAfterCreate(e.target.checked)}
+            />
+            <span>Activate profile immediately</span>
+          </label>
 
           {createError ? (
             <p className="text-xs" style={{ color: 'var(--fl-error)' }} role="alert">
@@ -241,12 +449,12 @@ export function ProfilesTab({
             </p>
           ) : null}
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => {
                 setShowCreate(false);
-                setCreateError(null);
+                resetCreateForm();
               }}
               className="h-8 cursor-pointer rounded-md border px-3 text-xs font-medium"
               style={{
@@ -256,6 +464,18 @@ export function ProfilesTab({
               }}
             >
               Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void submitCreateProfile(true)}
+              className="h-8 cursor-pointer rounded-md border px-3 text-xs font-medium"
+              style={{
+                backgroundColor: 'var(--fl-surface-low)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            >
+              Create &amp; Customize All Switches
             </button>
             <button
               type="submit"

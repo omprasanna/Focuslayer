@@ -199,6 +199,12 @@ export function isProfileLoosening(
     }
   }
 
+  for (const [platform, redirectPath] of Object.entries(existing.defaultRedirects) as Array<[PlatformId, string | undefined]>) {
+    if (redirectPath && incoming.defaultRedirects[platform] !== redirectPath) {
+      return true;
+    }
+  }
+
   return false;
 }
 

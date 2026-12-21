@@ -111,9 +111,16 @@ export function createCssManager(options: CssManagerOptions) {
     const root = doc.documentElement;
     if (!root) return;
 
-    root.setAttribute('data-fl-active', 'true');
-    root.setAttribute('data-fl-platform', platform);
-    if (currentMode !== snapshot.mode) {
+    if (root.getAttribute('data-fl-active') !== 'true') {
+      root.setAttribute('data-fl-active', 'true');
+    }
+    if (root.getAttribute('data-fl-platform') !== platform) {
+      root.setAttribute('data-fl-platform', platform);
+    }
+    if (
+      currentMode !== snapshot.mode ||
+      root.getAttribute('data-fl-mode') !== snapshot.mode
+    ) {
       root.setAttribute('data-fl-mode', snapshot.mode);
       currentMode = snapshot.mode;
     }
@@ -129,11 +136,16 @@ export function createCssManager(options: CssManagerOptions) {
       }
     }
 
-    // Add keys that transitioned ON
+    // Add keys that transitioned ON (or self-heal if host hydration stripped them)
     for (const nextKey of nextKeys) {
-      if (!appliedKeys.has(nextKey)) {
+      const attrName = `data-${nextKey}`;
+      if (
+        !appliedKeys.has(nextKey) ||
+        !root.classList.contains(nextKey) ||
+        !root.hasAttribute(attrName)
+      ) {
         root.classList.add(nextKey);
-        root.setAttribute(`data-${nextKey}`, '');
+        root.setAttribute(attrName, '');
         appliedKeys.add(nextKey);
       }
     }
@@ -180,6 +192,9 @@ export function createCssManager(options: CssManagerOptions) {
   }
 
   function applyState(state: EffectiveState): void {
+    // Self-heal stylesheets if a host SPA removed <style> elements during hydration
+    ensureBaseStyles();
+    injectSiteCss();
     const snapshot: CssCacheSnapshot = {
       mode: state.activeMode === 'CREATOR' ? 'creator' : 'user',
       keys: collectActiveKeys(state),
@@ -193,6 +208,12 @@ export function createCssManager(options: CssManagerOptions) {
     if (existing && existing.tagName === 'STYLE') {
       if (existing.textContent !== cssText) {
         existing.textContent = cssText;
+      }
+      // Move from <html> into <head> once <head> exists, or re-attach if detached
+      if (doc.head && existing.parentElement !== doc.head) {
+        doc.head.appendChild(existing);
+      } else if (!existing.isConnected) {
+        getStyleParent(doc)?.appendChild(existing);
       }
       return existing as HTMLStyleElement;
     }
