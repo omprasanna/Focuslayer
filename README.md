@@ -25,11 +25,7 @@ Download the prebuilt extension archive for your browser from the **[`v0.1.3` Gi
 
 ### Microsoft Edge
 
-1. Download **`focuslayer-0.1.3-chrome.zip`** and extract it to a permanent folder on your computer.
-2. Open `edge://extensions` in the address bar.
-3. Toggle **Developer mode** on (left sidebar).
-4. Click **Load unpacked** and select the extracted folder that contains `manifest.json`.
-5. Open the **Extensions** icon in the toolbar and pin **FocusLayer**.
+Install **FocusLayer** directly from the [Microsoft Edge Add-ons store](https://microsoftedge.microsoft.com/addons/detail/focuslayer/elbmbmgdoidfdnpnebdohphmhakfiann).
 
 ### Mozilla Firefox (109+)
 
