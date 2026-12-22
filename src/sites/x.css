@@ -6,19 +6,26 @@ html[data-fl-x-hide-for-you-tab] [data-fl-x-for-you-tab="true"] {
 }
 
 /* 2. hide_home_timeline (preserves inline compose, Compose button, DMs, Search, Notifications, Analytics) */
-html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-testid="primaryColumn"] [aria-label^="Timeline: Your Home Timeline"] {
+html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-testid="primaryColumn"] [aria-label*="Home Timeline" i],
+html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-testid="primaryColumn"] [aria-label="Timeline: Following" i],
+html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-testid="primaryColumn"] [aria-label="Timeline: For you" i],
+html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-fl-x-home-timeline="true"] {
   display: none !important;
 }
 
 /* 3. hide_trending */
-html[data-fl-x-hide-trending] [data-testid="sidebarColumn"] [aria-label="Timeline: Trending now"],
+html[data-fl-x-hide-trending] [data-testid="sidebarColumn"] [aria-label*="Trending" i],
+html[data-fl-x-hide-trending] [data-testid="sidebarColumn"] [aria-label*="What's happening" i],
+html[data-fl-x-hide-trending] [data-testid="sidebarColumn"] [aria-label*="What’s happening" i],
 html[data-fl-x-hide-trending] [data-testid="trend"],
 html[data-fl-x-hide-trending] [data-fl-x-widget="trending"] {
   display: none !important;
 }
 
 /* 4. hide_who_to_follow */
-html[data-fl-x-hide-who-to-follow] [data-testid="sidebarColumn"] aside[aria-label="Who to follow"],
+html[data-fl-x-hide-who-to-follow] [data-testid="sidebarColumn"] [aria-label*="Who to follow" i],
+html[data-fl-x-hide-who-to-follow] [data-testid="sidebarColumn"] [aria-label*="You might like" i],
+html[data-fl-x-hide-who-to-follow] [data-testid="sidebarColumn"] [aria-label*="Relevant people" i],
 html[data-fl-x-hide-who-to-follow] [data-fl-x-widget="who-to-follow"] {
   display: none !important;
 }
@@ -39,17 +46,32 @@ html[data-fl-x-hide-grok] button[aria-label*="Grok" i] {
 }
 
 /* 7. hide_premium_upsell */
-html[data-fl-x-hide-premium-upsell] nav a[href="/i/premium_sign_up"],
-html[data-fl-x-hide-premium-upsell] nav a[href="/i/verified-orgs-signup"],
-html[data-fl-x-hide-premium-upsell] aside[aria-label="Subscribe to Premium"],
+html[data-fl-x-hide-premium-upsell] nav a[href*="/i/premium"],
+html[data-fl-x-hide-premium-upsell] nav a[href*="verified-orgs"],
+html[data-fl-x-hide-premium-upsell] header[role="banner"] a[href*="/i/premium"],
+html[data-fl-x-hide-premium-upsell] header[role="banner"] a[href*="verified-orgs"],
+html[data-fl-x-hide-premium-upsell] a[data-testid="premium-signup-tab"],
+html[data-fl-x-hide-premium-upsell] a[aria-label^="Premium" i],
+html[data-fl-x-hide-premium-upsell] a[aria-label^="Verified Orgs" i],
+html[data-fl-x-hide-premium-upsell] [role="menuitem"][href*="/i/premium"],
+html[data-fl-x-hide-premium-upsell] [role="menuitem"][href*="verified-orgs"],
+html[data-fl-x-hide-premium-upsell] [aria-label*="Subscribe to Premium" i],
+html[data-fl-x-hide-premium-upsell] [aria-label*="Upgrade to Premium" i],
 html[data-fl-x-hide-premium-upsell] [data-testid="super-upsell-UpsellCardRenderProperties"],
-html[data-fl-x-hide-premium-upsell] [data-fl-x-widget="premium"] {
+html[data-fl-x-hide-premium-upsell] [data-testid="premiumUpsell"],
+html[data-fl-x-hide-premium-upsell] [data-testid="verified_orgs_upsell"],
+html[data-fl-x-hide-premium-upsell] [data-fl-x-widget="premium"],
+html[data-fl-x-hide-premium-upsell] [data-fl-x-premium-upsell="true"] {
   display: none !important;
 }
 
 /* 8. hide_communities_nav */
-html[data-fl-x-hide-communities-nav] nav a[href$="/communities"],
-html[data-fl-x-hide-communities-nav] a[aria-label="Communities"] {
+html[data-fl-x-hide-communities-nav] nav a[data-testid="AppTabBar_Communities_Link"],
+html[data-fl-x-hide-communities-nav] nav a[href*="/communities"],
+html[data-fl-x-hide-communities-nav] header[role="banner"] a[href*="/communities"],
+html[data-fl-x-hide-communities-nav] a[aria-label^="Communities" i],
+html[data-fl-x-hide-communities-nav] [role="menuitem"][href*="/communities"],
+html[data-fl-x-hide-communities-nav] [data-fl-x-communities-nav="true"] {
   display: none !important;
 }
 
@@ -60,36 +82,56 @@ html[data-fl-x-hide-promoted-posts] [data-fl-x-promoted="true"]:not([data-fl-pla
 
 /* 10. hide_today_news */
 html[data-fl-x-hide-today-news] [data-testid="sidebarColumn"] [data-testid="news_sidebar"],
+html[data-fl-x-hide-today-news] [data-testid="sidebarColumn"] [aria-label*="Today's News" i],
+html[data-fl-x-hide-today-news] [data-testid="sidebarColumn"] [aria-label*="Today’s News" i],
 html[data-fl-x-hide-today-news] [data-fl-x-widget="today-news"] {
   display: none !important;
 }
 
 /* 11. hide_like_counts */
 html[data-fl-x-hide-like-counts] [data-testid="like"] [data-testid="app-text-transition-container"],
-html[data-fl-x-hide-like-counts] [data-testid="unlike"] [data-testid="app-text-transition-container"] {
+html[data-fl-x-hide-like-counts] [data-testid="unlike"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-like-counts] [data-testid="like"] span:not(:has(svg)),
+html[data-fl-x-hide-like-counts] [data-testid="unlike"] span:not(:has(svg)),
+html[data-fl-x-hide-like-counts] a[href$="/likes"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-like-counts] [data-fl-x-like-count="true"] {
   display: none !important;
 }
 
 /* 12. hide_repost_counts */
 html[data-fl-x-hide-repost-counts] [data-testid="retweet"] [data-testid="app-text-transition-container"],
-html[data-fl-x-hide-repost-counts] [data-testid="unretweet"] [data-testid="app-text-transition-container"] {
+html[data-fl-x-hide-repost-counts] [data-testid="unretweet"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-repost-counts] [data-testid="retweet"] span:not(:has(svg)),
+html[data-fl-x-hide-repost-counts] [data-testid="unretweet"] span:not(:has(svg)),
+html[data-fl-x-hide-repost-counts] a[href$="/retweets"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-repost-counts] a[href$="/quotes"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-repost-counts] [data-fl-x-repost-count="true"] {
   display: none !important;
 }
 
 /* 13. hide_reply_counts */
-html[data-fl-x-hide-reply-counts] [data-testid="reply"] [data-testid="app-text-transition-container"] {
+html[data-fl-x-hide-reply-counts] [data-testid="reply"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-reply-counts] [data-testid="reply"] span:not(:has(svg)),
+html[data-fl-x-hide-reply-counts] [data-fl-x-reply-count="true"] {
   display: none !important;
 }
 
 /* 14. hide_view_counts (keeps Analytics icon & link intact for Creator Mode) */
-html[data-fl-x-hide-view-counts] a[href$="/analytics"] [data-testid="app-text-transition-container"] {
+html[data-fl-x-hide-view-counts] a[href*="/status/"][href$="/analytics"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-view-counts] [data-fl-x-view-count="true"] {
   display: none !important;
 }
 
 /* 15. hide_follower_counts */
+html[data-fl-x-hide-follower-counts] a[href$="/verified_followers"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-follower-counts] a[href$="/followers"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-follower-counts] a[href$="/following"] [data-testid="app-text-transition-container"],
+html[data-fl-x-hide-follower-counts] a[href$="/followers_you_follow"] [data-testid="app-text-transition-container"],
 html[data-fl-x-hide-follower-counts] a[href$="/verified_followers"] > span:first-child,
 html[data-fl-x-hide-follower-counts] a[href$="/followers"] > span:first-child,
-html[data-fl-x-hide-follower-counts] a[href$="/following"] > span:first-child {
+html[data-fl-x-hide-follower-counts] a[href$="/following"] > span:first-child,
+html[data-fl-x-hide-follower-counts] a[href$="/followers_you_follow"] > span:first-child,
+html[data-fl-x-hide-follower-counts] [data-fl-x-follower-count="true"] {
   display: none !important;
 }
 

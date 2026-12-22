@@ -53,7 +53,11 @@ export interface SiteAdapter {
     win: Window;
     state: EffectiveState;
   }): void;
-  onRuleDisabled?(context: { doc: Document; ruleKey: string }): void;
+  onRuleDisabled?(context: {
+    doc: Document;
+    ruleKey: string;
+    releaseMedia?: (root: ParentNode) => number;
+  }): void;
   onCleanup?(context: { doc: Document }): void;
   processDom?(context: SiteProcessorContext): void;
 }

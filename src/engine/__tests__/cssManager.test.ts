@@ -51,6 +51,9 @@ describe('cssManager', () => {
       }
     }
     document.head.innerHTML = '';
+    if ('adoptedStyleSheets' in document && Array.isArray(document.adoptedStyleSheets)) {
+      document.adoptedStyleSheets = [];
+    }
     sessionStorage.clear();
   });
 
@@ -171,5 +174,26 @@ describe('cssManager', () => {
     // Turning OFF removes the blank-screen attribute
     second.applyState(makeState());
     expect(document.documentElement.hasAttribute('data-fl-block-entire-site')).toBe(false);
+  });
+
+  it('delivers base and site stylesheets via adoptedStyleSheets and removes them on destroy', () => {
+    expect(Array.isArray(document.adoptedStyleSheets)).toBe(true);
+    const siteCss = 'html[data-fl-x-hide-trending] [data-testid="trend"] { display: none !important; }';
+    const manager = createCssManager({
+      platform: 'x',
+      siteCss,
+    });
+
+    const state = makeState();
+    state.rules.x['hide_trending'] = true;
+    manager.applyState(state);
+
+    expect(document.adoptedStyleSheets.length).toBe(2);
+    // Re-applying same state must not duplicate adopted sheets
+    manager.applyState(state);
+    expect(document.adoptedStyleSheets.length).toBe(2);
+
+    manager.destroy();
+    expect(document.adoptedStyleSheets.length).toBe(0);
   });
 });

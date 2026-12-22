@@ -203,4 +203,351 @@ describe('xAdapter', () => {
 
     expect(navigate).toHaveBeenCalledWith('https://x.com/home');
   });
+
+  it('hides all 12 reported 2025/2026 X switches while preserving icons, composer, search, and analytics links, and restores on toggle OFF', async () => {
+    document.body.innerHTML = `
+      <div id="react-root">
+        <header role="banner">
+          <nav role="navigation">
+            <a href="/home" class="nav-home">Home</a>
+            <a href="/i/communities" class="nav-communities"><span>Communities</span></a>
+            <a href="/i/premium_sign_up" class="nav-premium"><span>Premium</span></a>
+          </nav>
+        </header>
+
+        <main role="main">
+          <div data-testid="primaryColumn">
+            <div data-testid="ScrollSnap-List">
+              <div role="tab" aria-selected="true" class="tab-for-you"><span>For you</span></div>
+              <div role="tab" aria-selected="false" class="tab-following"><span>Following</span></div>
+            </div>
+
+            <div class="inline-composer">
+              <div data-testid="tweetTextarea_0" contenteditable="true"></div>
+              <button data-testid="tweetButtonInline">Post</button>
+            </div>
+
+            <section class="home-timeline-section">
+              <div data-testid="cellInnerDiv" class="tweet-cell">
+                <article data-testid="tweet">
+                  <div data-testid="tweetText"><span>Hello world</span></div>
+                  <video class="timeline-video"></video>
+                  <div class="tweet-detail-views"><span class="detail-views-label">1.2K Views</span></div>
+                  <a href="/alice/status/123/likes" class="detail-likes"><span class="detail-likes-num">48</span> Likes</a>
+                  <a href="/alice/status/123/retweets" class="detail-reposts"><span class="detail-reposts-num">12</span> Reposts</a>
+                  <div role="group">
+                    <button data-testid="reply" class="reply-btn"><svg></svg><span class="reply-num">9</span></button>
+                    <button data-testid="retweet" class="repost-btn"><svg></svg><span class="repost-num">15</span></button>
+                    <button data-testid="like" class="like-btn"><svg></svg><span class="like-num">321</span></button>
+                    <a href="/alice/status/123/analytics" class="analytics-link"><svg></svg><span class="view-num">4.5K</span></a>
+                  </div>
+                </article>
+              </div>
+
+              <div data-testid="cellInnerDiv" class="inline-wtf-heading">
+                <h2><span>Who to follow</span></h2>
+              </div>
+              <div data-testid="cellInnerDiv" class="inline-wtf-row">
+                <div data-testid="UserCell"><span>Suggested User</span></div>
+              </div>
+              <div data-testid="cellInnerDiv" class="after-wtf-cell">
+                <article data-testid="tweet"><span>Unrelated tweet</span></article>
+              </div>
+
+              <div data-testid="cellInnerDiv" class="inline-premium-card">
+                <span>Unlock more with Premium</span>
+                <a href="/i/premium_sign_up">Subscribe</a>
+              </div>
+            </section>
+
+            <div class="profile-stats">
+              <a href="/alice/verified_followers" class="profile-followers">
+                <span class="followers-num"><span>14.2K</span></span>
+                <span>Followers</span>
+              </a>
+              <a href="/alice/following" class="profile-following">
+                <span class="following-num"><span>210</span></span>
+                <span>Following</span>
+              </a>
+            </div>
+          </div>
+
+          <div data-testid="sidebarColumn">
+            <div class="search-card">
+              <div role="search">
+                <input data-testid="SearchBox_Search_Input" />
+              </div>
+            </div>
+
+            <div class="sidebar-premium-card">
+              <div class="inner">
+                <h2><span>Subscribe to Premium</span></h2>
+                <a href="/i/premium_sign_up">Subscribe</a>
+              </div>
+            </div>
+
+            <div class="sidebar-news-card">
+              <div class="inner">
+                <h2><span>Today's News</span></h2>
+                <div>Headline 1</div>
+              </div>
+            </div>
+
+            <div class="sidebar-trending-card">
+              <div class="inner">
+                <h2><span>What's happening</span></h2>
+                <div>Trend 1</div>
+              </div>
+            </div>
+
+            <div class="sidebar-wtf-card">
+              <div class="inner">
+                <h2><span>Who to follow</span></h2>
+                <div data-testid="UserCell"><span>Bob</span></div>
+              </div>
+            </div>
+          </div>
+        </main>
+
+        <div id="layers">
+          <div data-testid="HoverCard">
+            <div class="hover-followers"><span>88 followers</span></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const followingTab = document.querySelector('.tab-following')!;
+    const followingClickSpy = vi.fn();
+    followingTab.addEventListener('click', followingClickSpy);
+
+    const video = document.querySelector('.timeline-video') as HTMLVideoElement;
+    const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {});
+
+    engine = createContentEngine({
+      adapter: xAdapter,
+      storageStore: store,
+      throttleMs: 10,
+    });
+    await engine.start();
+
+    const state = await store.getEffectiveState();
+    const keys = [
+      'hide_premium_upsell',
+      'hide_follower_counts',
+      'hide_view_counts',
+      'hide_reply_counts',
+      'hide_repost_counts',
+      'hide_like_counts',
+      'hide_today_news',
+      'hide_who_to_follow',
+      'hide_trending',
+      'hide_communities_nav',
+      'hide_home_timeline',
+      'hide_for_you_tab',
+    ];
+    for (const key of keys) {
+      state.rules.x[key] = true;
+    }
+    engine.applyState(state);
+    await wait(60);
+
+    // 1. For You tab hidden & switched to Following
+    expect(document.querySelector('.tab-for-you')?.getAttribute('data-fl-x-for-you-tab')).toBe('true');
+    expect(followingClickSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Home timeline hidden & video silenced, while inline composer is preserved
+    expect(document.querySelector('.home-timeline-section')?.getAttribute('data-fl-x-home-timeline')).toBe('true');
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(document.querySelector('.inline-composer')?.hasAttribute('data-fl-x-home-timeline')).toBe(false);
+
+    // 3. Left nav Communities & Premium hidden (Home preserved)
+    expect(document.querySelector('.nav-communities')?.getAttribute('data-fl-x-communities-nav')).toBe('true');
+    expect(document.querySelector('.nav-premium')?.getAttribute('data-fl-x-premium-upsell')).toBe('true');
+    expect(document.querySelector('.nav-home')?.hasAttribute('data-fl-x-communities-nav')).toBe(false);
+    expect(document.querySelector('.nav-home')?.hasAttribute('data-fl-x-premium-upsell')).toBe(false);
+
+    // 4. Right-rail plain <div> cards hidden while Search is preserved
+    expect(document.querySelector('.search-card')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.sidebar-premium-card')?.getAttribute('data-fl-x-widget')).toBe('premium');
+    expect(document.querySelector('.sidebar-news-card')?.getAttribute('data-fl-x-widget')).toBe('today-news');
+    expect(document.querySelector('.sidebar-trending-card')?.getAttribute('data-fl-x-widget')).toBe('trending');
+    expect(document.querySelector('.sidebar-wtf-card')?.getAttribute('data-fl-x-widget')).toBe('who-to-follow');
+
+    // 5. Inline primaryColumn Who to follow + row + Premium card hidden (unrelated tweet preserved)
+    expect(document.querySelector('.inline-wtf-heading')?.getAttribute('data-fl-x-widget')).toBe('who-to-follow');
+    expect(document.querySelector('.inline-wtf-row')?.getAttribute('data-fl-x-widget')).toBe('who-to-follow');
+    expect(document.querySelector('.after-wtf-cell')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.inline-premium-card')?.getAttribute('data-fl-x-premium-upsell')).toBe('true');
+
+    // 6. Action-bar & detail metrics hidden without touching <svg> icons or Analytics <a> link
+    expect(document.querySelector('.reply-num')?.getAttribute('data-fl-x-reply-count')).toBe('true');
+    expect(document.querySelector('.repost-num')?.getAttribute('data-fl-x-repost-count')).toBe('true');
+    expect(document.querySelector('.like-num')?.getAttribute('data-fl-x-like-count')).toBe('true');
+    expect(document.querySelector('.view-num')?.getAttribute('data-fl-x-view-count')).toBe('true');
+    expect(document.querySelector('.detail-likes-num')?.getAttribute('data-fl-x-like-count')).toBe('true');
+    expect(document.querySelector('.detail-reposts-num')?.getAttribute('data-fl-x-repost-count')).toBe('true');
+    expect(document.querySelector('.detail-views-label')?.getAttribute('data-fl-x-view-count')).toBe('true');
+    expect(document.querySelector('.analytics-link')?.hasAttribute('data-fl-x-view-count')).toBe(false);
+    for (const attr of [
+      'data-fl-x-like-count',
+      'data-fl-x-repost-count',
+      'data-fl-x-reply-count',
+      'data-fl-x-view-count',
+      'data-fl-x-follower-count',
+    ]) {
+      for (const el of document.querySelectorAll(`[${attr}]`)) {
+        expect(el.matches('svg')).toBe(false);
+        expect(el.querySelector('svg')).toBeNull();
+      }
+    }
+
+    // 7. Profile & HoverCard follower/following counts hidden
+    expect(document.querySelector('.followers-num')?.getAttribute('data-fl-x-follower-count')).toBe('true');
+    expect(document.querySelector('.following-num')?.getAttribute('data-fl-x-follower-count')).toBe('true');
+    expect(document.querySelector('.hover-followers span')?.getAttribute('data-fl-x-follower-count')).toBe('true');
+
+    // 8. Live toggle OFF clears all data-fl-x-* attributes cleanly (except route)
+    const offState = await store.getEffectiveState();
+    engine.applyState(offState);
+    await wait(30);
+    for (const attr of [
+      'data-fl-x-for-you-tab',
+      'data-fl-x-switched',
+      'data-fl-x-home-timeline',
+      'data-fl-x-communities-nav',
+      'data-fl-x-premium-upsell',
+      'data-fl-x-widget',
+      'data-fl-x-like-count',
+      'data-fl-x-repost-count',
+      'data-fl-x-reply-count',
+      'data-fl-x-view-count',
+      'data-fl-x-follower-count',
+    ]) {
+      expect(document.querySelectorAll(`[${attr}]`), `Expected ${attr} to be cleared`).toHaveLength(0);
+    }
+  });
+
+  it('preserves Analytics link labels, avoids hiding unrelated sidebar cards, releases muted timeline video, ignores bio follower text, and avoids nested upsell double-counting', async () => {
+    document.body.innerHTML = `
+      <div id="react-root">
+        <header role="banner">
+          <nav role="navigation">
+            <a href="/i/account_analytics" class="nav-analytics"><svg></svg><span class="nav-analytics-label">Analytics</span></a>
+          </nav>
+        </header>
+        <main role="main">
+          <div data-testid="primaryColumn">
+            <div data-testid="UserDescription" class="profile-bio">
+              <span>10K followers</span>
+            </div>
+            <section class="home-timeline-section">
+              <div data-testid="cellInnerDiv" class="upsell-cell">
+                <div data-testid="super-upsell-UpsellCardRenderProperties" class="upsell-inner">
+                  <span>Upgrade to Premium</span>
+                  <a href="/i/premium_sign_up">Subscribe</a>
+                </div>
+              </div>
+              <div data-testid="cellInnerDiv" class="tweet-cell">
+                <article data-testid="tweet">
+                  <video class="timeline-video"></video>
+                  <div role="group">
+                    <a href="/alice/status/123/analytics" class="detail-analytics">
+                      <svg></svg>
+                      <span class="analytics-label">View post engagements</span>
+                      <span data-testid="app-text-transition-container" class="analytics-count">4.5K</span>
+                    </a>
+                    <button aria-label="Preview image" class="preview-btn"><span class="preview-num">1</span></button>
+                  </div>
+                </article>
+              </div>
+            </section>
+          </div>
+          <div data-testid="sidebarColumn">
+            <section class="news-section">
+              <h2>Today's News</h2>
+              <span>Trending stocks soar today</span>
+            </section>
+            <div class="shared-sidebar-wrapper">
+              <div class="premium-card">
+                <span>Subscribe to Premium</span>
+                <a href="/i/premium_sign_up">Subscribe</a>
+              </div>
+              <div class="unrelated-card">
+                <h3>Bookmarks</h3>
+                <a href="/i/bookmarks">Open bookmarks</a>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+
+    const video = document.querySelector('.timeline-video') as HTMLVideoElement;
+    video.muted = false;
+    vi.spyOn(video, 'pause').mockImplementation(() => {});
+
+    const itemsHidden: ItemsHiddenEvent[] = [];
+    engine = createContentEngine({
+      adapter: xAdapter,
+      storageStore: store,
+      throttleMs: 10,
+      onItemsHidden: (event) => itemsHidden.push(event),
+      sendAnalyticsBatch: vi.fn(async () => ({ ok: true, data: undefined })),
+    });
+    await engine.start();
+
+    const state = await store.getEffectiveState();
+    state.rules.x['hide_view_counts'] = true;
+    state.rules.x['hide_trending'] = true;
+    state.rules.x['hide_today_news'] = false;
+    state.rules.x['hide_premium_upsell'] = true;
+    state.rules.x['hide_home_timeline'] = true;
+    state.rules.x['hide_follower_counts'] = true;
+    engine.applyState(state);
+    await wait(60);
+
+    // 1. Analytics nav & link text labels preserved; count hidden; "Preview" ignored
+    expect(xCss).not.toContain('a[href*="/analytics"] span:not(:has(svg))');
+    expect(document.querySelector('.nav-analytics-label')?.hasAttribute('data-fl-x-view-count')).toBe(false);
+    expect(document.querySelector('.analytics-label')?.hasAttribute('data-fl-x-view-count')).toBe(false);
+    expect(document.querySelector('.analytics-count')?.getAttribute('data-fl-x-view-count')).toBe('true');
+    expect(document.querySelector('.preview-num')?.hasAttribute('data-fl-x-view-count')).toBe(false);
+
+    // 2. Today's News containing "Trending stocks soar" NOT hidden when hide_today_news is OFF
+    expect(document.querySelector('.news-section')?.hasAttribute('data-fl-x-widget')).toBe(false);
+
+    // 3. Shared sidebar wrapper & unrelated sibling card NOT hidden
+    expect(document.querySelector('.shared-sidebar-wrapper')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.unrelated-card')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.premium-card')?.getAttribute('data-fl-x-widget')).toBe('premium');
+
+    // 4. Bio text containing "10K followers" NOT hidden
+    expect(document.querySelector('.profile-bio span')?.hasAttribute('data-fl-x-follower-count')).toBe(false);
+
+    // 5. Nested upsell stamped only once (not both cellInnerDiv and inner card)
+    expect(document.querySelector('.upsell-cell')?.getAttribute('data-fl-x-premium-upsell')).toBe('true');
+    expect(document.querySelector('.upsell-inner')?.hasAttribute('data-fl-x-premium-upsell')).toBe(false);
+
+    // 6. Home timeline video silenced, then released when hide_home_timeline toggles OFF
+    expect(video.muted).toBe(true);
+    expect(video.dataset.flMediaGuarded).toBe('true');
+
+    const offState = await store.getEffectiveState();
+    engine.applyState(offState);
+    await wait(40);
+    expect(video.muted).toBe(false);
+    expect(video.dataset.flMediaGuarded).toBeUndefined();
+    expect(document.querySelectorAll('[data-fl-x-home-timeline]')).toHaveLength(0);
+
+    // 7. Nested primary upsell counted once + sidebar premium card counted once = 2 total ads
+    engine.destroy();
+    engine = null;
+    await wait(10);
+    expect(
+      itemsHidden
+        .filter((e) => e.contentType === 'ads')
+        .reduce((s, e) => s + e.count, 0),
+    ).toBe(2);
+  });
 });

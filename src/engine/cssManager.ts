@@ -121,7 +121,45 @@ export function createCssManager(options: CssManagerOptions) {
   const cacheKey = `${SESSION_CACHE_PREFIX}${platform}`;
   const siteStyleId = `focuslayer-site-${platform}`;
   const appliedKeys = new Set<string>();
+  const adoptedSheets = new Map<string, CSSStyleSheet>();
+  const adoptedSheetTexts = new Map<string, string>();
   let currentMode: 'user' | 'creator' | null = null;
+
+  function syncAdoptedSheet(id: string, cssText: string): void {
+    try {
+      const StyleSheetCtor =
+        doc.defaultView?.CSSStyleSheet ??
+        (typeof CSSStyleSheet === 'function' ? CSSStyleSheet : null);
+      if (
+        typeof StyleSheetCtor !== 'function' ||
+        !('adoptedStyleSheets' in doc) ||
+        !Array.isArray(doc.adoptedStyleSheets)
+      ) {
+        return;
+      }
+
+      let sheet = adoptedSheets.get(id);
+      if (!sheet) {
+        sheet = new StyleSheetCtor();
+        adoptedSheets.set(id, sheet);
+      }
+
+      if (typeof sheet.replaceSync !== 'function') {
+        return;
+      }
+
+      if (adoptedSheetTexts.get(id) !== cssText) {
+        sheet.replaceSync(cssText);
+        adoptedSheetTexts.set(id, cssText);
+      }
+
+      if (!doc.adoptedStyleSheets.includes(sheet)) {
+        doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
+      }
+    } catch {
+      // Fall back silently to injected <style> elements if adoptedStyleSheets is unavailable.
+    }
+  }
 
   function applySnapshot(snapshot: CssCacheSnapshot): void {
     const root = doc.documentElement;
@@ -230,6 +268,7 @@ export function createCssManager(options: CssManagerOptions) {
   }
 
   function ensureStyleElement(id: string, cssText: string): HTMLStyleElement {
+    syncAdoptedSheet(id, cssText);
     const existing = doc.getElementById(id);
     if (existing && existing.tagName === 'STYLE') {
       if (existing.textContent !== cssText) {
@@ -283,6 +322,23 @@ export function createCssManager(options: CssManagerOptions) {
 
     doc.getElementById(ENGINE_STYLES_ID)?.remove();
     doc.getElementById(siteStyleId)?.remove();
+
+    try {
+      if (
+        adoptedSheets.size > 0 &&
+        'adoptedStyleSheets' in doc &&
+        Array.isArray(doc.adoptedStyleSheets)
+      ) {
+        const tracked = new Set(adoptedSheets.values());
+        doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(
+          (sheet) => !tracked.has(sheet),
+        );
+      }
+    } catch {
+      // Ignore environments where adoptedStyleSheets is read-only or unsupported.
+    }
+    adoptedSheets.clear();
+    adoptedSheetTexts.clear();
   }
 
   function destroy(): void {

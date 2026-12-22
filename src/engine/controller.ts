@@ -624,7 +624,11 @@ export function createContentEngine(options: ContentEngineOptions) {
         for (const [ruleKey, enabled] of Object.entries(prevRules)) {
           if (enabled) {
             releaseNonPlaceholderRule(ruleKey);
-            adapter.onRuleDisabled?.({ doc, ruleKey });
+            adapter.onRuleDisabled?.({
+              doc,
+              ruleKey,
+              releaseMedia: (root) => mediaGuard.releaseMediaInContainer(root),
+            });
           }
         }
       }
@@ -702,7 +706,11 @@ export function createContentEngine(options: ContentEngineOptions) {
             mediaGuard.releaseAll();
             siteBlockDisabled = true;
           }
-          adapter.onRuleDisabled?.({ doc, ruleKey });
+          adapter.onRuleDisabled?.({
+            doc,
+            ruleKey,
+            releaseMedia: (root) => mediaGuard.releaseMediaInContainer(root),
+          });
         }
       }
     }
