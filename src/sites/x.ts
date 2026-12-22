@@ -24,7 +24,10 @@ const COMPACT_NUMBER_PATTERN = /^[\d.,]+\s*[kmb]?$/i;
 const VIEW_COUNT_TEXT_PATTERN = /^[\d.,]+\s*[kmb]?\s+views?$/i;
 const FOLLOWER_COUNT_TEXT_PATTERN = /^[\d.,]+\s*[kmb]?\s+(followers?|following)$/i;
 const SIDEBAR_GUARD_SELECTOR =
-  '[role="search"], [data-testid="SearchBox_Search_Input"], footer, nav';
+  '[role="search"], [data-testid="SearchBox_Search_Input"], input[type="search"], input[placeholder*="Search" i], footer, nav, header[role="banner"], article[data-testid="tweet"], [data-testid="tweetTextarea_0"], [contenteditable="true"], [role="textbox"], textarea, [role="tablist"], a[href*="/tos"], a[href*="/privacy"]';
+const TIMELINE_GUARD_SELECTOR =
+  '[data-testid="tweetTextarea_0"], [data-testid="tweetButtonInline"], [contenteditable="true"], [role="textbox"], textarea, input, [role="tablist"], [data-testid="ScrollSnap-List"], [data-fl-x-for-you-tab="true"], [role="search"], [data-testid="SearchBox_Search_Input"], header[role="banner"], nav, aside, [data-testid="sidebarColumn"], [role="complementary"]';
+const SHOW_POSTS_PILL_PATTERN = /^show \d[\d,.]* posts?$/i;
 const FOLLOWER_LINK_SELECTOR =
   'a[href$="/verified_followers"], a[href$="/followers"], a[href$="/following"], a[href$="/followers_you_follow"]';
 
@@ -32,35 +35,46 @@ const RIGHT_RAIL_WIDGET_RULES: ReadonlyArray<{
   ruleKey: string;
   widgetType: string;
   pattern: RegExp;
-  anchoredPattern: RegExp;
+  titlePattern: RegExp;
 }> = [
   {
     ruleKey: 'hide_trending',
     widgetType: 'trending',
-    pattern: /what['’]s happening|trending/i,
-    anchoredPattern: /^(what['’]s happening|trending|trending in\b.*)$/i,
+    pattern: /what['’\u2018\u2019]s happening|trending/i,
+    titlePattern: /^(what['’\u2018\u2019]s happening|trending|trending now)$/i,
   },
   {
     ruleKey: 'hide_who_to_follow',
     widgetType: 'who-to-follow',
     pattern: /who to follow|you might like|relevant people|creators for you/i,
-    anchoredPattern: /^(who to follow|you might like|relevant people|creators for you)$/i,
+    titlePattern: /^(who to follow|you might like|relevant people|creators for you)$/i,
   },
   {
     ruleKey: 'hide_premium_upsell',
     widgetType: 'premium',
     pattern:
       /subscribe to premium|upgrade to premium|unlock more with premium|get verified|premium\+|try premium|verified orgs/i,
-    anchoredPattern:
-      /^(subscribe to premium|upgrade to premium|unlock more with premium|get verified|premium\+|try premium|verified orgs)$/i,
+    titlePattern:
+      /^(subscribe to premium|upgrade to premium|unlock more with premium|get verified|try premium|verified orgs)$/i,
   },
   {
     ruleKey: 'hide_today_news',
     widgetType: 'today-news',
-    pattern: /today['’]s news|live on x|explore news/i,
-    anchoredPattern: /^(today['’]s news|live on x|explore news)$/i,
+    pattern: /today['’\u2018\u2019]s news|live on x|explore news/i,
+    titlePattern: /^(today['’\u2018\u2019]s news|live on x|explore news)$/i,
   },
 ];
+
+function isRootBoundary(el: Element, doc: Document): boolean {
+  return (
+    el === doc.body ||
+    el === doc.documentElement ||
+    el.id === 'react-root' ||
+    el.matches(
+      'main, [role="main"], [data-testid="primaryColumn"], [data-testid="sidebarColumn"], [role="complementary"], [role="dialog"]',
+    )
+  );
+}
 
 function queryMatchingElements(
   roots: ReadonlyArray<Document | Element>,
@@ -211,6 +225,87 @@ function handleForYouTab(context: SiteProcessorContext): void {
       }
     }
   }
+
+  // Universal 2026 fallback when X omits role="tablist" and role="tab" (even inside <nav> or plain <div> tabs)
+  if (!isHomePath(context.win.location.pathname)) return;
+  if (doc.querySelector(`[${FOR_YOU_TAB_ATTR}="true"]`)) return;
+  if (!doc.body) return;
+
+  const clickableSelector = '[role="tab"], a, button, [role="button"], span, div';
+  const interactiveSelector = '[role="tab"], a, button, [role="button"]';
+  const scanRoots: ReadonlyArray<Document | Element> = context.isFullScan
+    ? [doc.body]
+    : context.roots;
+  for (const el of queryMatchingElements(scanRoots, clickableSelector)) {
+    if ((el.tagName === 'SPAN' || el.tagName === 'DIV') && el.children.length > 0) {
+      continue;
+    }
+    if (
+      el.closest(
+        'article, header[role="banner"], footer, [role="menu"], [role="dialog"], [data-testid="tweetText"]',
+      )
+    ) {
+      continue;
+    }
+    const textLabel = normalizeLabel(el.textContent);
+    const ariaLabel = normalizeLabel(el.getAttribute('aria-label'));
+    if (textLabel !== 'for you' && ariaLabel !== 'for you') continue;
+
+    let bar: Element | null = el.parentElement;
+    for (let level = 0; level < 8 && bar; level += 1) {
+      if (isRootBoundary(bar, doc)) break;
+      if (
+        bar.querySelector(
+          'article, header[role="banner"], [role="search"], input, textarea, [contenteditable="true"]',
+        )
+      ) {
+        break;
+      }
+
+      const followingEl = [...bar.querySelectorAll(clickableSelector)].find((cand) => {
+        if (cand === el || cand.contains(el) || el.contains(cand)) return false;
+        if (
+          (cand.tagName === 'SPAN' || cand.tagName === 'DIV') &&
+          cand.children.length > 0
+        ) {
+          return false;
+        }
+        const cText = normalizeLabel(cand.textContent);
+        const cAria = normalizeLabel(cand.getAttribute('aria-label'));
+        return cText === 'following' || cAria === 'following';
+      }) as HTMLElement | undefined;
+
+      if (followingEl) {
+        let target: Element = el;
+        while (
+          target.parentElement &&
+          target.parentElement !== bar &&
+          !target.parentElement.contains(followingEl)
+        ) {
+          target = target.parentElement;
+        }
+        target.setAttribute(FOR_YOU_TAB_ATTR, 'true');
+
+        const forYouInteractive = el.closest(interactiveSelector) ?? el;
+        const followingClickTarget = (followingEl.closest(interactiveSelector) ??
+          followingEl) as HTMLElement;
+
+        const forYouSelected =
+          forYouInteractive.getAttribute('aria-selected') === 'true' ||
+          forYouInteractive.getAttribute('aria-current') === 'page' ||
+          (forYouInteractive.getAttribute('aria-selected') === null &&
+            followingClickTarget.getAttribute('aria-selected') !== 'true');
+
+        if (forYouSelected && bar.getAttribute(SWITCHED_ATTR) !== 'true') {
+          bar.setAttribute(SWITCHED_ATTR, 'true');
+          followingClickTarget.click();
+        }
+        return;
+      }
+
+      bar = bar.parentElement;
+    }
+  }
 }
 
 function getLabelledByText(doc: Document, el: Element): string {
@@ -231,38 +326,94 @@ function handleHomeTimeline(context: SiteProcessorContext): void {
   if (!resolveRuleValue(state.rules, 'x', 'hide_home_timeline')) return;
 
   const primary = doc.querySelector('[data-testid="primaryColumn"]');
-  if (!primary) return;
+  if (primary) {
+    const candidates = primary.querySelectorAll(
+      'section, [aria-label*="Timeline" i]',
+    );
+    for (const el of candidates) {
+      if (
+        el.querySelector(
+          '[data-testid="tweetTextarea_0"], [data-testid="tweetButtonInline"], [role="tablist"]',
+        )
+      ) {
+        continue;
+      }
 
-  const candidates = primary.querySelectorAll(
-    'section, [aria-label*="Timeline" i]',
-  );
-  for (const el of candidates) {
+      const labelSource = [
+        el.getAttribute('aria-label') ?? '',
+        getLabelledByText(doc, el),
+        ...[...el.querySelectorAll('h1, h2, [role="heading"]')].map(
+          (h) => h.textContent ?? '',
+        ),
+      ].join(' ');
+
+      const isTimeline =
+        HOME_TIMELINE_LABEL_PATTERN.test(labelSource) ||
+        el.querySelector(
+          '[data-testid="cellInnerDiv"], article[data-testid="tweet"], [role="progressbar"]',
+        ) !== null;
+
+      if (!isTimeline) continue;
+
+      el.setAttribute(HOME_TIMELINE_ATTR, 'true');
+      silenceMedia(el);
+    }
+  }
+
+  // Universal 2026 fallback when primaryColumn or <section> timeline wrappers are omitted
+  const searchRoot =
+    primary ??
+    doc.querySelector('main, [role="main"]') ??
+    doc.querySelector('#react-root') ??
+    doc.body;
+  if (!searchRoot) return;
+  const scopedSearchRoots = getScopedRoots(searchRoot, context);
+  if (scopedSearchRoots.length === 0) return;
+
+  for (const el of collectScopedTargets(
+    scopedSearchRoots,
+    context.isFullScan,
+    'article, [data-testid="cellInnerDiv"]',
+  )) {
+    if (!searchRoot.contains(el)) continue;
     if (
-      el.querySelector(
-        '[data-testid="tweetTextarea_0"], [data-testid="tweetButtonInline"], [role="tablist"]',
+      el.closest(
+        `[role="dialog"], [data-testid="sidebarColumn"], [role="complementary"], aside, [${WIDGET_ATTR}], [${HOME_TIMELINE_ATTR}="true"]`,
       )
     ) {
       continue;
     }
+    if (el.querySelector('a[href*="/i/trending/"]')) continue;
 
-    const labelSource = [
-      el.getAttribute('aria-label') ?? '',
-      getLabelledByText(doc, el),
-      ...[...el.querySelectorAll('h1, h2, [role="heading"]')].map(
-        (h) => h.textContent ?? '',
-      ),
-    ].join(' ');
+    let target: Element = el;
+    let parent = target.parentElement;
+    while (parent && parent !== searchRoot && !isRootBoundary(parent, doc)) {
+      if (parent.querySelector(TIMELINE_GUARD_SELECTOR)) break;
+      if (countDistinctWidgetHeadings(parent) > 0) break;
+      target = parent;
+      parent = target.parentElement;
+    }
 
-    const isTimeline =
-      HOME_TIMELINE_LABEL_PATTERN.test(labelSource) ||
-      el.querySelector(
-        '[data-testid="cellInnerDiv"], article[data-testid="tweet"], [role="progressbar"]',
-      ) !== null;
+    target.setAttribute(HOME_TIMELINE_ATTR, 'true');
+    silenceMedia(target);
+  }
 
-    if (!isTimeline) continue;
-
-    el.setAttribute(HOME_TIMELINE_ATTR, 'true');
-    silenceMedia(el);
+  for (const pill of queryMatchingElements(
+    scopedSearchRoots,
+    'button, [role="button"]',
+  )) {
+    if (!searchRoot.contains(pill)) continue;
+    if (
+      pill.closest(
+        `article, nav, header[role="banner"], [role="dialog"], [data-testid="sidebarColumn"], [role="complementary"], aside, [${HOME_TIMELINE_ATTR}="true"]`,
+      )
+    ) {
+      continue;
+    }
+    const text = normalizeLabel(pill.textContent);
+    if (SHOW_POSTS_PILL_PATTERN.test(text)) {
+      pill.setAttribute(HOME_TIMELINE_ATTR, 'true');
+    }
   }
 }
 
@@ -333,14 +484,24 @@ function handlePromotedPosts(context: SiteProcessorContext): void {
   }
 }
 
+function isHeadingCandidate(el: Element): boolean {
+  if (el.matches('h1, h2, h3, [role="heading"]')) {
+    return el.querySelector('article, nav, input, textarea') === null;
+  }
+  return el.children.length === 0;
+}
+
 function countDistinctWidgetHeadings(container: Element): number {
   const matched = new Set<string>();
-  for (const el of container.querySelectorAll('h1, h2, h3, [role="heading"], span')) {
-    if (el.children.length > 0) continue;
-    const text = (el.textContent ?? '').trim();
+  for (const el of container.querySelectorAll('h1, h2, h3, [role="heading"], span, div')) {
+    if (el.closest('article, [contenteditable="true"], [role="textbox"], textarea, input')) {
+      continue;
+    }
+    if (!isHeadingCandidate(el)) continue;
+    const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
     if (text.length === 0 || text.length > 80) continue;
     for (const rule of RIGHT_RAIL_WIDGET_RULES) {
-      if (rule.pattern.test(text)) {
+      if (rule.titlePattern.test(text)) {
         matched.add(rule.widgetType);
         break;
       }
@@ -349,13 +510,19 @@ function countDistinctWidgetHeadings(container: Element): number {
   return matched.size;
 }
 
-function findSidebarCardContainer(node: Element, sidebar: Element): Element | null {
+function findSidebarCardContainer(
+  node: Element,
+  stopRoot: Element,
+  doc: Document,
+): Element | null {
   const semantic = node.closest('section, aside, [role="region"]');
   if (
     semantic &&
-    semantic !== sidebar &&
-    sidebar.contains(semantic) &&
-    !semantic.querySelector(SIDEBAR_GUARD_SELECTOR)
+    semantic !== stopRoot &&
+    stopRoot.contains(semantic) &&
+    !isRootBoundary(semantic, doc) &&
+    !semantic.querySelector(SIDEBAR_GUARD_SELECTOR) &&
+    countDistinctWidgetHeadings(semantic) <= 1
   ) {
     return semantic;
   }
@@ -368,7 +535,12 @@ function findSidebarCardContainer(node: Element, sidebar: Element): Element | nu
   let candidate: Element | null = null;
   let current: Element | null = node.closest('div') ?? node.parentElement;
 
-  while (current && current !== sidebar && sidebar.contains(current)) {
+  while (
+    current &&
+    current !== stopRoot &&
+    stopRoot.contains(current) &&
+    !isRootBoundary(current, doc)
+  ) {
     if (current.matches('div')) {
       if (current.querySelector(SIDEBAR_GUARD_SELECTOR)) break;
       if (countDistinctWidgetHeadings(current) > 1) break;
@@ -377,9 +549,10 @@ function findSidebarCardContainer(node: Element, sidebar: Element): Element | nu
           (child) =>
             child !== candidate &&
             !child.contains(candidate!) &&
-            child.querySelector(
-              'h1, h2, h3, [role="heading"], section, aside, [role="region"], a[href], button',
-            ) !== null,
+            (child.matches('section, aside, [role="region"]') ||
+              child.querySelector(
+                'h1, h2, h3, [role="heading"], section, aside, [role="region"]',
+              ) !== null),
         );
         if (hasOtherSiblingBlock) break;
       }
@@ -391,120 +564,146 @@ function findSidebarCardContainer(node: Element, sidebar: Element): Element | nu
   return candidate;
 }
 
+function hasDifferentSemanticHeading(
+  node: Element,
+  widgetType: string,
+  doc: Document,
+): boolean {
+  const semantic = node.closest('section, aside, [role="region"]');
+  if (!semantic || isRootBoundary(semantic, doc)) return false;
+  for (const h of semantic.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+    const hText = (h.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (!hText) continue;
+    for (const otherRule of RIGHT_RAIL_WIDGET_RULES) {
+      if (otherRule.widgetType !== widgetType && otherRule.titlePattern.test(hText)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function handleRightRailWidgets(context: SiteProcessorContext): void {
   const { doc, state, markCounted, recordHidden } = context;
-  const sidebar = doc.querySelector('[data-testid="sidebarColumn"]');
+  const anyWidgetRuleEnabled = RIGHT_RAIL_WIDGET_RULES.some((rule) =>
+    resolveRuleValue(state.rules, 'x', rule.ruleKey),
+  );
+  if (!anyWidgetRuleEnabled) return;
 
-  if (sidebar) {
+  // Pass 1: semantic containers (<section>, <aside>, [role="region"]) inside ALL sidebars/complementary landmarks
+  const sidebars = doc.querySelectorAll(
+    '[data-testid="sidebarColumn"], [role="complementary"]',
+  );
+  for (const sidebar of sidebars) {
     const sidebarRoots = getScopedRoots(sidebar, context);
-    if (sidebarRoots.length > 0) {
-      // Pass 1: semantic containers (<section>, <aside>, [role="region"])
-      const widgetSet = collectScopedTargets(
-        sidebarRoots,
-        context.isFullScan,
-        'section, aside, [role="region"]',
-      );
-      for (const widget of widgetSet) {
-        if (!sidebar.contains(widget) || widget === sidebar) continue;
-        if (widget.parentElement?.closest(`[${WIDGET_ATTR}]`)) continue;
-        if (widget.querySelector('[role="search"], [data-testid="SearchBox_Search_Input"]')) {
-          continue;
-        }
-
-        const labelSource = [
-          widget.getAttribute('aria-label') ?? '',
-          ...[...widget.querySelectorAll('h1, h2, h3, [role="heading"]')].map(
-            (h) => h.textContent ?? '',
-          ),
-        ].join(' ');
-
-        const hasPremiumLink = widget.querySelector('a[href*="/i/premium"]') !== null;
-        let matched = false;
-
-        if (labelSource.trim()) {
-          for (const rule of RIGHT_RAIL_WIDGET_RULES) {
-            if (!resolveRuleValue(state.rules, 'x', rule.ruleKey)) continue;
-            if (!rule.pattern.test(labelSource)) continue;
-
-            widget.setAttribute(WIDGET_ATTR, rule.widgetType);
-            if (markCounted(widget, rule.ruleKey)) {
-              recordHidden(
-                rule.widgetType === 'premium' ? 'ads' : 'recommendations',
-                1,
-              );
-            }
-            matched = true;
-            break;
-          }
-        }
-
-        if (
-          !matched &&
-          hasPremiumLink &&
-          resolveRuleValue(state.rules, 'x', 'hide_premium_upsell')
-        ) {
-          widget.setAttribute(WIDGET_ATTR, 'premium');
-          if (markCounted(widget, 'hide_premium_upsell')) {
-            recordHidden('ads', 1);
-          }
-        }
+    if (sidebarRoots.length === 0) continue;
+    const widgetSet = collectScopedTargets(
+      sidebarRoots,
+      context.isFullScan,
+      'section, aside, [role="region"]',
+    );
+    for (const widget of widgetSet) {
+      if (!sidebar.contains(widget) || widget === sidebar) continue;
+      if (widget.parentElement?.closest(`[${WIDGET_ATTR}]`)) continue;
+      if (widget.querySelector('[role="search"], [data-testid="SearchBox_Search_Input"]')) {
+        continue;
       }
 
-      // Pass 2: modern plain <div> sidebar cards (never re-evaluating semantic cards handled in Pass 1)
-      for (const node of queryMatchingElements(
-        sidebarRoots,
-        'h1, h2, h3, [role="heading"], span',
-      )) {
-        if (node.children.length > 0) continue;
-        if (
-          node.closest(
-            `[${WIDGET_ATTR}], ${SIDEBAR_GUARD_SELECTOR}, section, aside, [role="region"]`,
-          )
-        ) {
-          continue;
-        }
-        const text = (node.textContent ?? '').trim();
-        if (text.length === 0 || text.length > 80) continue;
-        const isHeading =
-          node.closest('h1, h2, h3, [role="heading"]') !== null;
+      const labelSource = [
+        widget.getAttribute('aria-label') ?? '',
+        ...[...widget.querySelectorAll('h1, h2, h3, [role="heading"]')].map(
+          (h) => h.textContent ?? '',
+        ),
+      ].join(' ');
 
+      const hasPremiumLink = widget.querySelector('a[href*="/i/premium"]') !== null;
+      let matched = false;
+
+      if (labelSource.trim()) {
         for (const rule of RIGHT_RAIL_WIDGET_RULES) {
           if (!resolveRuleValue(state.rules, 'x', rule.ruleKey)) continue;
-          const matchesRule = isHeading
-            ? rule.pattern.test(text)
-            : rule.anchoredPattern.test(text);
-          if (!matchesRule) continue;
+          if (!rule.pattern.test(labelSource)) continue;
 
-          const card = findSidebarCardContainer(node, sidebar);
-          if (!card || card.closest(`[${WIDGET_ATTR}]`)) break;
-
-          card.setAttribute(WIDGET_ATTR, rule.widgetType);
-          if (markCounted(card, rule.ruleKey)) {
+          widget.setAttribute(WIDGET_ATTR, rule.widgetType);
+          if (markCounted(widget, rule.ruleKey)) {
             recordHidden(
               rule.widgetType === 'premium' ? 'ads' : 'recommendations',
               1,
             );
           }
+          matched = true;
           break;
         }
       }
 
-      if (resolveRuleValue(state.rules, 'x', 'hide_premium_upsell')) {
-        for (const link of queryMatchingElements(sidebarRoots, 'a[href*="/i/premium"]')) {
-          if (
-            link.closest(
-              `[${WIDGET_ATTR}], ${SIDEBAR_GUARD_SELECTOR}, section, aside, [role="region"]`,
-            )
-          ) {
-            continue;
-          }
-          const card = findSidebarCardContainer(link, sidebar);
-          if (!card || card.closest(`[${WIDGET_ATTR}]`)) continue;
+      if (
+        !matched &&
+        hasPremiumLink &&
+        resolveRuleValue(state.rules, 'x', 'hide_premium_upsell')
+      ) {
+        widget.setAttribute(WIDGET_ATTR, 'premium');
+        if (markCounted(widget, 'hide_premium_upsell')) {
+          recordHidden('ads', 1);
+        }
+      }
+    }
+  }
 
-          card.setAttribute(WIDGET_ATTR, 'premium');
-          if (markCounted(card, 'hide_premium_upsell')) {
-            recordHidden('ads', 1);
-          }
+  // Pass 2: scan scoped roots (full body only on full scan) so plain <div> cards, <aside> cards with
+  // <span> titles, and async-hydrated right rails outside <main> or secondary [role="complementary"] are caught.
+  if (doc.body) {
+    const bodyRoots: ReadonlyArray<Document | Element> = context.isFullScan
+      ? [doc.body]
+      : context.roots;
+    for (const node of queryMatchingElements(
+      bodyRoots,
+      'h1, h2, h3, [role="heading"], span, div',
+    )) {
+      if (
+        node.closest(
+          `[${WIDGET_ATTR}], article, header[role="banner"], footer, nav, [role="search"], [role="dialog"], [contenteditable="true"], [role="textbox"], textarea, input, [data-testid="tweetText"], [data-testid="tweetTextarea_0"], [data-testid="primaryColumn"]`,
+        )
+      ) {
+        continue;
+      }
+      if (!isHeadingCandidate(node)) continue;
+      const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (text.length === 0 || text.length > 80) continue;
+
+      for (const rule of RIGHT_RAIL_WIDGET_RULES) {
+        if (!resolveRuleValue(state.rules, 'x', rule.ruleKey)) continue;
+        if (!rule.titlePattern.test(text)) continue;
+        if (hasDifferentSemanticHeading(node, rule.widgetType, doc)) continue;
+
+        const card = findSidebarCardContainer(node, doc.body, doc);
+        if (!card || card.closest(`[${WIDGET_ATTR}]`)) break;
+
+        card.setAttribute(WIDGET_ATTR, rule.widgetType);
+        if (markCounted(card, rule.ruleKey)) {
+          recordHidden(
+            rule.widgetType === 'premium' ? 'ads' : 'recommendations',
+            1,
+          );
+        }
+        break;
+      }
+    }
+
+    if (resolveRuleValue(state.rules, 'x', 'hide_premium_upsell')) {
+      for (const link of queryMatchingElements(bodyRoots, 'a[href*="/i/premium"]')) {
+        if (
+          link.closest(
+            `[${WIDGET_ATTR}], article, header[role="banner"], footer, nav, [role="dialog"], [role="menu"], [data-testid="primaryColumn"]`,
+          )
+        ) {
+          continue;
+        }
+        const card = findSidebarCardContainer(link, doc.body, doc);
+        if (!card || card.closest(`[${WIDGET_ATTR}]`)) continue;
+
+        card.setAttribute(WIDGET_ATTR, 'premium');
+        if (markCounted(card, 'hide_premium_upsell')) {
+          recordHidden('ads', 1);
         }
       }
     }

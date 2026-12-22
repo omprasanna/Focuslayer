@@ -9,6 +9,9 @@ html[data-fl-x-hide-for-you-tab] [data-fl-x-for-you-tab="true"] {
 html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-testid="primaryColumn"] [aria-label*="Home Timeline" i],
 html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-testid="primaryColumn"] [aria-label="Timeline: Following" i],
 html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-testid="primaryColumn"] [aria-label="Timeline: For you" i],
+html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] main [aria-label*="Home Timeline" i],
+html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] main [aria-label="Timeline: Following" i],
+html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] main [aria-label="Timeline: For you" i],
 html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-fl-x-home-timeline="true"] {
   display: none !important;
 }
@@ -17,6 +20,8 @@ html[data-fl-x-route="home"][data-fl-x-hide-home-timeline] [data-fl-x-home-timel
 html[data-fl-x-hide-trending] [data-testid="sidebarColumn"] [aria-label*="Trending" i],
 html[data-fl-x-hide-trending] [data-testid="sidebarColumn"] [aria-label*="What's happening" i],
 html[data-fl-x-hide-trending] [data-testid="sidebarColumn"] [aria-label*="What’s happening" i],
+html[data-fl-x-hide-trending] [aria-label="Timeline: Trending now" i],
+html[data-fl-x-hide-trending] aside [aria-label*="Trending" i],
 html[data-fl-x-hide-trending] [data-testid="trend"],
 html[data-fl-x-hide-trending] [data-fl-x-widget="trending"] {
   display: none !important;
@@ -26,6 +31,9 @@ html[data-fl-x-hide-trending] [data-fl-x-widget="trending"] {
 html[data-fl-x-hide-who-to-follow] [data-testid="sidebarColumn"] [aria-label*="Who to follow" i],
 html[data-fl-x-hide-who-to-follow] [data-testid="sidebarColumn"] [aria-label*="You might like" i],
 html[data-fl-x-hide-who-to-follow] [data-testid="sidebarColumn"] [aria-label*="Relevant people" i],
+html[data-fl-x-hide-who-to-follow] aside[aria-label*="Who to follow" i],
+html[data-fl-x-hide-who-to-follow] [role="complementary"] [aria-label*="Who to follow" i],
+html[data-fl-x-hide-who-to-follow] [aria-label="Who to follow" i],
 html[data-fl-x-hide-who-to-follow] [data-fl-x-widget="who-to-follow"] {
   display: none !important;
 }
@@ -84,6 +92,9 @@ html[data-fl-x-hide-promoted-posts] [data-fl-x-promoted="true"]:not([data-fl-pla
 html[data-fl-x-hide-today-news] [data-testid="sidebarColumn"] [data-testid="news_sidebar"],
 html[data-fl-x-hide-today-news] [data-testid="sidebarColumn"] [aria-label*="Today's News" i],
 html[data-fl-x-hide-today-news] [data-testid="sidebarColumn"] [aria-label*="Today’s News" i],
+html[data-fl-x-hide-today-news] [data-testid="news_sidebar"],
+html[data-fl-x-hide-today-news] [aria-label*="Today's News" i],
+html[data-fl-x-hide-today-news] [aria-label*="Today’s News" i],
 html[data-fl-x-hide-today-news] [data-fl-x-widget="today-news"] {
   display: none !important;
 }

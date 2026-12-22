@@ -550,4 +550,351 @@ describe('xAdapter', () => {
         .reduce((s, e) => s + e.count, 0),
     ).toBe(2);
   });
+
+  it('hides For You tab, Home timeline, Trending, Who to follow, Today’s News, and Premium on 2026 testid-free X layout', async () => {
+    document.body.innerHTML = `
+      <div id="react-root">
+        <div class="app-shell">
+          <nav class="left-nav">
+            <a href="/home">Home</a>
+            <a href="/notifications">Notifications</a>
+            <a href="/i/connect_people" class="nav-follow">Follow</a>
+            <a href="/messages">Chat</a>
+            <a href="/calls">Calls</a>
+            <a href="/history">History</a>
+            <a href="/pop_animee">Profile</a>
+            <button>More</button>
+            <button>Post</button>
+          </nav>
+
+          <main class="main-grid">
+            <div class="center-col">
+              <div class="top-tabs">
+                <button class="tab-fy">For you</button>
+                <button class="tab-fl">Following</button>
+                <button class="tab-plus">+</button>
+              </div>
+
+              <div class="composer-box">
+                <div contenteditable="true" role="textbox" class="composer-input">What's happening?</div>
+                <button class="composer-post">Post</button>
+              </div>
+
+              <div class="feed-wrapper">
+                <button class="show-posts-pill">Show 26 posts</button>
+                <article class="feed-post">
+                  <p>Miku post</p>
+                  <video class="feed-video"></video>
+                </article>
+              </div>
+            </div>
+
+            <div class="right-rail">
+              <div class="search-wrap">
+                <input placeholder="Search" />
+              </div>
+
+              <div class="card-premium">
+                <div class="card-inner">
+                  <div class="title">Subscribe to Premium</div>
+                  <p>Get rid of ads, see your analytics, boost your replies and unlock 20+ features.</p>
+                  <button>Subscribe</button>
+                </div>
+              </div>
+
+              <div class="card-news">
+                <div class="card-inner">
+                  <div class="title">Today’s News</div>
+                  <div>Shueisha’s Official Chainsaw Man Arc Tier List</div>
+                </div>
+              </div>
+
+              <div class="card-trending">
+                <div class="card-inner">
+                  <div class="title">What’s happening</div>
+                  <div>#AdityaDhar</div>
+                </div>
+              </div>
+
+              <div class="card-wtf">
+                <div class="card-inner">
+                  <div class="title">Who to follow</div>
+                  <div>Freebuff</div>
+                </div>
+              </div>
+
+              <div class="rail-footer">
+                <a href="/tos">Terms</a>
+                <a href="/privacy">Privacy</a>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    `;
+
+    const followingBtn = document.querySelector('.tab-fl')!;
+    const followingClickSpy = vi.fn();
+    followingBtn.addEventListener('click', followingClickSpy);
+
+    const video = document.querySelector('.feed-video') as HTMLVideoElement;
+    const pauseSpy = vi.spyOn(video, 'pause').mockImplementation(() => {});
+
+    engine = createContentEngine({
+      adapter: xAdapter,
+      storageStore: store,
+      throttleMs: 10,
+    });
+    await engine.start();
+
+    // 1. Enable ONLY hide_trending first — verify surgical targeting
+    const onlyTrending = await store.getEffectiveState();
+    onlyTrending.rules.x['hide_trending'] = true;
+    engine.applyState(onlyTrending);
+    await wait(60);
+
+    expect(document.querySelector('.card-trending')?.getAttribute('data-fl-x-widget')).toBe('trending');
+    expect(document.querySelector('.card-news')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.card-wtf')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.card-premium')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.search-wrap')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.rail-footer')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.composer-box')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.nav-follow')?.hasAttribute('data-fl-x-widget')).toBe(false);
+
+    // 2. Enable all 6 switches
+    const allSix = await store.getEffectiveState();
+    for (const key of [
+      'hide_for_you_tab',
+      'hide_home_timeline',
+      'hide_trending',
+      'hide_who_to_follow',
+      'hide_today_news',
+      'hide_premium_upsell',
+    ]) {
+      allSix.rules.x[key] = true;
+    }
+    engine.applyState(allSix);
+    await wait(60);
+
+    // For You tab hidden & Following clicked once
+    expect(document.querySelector('.tab-fy')?.getAttribute('data-fl-x-for-you-tab')).toBe('true');
+    expect(document.querySelector('.tab-fl')?.hasAttribute('data-fl-x-for-you-tab')).toBe(false);
+    expect(followingClickSpy).toHaveBeenCalledTimes(1);
+
+    // Home timeline feed & Show 26 posts hidden, video paused, composer preserved
+    expect(document.querySelector('.feed-wrapper')?.getAttribute('data-fl-x-home-timeline')).toBe('true');
+    expect(pauseSpy).toHaveBeenCalled();
+    expect(document.querySelector('.composer-box')?.hasAttribute('data-fl-x-home-timeline')).toBe(false);
+    expect(document.querySelector('.top-tabs')?.hasAttribute('data-fl-x-home-timeline')).toBe(false);
+
+    // All 4 right-rail cards hidden while Search, footer, and left-nav Follow stay intact
+    expect(document.querySelector('.card-premium')?.getAttribute('data-fl-x-widget')).toBe('premium');
+    expect(document.querySelector('.card-news')?.getAttribute('data-fl-x-widget')).toBe('today-news');
+    expect(document.querySelector('.card-trending')?.getAttribute('data-fl-x-widget')).toBe('trending');
+    expect(document.querySelector('.card-wtf')?.getAttribute('data-fl-x-widget')).toBe('who-to-follow');
+    expect(document.querySelector('.search-wrap')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.rail-footer')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.nav-follow')?.hasAttribute('data-fl-x-widget')).toBe(false);
+
+    // 3. Toggle all OFF — verify clean restoration
+    const offState = await store.getEffectiveState();
+    engine.applyState(offState);
+    await wait(30);
+    for (const attr of [
+      'data-fl-x-for-you-tab',
+      'data-fl-x-switched',
+      'data-fl-x-home-timeline',
+      'data-fl-x-widget',
+      'data-fl-x-premium-upsell',
+    ]) {
+      expect(document.querySelectorAll(`[${attr}]`), `Expected ${attr} to be cleared`).toHaveLength(0);
+    }
+  });
+
+  it('hides For You inside <nav> div tabs and right-rail cards in <aside role="complementary"> outside <main> even with an earlier drawer and async insertion', async () => {
+    document.body.innerHTML = `
+      <div id="react-root">
+        <div role="complementary" class="floating-drawer">
+          <span>Chat drawer</span>
+        </div>
+
+        <main>
+          <nav class="home-tab-nav">
+            <div class="tab-outer">
+              <div class="tab-inner">
+                <div class="fy-slot"><span><span>For you</span></span></div>
+              </div>
+              <div class="tab-inner">
+                <div class="fl-slot"><span><span>Following</span></span></div>
+              </div>
+              <div class="plus-slot"><button>+</button></div>
+            </div>
+          </nav>
+        </main>
+
+        <aside role="complementary" class="real-right-rail">
+          <div class="rail-search">
+            <input placeholder="Search" />
+          </div>
+
+          <aside class="aside-premium">
+            <div class="premium-body">
+              <span class="premium-title">Subscribe to Premium</span>
+              <p>Get rid of ads and unlock 20+ features.</p>
+              <button>Subscribe</button>
+            </div>
+          </aside>
+
+          <div class="card-todays-news">
+            <div class="news-header">
+              <span>Today’s News</span>
+              <button aria-label="Dismiss">×</button>
+            </div>
+            <article class="news-row"><a href="/i/trending/1">AI Video Packs 50 Anime Legends</a></article>
+            <article class="news-row"><a href="/i/trending/2">Vegeta Steals Spotlight</a></article>
+          </div>
+
+          <div class="card-whats-happening">
+            <div class="trend-header"><span>What’s happening</span></div>
+            <div class="trend-row">
+              <span>#NariShaktiWithModiJi</span>
+              <button aria-label="More">...</button>
+            </div>
+            <div class="trend-row">
+              <span>#AdityaDhar</span>
+              <button aria-label="More">...</button>
+            </div>
+            <a href="/explore/tabs/for-you">Show more</a>
+          </div>
+
+          <nav aria-label="Footer" class="rail-footer">
+            <a href="/tos">Terms</a>
+          </nav>
+        </aside>
+      </div>
+    `;
+
+    const flSlot = document.querySelector('.fl-slot')!;
+    const flClickSpy = vi.fn();
+    flSlot.addEventListener('click', flClickSpy);
+
+    engine = createContentEngine({
+      adapter: xAdapter,
+      storageStore: store,
+      throttleMs: 10,
+    });
+    await engine.start();
+
+    const state = await store.getEffectiveState();
+    for (const key of [
+      'hide_for_you_tab',
+      'hide_trending',
+      'hide_who_to_follow',
+      'hide_today_news',
+      'hide_premium_upsell',
+    ]) {
+      state.rules.x[key] = true;
+    }
+    engine.applyState(state);
+    await wait(60);
+
+    // 1. For You slot wrapper hidden inside <nav> div tabs & Following clicked once
+    expect(document.querySelector('.fy-slot')?.closest('[data-fl-x-for-you-tab="true"]')).not.toBeNull();
+    expect(document.querySelector('.fl-slot')?.closest('[data-fl-x-for-you-tab="true"]')).toBeNull();
+    expect(flClickSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Full card containers hidden for Premium, Today's News, and What's happening
+    expect(document.querySelector('.aside-premium')?.getAttribute('data-fl-x-widget')).toBe('premium');
+    expect(document.querySelector('.card-todays-news')?.getAttribute('data-fl-x-widget')).toBe('today-news');
+    expect(document.querySelector('.card-whats-happening')?.getAttribute('data-fl-x-widget')).toBe('trending');
+
+    // 3. Async-inserted Who to follow card detected via MutationObserver (isFullScan = false)
+    const wtfCard = document.createElement('div');
+    wtfCard.className = 'card-async-wtf';
+    wtfCard.innerHTML = `
+      <div class="wtf-header"><span>Who to follow</span></div>
+      <div class="wtf-row"><span>Freebuff</span><button>Follow</button></div>
+      <div class="wtf-row"><span>animejujutsu</span><button>Follow</button></div>
+    `;
+    document.querySelector('.real-right-rail')!.insertBefore(
+      wtfCard,
+      document.querySelector('.rail-footer'),
+    );
+    await wait(60);
+
+    expect(wtfCard.getAttribute('data-fl-x-widget')).toBe('who-to-follow');
+
+    // 4. Drawer, Search, Footer, and right-rail wrapper itself untouched
+    expect(document.querySelector('.floating-drawer')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.rail-search')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.rail-footer')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.real-right-rail')?.hasAttribute('data-fl-x-widget')).toBe(false);
+
+    // 5. Toggle OFF clears all markers cleanly
+    const offState = await store.getEffectiveState();
+    engine.applyState(offState);
+    await wait(30);
+    for (const attr of [
+      'data-fl-x-for-you-tab',
+      'data-fl-x-switched',
+      'data-fl-x-widget',
+      'data-fl-x-premium-upsell',
+    ]) {
+      expect(document.querySelectorAll(`[${attr}]`), `Expected ${attr} to be cleared`).toHaveLength(0);
+    }
+  });
+
+  it('protects testid-free left nav from hide_trending and protects right-rail news articles from hide_home_timeline', async () => {
+    document.body.innerHTML = `
+      <div id="react-root">
+        <nav class="left-nav">
+          <div class="nav-trending-wrap">
+            <a href="/explore"><span>Trending</span></a>
+          </div>
+          <a href="/home">Home</a>
+        </nav>
+
+        <main class="main-grid">
+          <div class="center-col">
+            <div class="feed-col">
+              <article class="real-feed-post"><p>Hello timeline</p></article>
+            </div>
+          </div>
+
+          <div class="right-rail">
+            <div class="card-todays-news">
+              <div class="news-header"><span>Today’s News</span></div>
+              <article class="news-row"><a href="/i/trending/1">Breaking headline</a></article>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+
+    engine = createContentEngine({
+      adapter: xAdapter,
+      storageStore: store,
+      throttleMs: 10,
+    });
+    await engine.start();
+
+    const state = await store.getEffectiveState();
+    state.rules.x['hide_trending'] = true;
+    state.rules.x['hide_home_timeline'] = true;
+    state.rules.x['hide_today_news'] = false;
+    engine.applyState(state);
+    await wait(60);
+
+    // Left nav & its Trending link wrapper must NOT be collapsed by hide_trending
+    expect(document.querySelector('.left-nav')?.hasAttribute('data-fl-x-widget')).toBe(false);
+    expect(document.querySelector('.nav-trending-wrap')?.hasAttribute('data-fl-x-widget')).toBe(false);
+
+    // Real feed post is hidden by hide_home_timeline
+    expect(document.querySelector('.real-feed-post')?.closest('[data-fl-x-home-timeline="true"]')).not.toBeNull();
+
+    // Right-rail Today's News card & its <article> row must NOT be hidden when hide_today_news is OFF
+    expect(document.querySelector('.card-todays-news')?.hasAttribute('data-fl-x-home-timeline')).toBe(false);
+    expect(document.querySelector('.news-row')?.closest('[data-fl-x-home-timeline="true"]')).toBeNull();
+  });
 });
