@@ -132,6 +132,10 @@ src/
   styles/tailwind.css    # Tailwind CSS entry
 ```
 
+## Privacy
+
+FocusLayer is 100% local-first with zero external network calls and zero telemetry — see [PRIVACY.md](./PRIVACY.md).
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).
