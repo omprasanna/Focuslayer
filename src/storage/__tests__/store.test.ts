@@ -857,4 +857,132 @@ describe('storageStore', () => {
     const key = `${getLocalDateKey(fixedNow)}:youtube:shorts`;
     expect(analytics[key]?.hiddenCount).toBe(55);
   });
+
+  it('backfills newly added block_entire_site switch on legacy stored profiles during migration', async () => {
+    const initial = await store.initializeStorage(fixedNow);
+    const legacyProfiles = structuredClone(initial['fl:profiles']);
+
+    // Simulate an older install where block_entire_site did not exist yet
+    for (const profile of Object.values(legacyProfiles)) {
+      for (const platform of PLATFORM_IDS) {
+        delete profile.rules[platform]['block_entire_site'];
+      }
+    }
+    legacyProfiles['custom-study'] = {
+      ...structuredClone(legacyProfiles[BUILT_IN_PROFILE_IDS.DEFAULT]!),
+      id: 'custom-study',
+      name: 'Study',
+      isBuiltIn: false,
+    };
+
+    const { migrated, didMigrate } = migrateRawStorage(
+      {
+        ...initial,
+        'fl:profiles': legacyProfiles,
+      },
+      fixedNow,
+    );
+
+    expect(didMigrate).toBe(true);
+    for (const platform of PLATFORM_IDS) {
+      expect(
+        migrated['fl:profiles'][BUILT_IN_PROFILE_IDS.USER_MODE]?.rules[platform]['block_entire_site'],
+      ).toBe(false);
+      expect(
+        migrated['fl:profiles'][BUILT_IN_PROFILE_IDS.CREATOR_MODE]?.rules[platform]['block_entire_site'],
+      ).toBe(false);
+      expect(
+        migrated['fl:profiles'][BUILT_IN_PROFILE_IDS.DEFAULT]?.rules[platform]['block_entire_site'],
+      ).toBe(false);
+      expect(
+        migrated['fl:profiles']['custom-study']?.rules[platform]['block_entire_site'],
+      ).toBe(false);
+    }
+  });
+
+  it('enables Intentionality Prompt when activating User Mode while preserving delay, platforms, and quickIntents', async () => {
+    await store.initializeStorage(fixedNow);
+    const before = await store.getSettings();
+    const customIntentionality = {
+      ...before.intentionality,
+      enabled: false,
+      delaySeconds: 7,
+      platforms: ['youtube', 'instagram'] as const,
+    };
+    await store.saveSettings({
+      ...before,
+      intentionality: {
+        ...customIntentionality,
+        platforms: [...customIntentionality.platforms],
+      },
+    });
+
+    const activated = await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
+    expect(activated.ok).toBe(true);
+    if (!activated.ok) return;
+
+    expect(activated.data.intentionality.enabled).toBe(true);
+    expect(activated.data.intentionality.delaySeconds).toBe(7);
+    expect(activated.data.intentionality.platforms).toEqual(['youtube', 'instagram']);
+    expect(activated.data.intentionality.quickIntents).toEqual(before.intentionality.quickIntents);
+  });
+
+  it('backfills missing block_entire_site keys on legacy profiles during importConfig', async () => {
+    await store.initializeStorage(fixedNow);
+    const exported = await store.exportConfig({ now: fixedNow });
+    const legacyExport = structuredClone(exported);
+
+    for (const profile of Object.values(legacyExport.data.profiles)) {
+      for (const platform of PLATFORM_IDS) {
+        delete profile.rules[platform]['block_entire_site'];
+      }
+    }
+
+    const result = await store.importConfig(legacyExport, fixedNow);
+    expect(result.ok).toBe(true);
+
+    const profiles = await store.getProfiles();
+    for (const platform of PLATFORM_IDS) {
+      expect(profiles[BUILT_IN_PROFILE_IDS.USER_MODE]?.rules[platform]['block_entire_site']).toBe(false);
+      expect(profiles[BUILT_IN_PROFILE_IDS.DEFAULT]?.rules[platform]['block_entire_site']).toBe(false);
+    }
+  });
+
+  it('enables Intentionality Prompt in effective state during an active scheduled User Mode block without mutating settings', async () => {
+    await store.initializeStorage(fixedNow);
+    const before = await store.getSettings();
+    await store.saveSettings({
+      ...before,
+      activeProfileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+      intentionality: { ...before.intentionality, enabled: false },
+    });
+
+    // fixedNow is Sunday/Monday depending on timezone — include all days for deterministic coverage
+    await store.upsertSchedule({
+      id: 'sched-user-mode',
+      name: 'Focus Block',
+      profileId: BUILT_IN_PROFILE_IDS.USER_MODE,
+      daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      startTime: '09:00',
+      endTime: '17:00',
+      enabled: true,
+    });
+
+    const insideWindow = new Date(fixedNow);
+    insideWindow.setHours(10, 0, 0, 0);
+    const outsideWindow = new Date(fixedNow);
+    outsideWindow.setHours(20, 0, 0, 0);
+
+    const insideState = await store.getEffectiveState({ now: insideWindow });
+    expect(insideState.effectiveProfileId).toBe(BUILT_IN_PROFILE_IDS.USER_MODE);
+    expect(insideState.intentionality.enabled).toBe(true);
+
+    const outsideState = await store.getEffectiveState({ now: outsideWindow });
+    expect(outsideState.effectiveProfileId).toBe(BUILT_IN_PROFILE_IDS.DEFAULT);
+    expect(outsideState.intentionality.enabled).toBe(false);
+
+    // Persisted setting remains unchanged
+    const after = await store.getSettings();
+    expect(after.intentionality.enabled).toBe(false);
+  });
 });

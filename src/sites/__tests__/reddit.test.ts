@@ -51,7 +51,8 @@ describe('redditAdapter', () => {
       const covered =
         redditCss.includes(attr) ||
         routeRuleKeys.has(def.ruleKey) ||
-        targetRuleKeys.has(def.ruleKey);
+        targetRuleKeys.has(def.ruleKey) ||
+        def.ruleKey === 'block_entire_site';
       expect(covered, `Missing Reddit mapping for ${def.ruleKey}`).toBe(true);
     }
 

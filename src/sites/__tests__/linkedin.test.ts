@@ -41,7 +41,7 @@ describe('linkedinAdapter', () => {
     for (const def of PLATFORM_SWITCHES.linkedin) {
       const attr = `data-${def.cssKey}`;
       expect(
-        linkedinCss.includes(attr),
+        linkedinCss.includes(attr) || def.ruleKey === 'block_entire_site',
         `Missing LinkedIn mapping for ${def.ruleKey}`,
       ).toBe(true);
     }

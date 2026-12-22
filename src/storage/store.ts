@@ -50,7 +50,10 @@ import {
   createDefaultStorageState,
   getLocalDateKey,
 } from './defaults.ts';
-import { isValidPlatformRuleKey } from './switchRegistry.ts';
+import {
+  PLATFORM_SWITCHES,
+  isValidPlatformRuleKey,
+} from './switchRegistry.ts';
 
 // ---------------------------------------------------------------------------
 // Storage Area Abstraction (testable with fakeBrowser or custom mocks)
@@ -234,6 +237,54 @@ const MIGRATIONS: ReadonlyArray<{
   migrate: (state: StorageSchemaMap, now: Date) => StorageSchemaMap;
 }> = [];
 
+function backfillProfileRules(
+  profiles: Record<string, ContextProfile>,
+  builtIns: Record<string, ContextProfile>,
+): boolean {
+  let didChange = false;
+  for (const [profileId, profile] of Object.entries(profiles)) {
+    const builtInFallback = getOwn(builtIns, profileId);
+    let profileChanged = false;
+    const nextRules = { ...profile.rules };
+
+    for (const platform of PLATFORM_IDS) {
+      const existingPlatformRules = nextRules[platform] ?? {};
+      let platformChanged = false;
+      let updatedPlatformRules: Record<string, boolean> | null = null;
+
+      for (const def of PLATFORM_SWITCHES[platform]) {
+        if (
+          !Object.prototype.hasOwnProperty.call(
+            existingPlatformRules,
+            def.ruleKey,
+          )
+        ) {
+          if (!updatedPlatformRules) {
+            updatedPlatformRules = { ...existingPlatformRules };
+          }
+          updatedPlatformRules[def.ruleKey] =
+            builtInFallback?.rules[platform][def.ruleKey] ?? false;
+          platformChanged = true;
+        }
+      }
+
+      if (platformChanged && updatedPlatformRules) {
+        nextRules[platform] = updatedPlatformRules;
+        profileChanged = true;
+      }
+    }
+
+    if (profileChanged) {
+      profiles[profileId] = {
+        ...profile,
+        rules: nextRules,
+      };
+      didChange = true;
+    }
+  }
+  return didChange;
+}
+
 /**
  * Migrates raw `browser.storage.local` data (including missing or legacy v0
  * records) into a strictly validated v1 `StorageSchemaMap`.
@@ -342,6 +393,12 @@ export function migrateRawStorage(
     ...validProfiles,
   };
   if (Object.keys(profiles).length !== Object.keys(validProfiles).length) {
+    didMigrate = true;
+  }
+
+  // Backfill newly added switch keys (e.g., block_entire_site) into stored profiles
+  // without clobbering existing user choices.
+  if (backfillProfileRules(profiles, builtIns)) {
     didMigrate = true;
   }
 
@@ -664,6 +721,14 @@ export function createStorageStore(
       ...settings,
       activeProfileId: target.id,
       activeMode: target.baseMode,
+      ...(target.id === BUILT_IN_PROFILE_IDS.USER_MODE
+        ? {
+            intentionality: {
+              ...settings.intentionality,
+              enabled: true,
+            },
+          }
+        : {}),
       updatedAt: new Date().toISOString(),
     });
     return { ok: true, data: updated };
@@ -1036,7 +1101,11 @@ export function createStorageStore(
       whitelist,
       zapped,
       limits,
-      intentionality: settings.intentionality,
+      intentionality:
+        matchingSchedule &&
+        effectiveProfile.id === BUILT_IN_PROFILE_IDS.USER_MODE
+          ? { ...settings.intentionality, enabled: true }
+          : settings.intentionality,
       isFrictionLocked: isFrictionCurrentlyLocked(settings, now.getTime()),
       unlockedUntil: settings.frictionLock.unlockedUntil,
     };
@@ -1174,6 +1243,7 @@ export function createStorageStore(
           nextProfiles[builtInId] = { ...profile, isBuiltIn: true };
         }
       }
+      backfillProfileRules(nextProfiles, builtIns);
 
       const nextLimits = createDefaultDailyLimits(dateKey);
       for (const platform of PLATFORM_IDS) {

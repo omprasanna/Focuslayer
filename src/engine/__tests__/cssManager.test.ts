@@ -150,4 +150,26 @@ describe('cssManager', () => {
     expect(document.documentElement.hasAttribute('data-fl-linkedin-hide-news-feed')).toBe(true);
     expect(document.documentElement.classList.contains('fl-linkedin-hide-news-feed')).toBe(true);
   });
+
+  it('sets data-fl-block-entire-site="true" on <html> and hydrates from sessionStorage for zero-FOUC', () => {
+    const first = createCssManager({ platform: 'facebook' });
+    const state = makeState();
+    state.rules.facebook['block_entire_site'] = true;
+    first.applyState(state);
+
+    expect(document.documentElement.getAttribute('data-fl-block-entire-site')).toBe('true');
+    expect(document.documentElement.hasAttribute('data-fl-facebook-block-entire-site')).toBe(true);
+
+    // Clear and re-hydrate synchronously from sessionStorage cache
+    first.clear();
+    expect(document.documentElement.hasAttribute('data-fl-block-entire-site')).toBe(false);
+
+    const second = createCssManager({ platform: 'facebook' });
+    expect(second.hydrateFromSessionCache()).toBe(true);
+    expect(document.documentElement.getAttribute('data-fl-block-entire-site')).toBe('true');
+
+    // Turning OFF removes the blank-screen attribute
+    second.applyState(makeState());
+    expect(document.documentElement.hasAttribute('data-fl-block-entire-site')).toBe(false);
+  });
 });

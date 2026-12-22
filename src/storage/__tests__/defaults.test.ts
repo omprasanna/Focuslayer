@@ -48,8 +48,11 @@ describe('defaults and built-in profiles', () => {
     expect(userMode.visualModifiers.stopAutoplay).toBe(true);
     for (const platform of PLATFORM_IDS) {
       expect(userMode.defaultRedirects[platform]).toBeTruthy();
+      expect(userMode.rules[platform]['block_entire_site']).toBe(false);
       for (const def of PLATFORM_SWITCHES[platform]) {
-        expect(userMode.rules[platform][def.ruleKey]).toBe(true);
+        expect(userMode.rules[platform][def.ruleKey]).toBe(
+          def.ruleKey !== 'block_entire_site',
+        );
       }
     }
   });
@@ -70,6 +73,8 @@ describe('defaults and built-in profiles', () => {
     expect(creatorMode.rules.tiktok['hide_for_you_feed']).toBe(true);
 
     // Creator surfaces & analytics preserved
+    expect(creatorMode.rules.youtube['block_entire_site']).toBe(false);
+    expect(creatorMode.rules.facebook['block_entire_site']).toBe(false);
     expect(creatorMode.rules.youtube['hide_comments']).toBe(false);
     expect(creatorMode.rules.youtube['hide_view_counts']).toBe(false);
     expect(creatorMode.rules.youtube['hide_subscriber_counts']).toBe(false);

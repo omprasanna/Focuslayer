@@ -1,7 +1,10 @@
 /* FocusLayer — Facebook CSS Rules (mapped 1:1 to switchRegistry.ts) */
 
 /* 1. hide_reels_feed */
-html[data-fl-facebook-hide-reels-feed] [data-fl-fb-reels-unit="true"]:not([data-fl-placeholder-host="true"]) {
+html[data-fl-facebook-hide-reels-feed] [data-fl-fb-reels-unit="true"]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-reels-feed] [role="main"] div[aria-label="Reels"]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-reels-feed] [role="main"] div[aria-label*="Reels and short videos" i]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-reels-feed] [data-pagelet*="Reels" i]:not([data-fl-placeholder-host="true"]) {
   display: none !important;
 }
 
@@ -22,7 +25,9 @@ html[data-fl-facebook-hide-stories-tray] [data-testid="stories-tray"]:not([data-
 /* 4. hide_news_feed (independent from Marketplace and Gaming) */
 html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [role="feed"],
 html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [data-pagelet="Feed"],
-html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [data-pagelet="MainFeed"] {
+html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [data-pagelet="MainFeed"],
+html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [data-pagelet*="MainFeed" i],
+html[data-fl-facebook-route="home"][data-fl-facebook-hide-news-feed] [data-fl-fb-news-feed="true"] {
   display: none !important;
 }
 
@@ -48,7 +53,8 @@ html[data-fl-facebook-hide-people-you-may-know] [data-fl-fb-pymk="true"]:not([da
 
 /* 8. hide_right_rail_contacts */
 html[data-fl-facebook-hide-right-rail-contacts] [data-pagelet="RightRail"] [aria-label="Contacts"],
-html[data-fl-facebook-hide-right-rail-contacts] [role="complementary"] [aria-label*="Contacts" i] {
+html[data-fl-facebook-hide-right-rail-contacts] [role="complementary"] [aria-label*="Contacts" i],
+html[data-fl-facebook-hide-right-rail-contacts] [data-fl-fb-contacts="true"] {
   display: none !important;
 }
 
@@ -69,6 +75,7 @@ html[data-fl-facebook-hide-gaming-tab] a[aria-label="Gaming"] {
 /* 11. hide_groups_discover */
 html[data-fl-facebook-hide-groups-discover] [aria-label*="Suggested groups" i]:not([data-fl-placeholder-host="true"]),
 html[data-fl-facebook-hide-groups-discover] [data-pagelet*="GroupDiscover" i]:not([data-fl-placeholder-host="true"]),
+html[data-fl-facebook-hide-groups-discover] a[href*="/groups/discover"],
 html[data-fl-facebook-hide-groups-discover] [data-fl-fb-groups-discover="true"]:not([data-fl-placeholder-host="true"]) {
   display: none !important;
 }

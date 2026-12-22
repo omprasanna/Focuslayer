@@ -37,6 +37,7 @@ function isInternalElement(node: Node): boolean {
   const el = node as Element;
   if (el.getAttribute(PLACEHOLDER_BANNER_ATTR) === 'true') return true;
   if (el.tagName === 'STYLE' && el.id.startsWith('focuslayer-')) return true;
+  if (el.tagName.toLowerCase().startsWith('focuslayer-')) return true;
   return false;
 }
 

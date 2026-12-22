@@ -44,7 +44,8 @@ describe('tiktokAdapter', () => {
       const covered =
         tiktokCss.includes(attr) ||
         routeRuleKeys.has(def.ruleKey) ||
-        def.ruleKey === 'stop_feed_autoplay_loop';
+        def.ruleKey === 'stop_feed_autoplay_loop' ||
+        def.ruleKey === 'block_entire_site';
       expect(covered, `Missing TikTok mapping for ${def.ruleKey}`).toBe(true);
     }
 

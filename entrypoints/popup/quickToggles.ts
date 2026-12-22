@@ -71,6 +71,11 @@ export const PLATFORM_QUICK_TOGGLES: Readonly<
 > = {
   youtube: [
     {
+      id: 'yt-block-site',
+      label: 'Block Entire Website',
+      ruleKeys: ['block_entire_site'],
+    },
+    {
       id: 'yt-shorts',
       label: 'Hide Shorts',
       ruleKeys: [
@@ -100,6 +105,11 @@ export const PLATFORM_QUICK_TOGGLES: Readonly<
     },
   ],
   facebook: [
+    {
+      id: 'fb-block-site',
+      label: 'Block Entire Website',
+      ruleKeys: ['block_entire_site'],
+    },
     {
       id: 'fb-reels',
       label: 'Hide Reels',
@@ -138,6 +148,11 @@ export const PLATFORM_QUICK_TOGGLES: Readonly<
   ],
   instagram: [
     {
+      id: 'ig-block-site',
+      label: 'Block Entire Website',
+      ruleKeys: ['block_entire_site'],
+    },
+    {
       id: 'ig-reels',
       label: 'Hide Reels',
       ruleKeys: [
@@ -169,6 +184,11 @@ export const PLATFORM_QUICK_TOGGLES: Readonly<
     },
   ],
   x: [
+    {
+      id: 'x-block-site',
+      label: 'Block Entire Website',
+      ruleKeys: ['block_entire_site'],
+    },
     {
       id: 'x-for-you',
       label: 'Hide For You Tab',
@@ -202,6 +222,11 @@ export const PLATFORM_QUICK_TOGGLES: Readonly<
   ],
   reddit: [
     {
+      id: 'rd-block-site',
+      label: 'Block Entire Website',
+      ruleKeys: ['block_entire_site'],
+    },
+    {
       id: 'rd-home',
       label: 'Hide Home Recommendations',
       ruleKeys: ['hide_home_feed', 'hide_recommended_communities'],
@@ -228,6 +253,11 @@ export const PLATFORM_QUICK_TOGGLES: Readonly<
     },
   ],
   linkedin: [
+    {
+      id: 'li-block-site',
+      label: 'Block Entire Website',
+      ruleKeys: ['block_entire_site'],
+    },
     {
       id: 'li-feed',
       label: 'Hide News Feed',
@@ -259,6 +289,11 @@ export const PLATFORM_QUICK_TOGGLES: Readonly<
     },
   ],
   tiktok: [
+    {
+      id: 'tt-block-site',
+      label: 'Block Entire Website',
+      ruleKeys: ['block_entire_site'],
+    },
     {
       id: 'tt-for-you',
       label: 'Hide For You Feed',

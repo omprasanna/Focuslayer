@@ -503,7 +503,7 @@ export function ProfilesTab({
               profile: userModeProfile,
               title: 'User Mode (Focus)',
               description:
-                'Strips algorithmic feeds, short-form video, comments, and vanity metrics across all 7 sites.',
+                'Strips algorithmic feeds, short-form video, comments, and vanity metrics across all 7 sites, and enables the Intentionality Prompt.',
             },
             {
               profile: creatorModeProfile,

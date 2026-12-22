@@ -27,6 +27,8 @@ html[data-fl-instagram-hide-stories-tray] div[role="menu"][aria-label*="Stories"
 
 /* 5. hide_home_feed (preserves /direct/* DMs, Create/Post, Profile, and Insights) */
 html[data-fl-instagram-route="home"][data-fl-instagram-hide-home-feed] main[role="main"] article,
+html[data-fl-instagram-route="home"][data-fl-instagram-hide-home-feed] main article,
+html[data-fl-instagram-route="home"][data-fl-instagram-hide-home-feed] [role="main"] article,
 html[data-fl-instagram-route="home"][data-fl-instagram-hide-home-feed] main[role="main"] [role="feed"] {
   display: none !important;
 }
@@ -41,7 +43,16 @@ html[data-fl-instagram-hide-explore-nav] a[href="/explore"] {
 /* 7. hide_explore_grid */
 html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] main[role="main"] a[href*="/p/"],
 html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] main[role="main"] a[href*="/reel/"],
-html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] [data-testid="explore-grid"] {
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] main a[href*="/p/"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] main a[href*="/reel/"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] main a[href*="/reels/"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] [role="main"] a[href*="/p/"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] [role="main"] a[href*="/reel/"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] [role="main"] a[href*="/reels/"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] main div:has(> a[href*="/p/"], > a[href*="/reel/"], > a[href*="/reels/"]):not(:has(input)),
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] [role="main"] div:has(> a[href*="/p/"], > a[href*="/reel/"], > a[href*="/reels/"]):not(:has(input)),
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] [data-testid="explore-grid"],
+html[data-fl-instagram-route="explore"][data-fl-instagram-hide-explore-grid] [data-fl-ig-explore-grid="true"] {
   display: none !important;
 }
 
@@ -58,21 +69,33 @@ html[data-fl-instagram-hide-suggested-accounts] [data-fl-ig-suggested-accounts="
 /* 10. hide_like_counts */
 html[data-fl-instagram-hide-like-counts] section a[href$="/liked_by/"],
 html[data-fl-instagram-hide-like-counts] a[href$="/liked_by/"] span,
-html[data-fl-instagram-hide-like-counts] [data-testid="like-count"] {
+html[data-fl-instagram-hide-like-counts] a[href*="/liked_by/"],
+html[data-fl-instagram-hide-like-counts] [data-testid="like-count"],
+html[data-fl-instagram-hide-like-counts] [data-fl-ig-like-count="true"] {
   display: none !important;
 }
 
 /* 11. hide_follower_counts */
 html[data-fl-instagram-hide-follower-counts] header a[href$="/followers/"] span,
 html[data-fl-instagram-hide-follower-counts] header a[href$="/following/"] span,
-html[data-fl-instagram-hide-follower-counts] [data-testid="follower-count"] {
+html[data-fl-instagram-hide-follower-counts] header a[href*="/followers/"],
+html[data-fl-instagram-hide-follower-counts] header a[href*="/following/"],
+html[data-fl-instagram-hide-follower-counts] main a[href*="/followers/"],
+html[data-fl-instagram-hide-follower-counts] main a[href*="/following/"],
+html[data-fl-instagram-hide-follower-counts] [data-testid="follower-count"],
+html[data-fl-instagram-hide-follower-counts] [data-fl-ig-follower-count="true"] {
   display: none !important;
 }
 
 /* 12. hide_comments */
 html[data-fl-instagram-hide-comments] article a[href$="/comments/"],
+html[data-fl-instagram-hide-comments] article a[href*="/comments/"],
 html[data-fl-instagram-hide-comments] ul[data-testid="post-comments"],
-html[data-fl-instagram-hide-comments] [data-testid="comments-section"] {
+html[data-fl-instagram-hide-comments] [data-testid="comments-section"],
+html[data-fl-instagram-hide-comments] form:has(textarea[aria-label*="comment" i]),
+html[data-fl-instagram-hide-comments] form:has(textarea[placeholder*="comment" i]),
+html[data-fl-instagram-hide-comments] form:has(input[placeholder*="comment" i]),
+html[data-fl-instagram-hide-comments] [data-fl-ig-comments="true"] {
   display: none !important;
 }
 

@@ -121,6 +121,7 @@ function buildProfile(options: {
  * discovery rails, and upsells.
  */
 const CREATOR_PRESERVED_RULES = new Set<string>([
+  'block_entire_site',
   'hide_comments',
   'hide_live_chat',
   'hide_messaging_overlay',
@@ -171,7 +172,7 @@ const JUST_THE_VIDEO_ENABLED: Partial<Record<PlatformId, readonly string[]>> = {
 export function createBuiltInProfiles(
   timestamp: string = new Date().toISOString(),
 ): Record<string, ContextProfile> {
-  // 1. Safe Defaults — all 110 platform switches and modifiers OFF on fresh install
+  // 1. Safe Defaults — all 117 platform switches and modifiers OFF on fresh install
   const defaultProfile = buildProfile({
     id: BUILT_IN_PROFILE_IDS.DEFAULT,
     name: 'Safe Defaults',
@@ -187,7 +188,7 @@ export function createBuiltInProfiles(
     baseMode: 'USER',
     visualModifiers: { stopAutoplay: true },
     defaultRedirects: DEFAULT_REDIRECT_TARGETS_USER,
-    rules: buildRulesFromPredicate(() => true),
+    rules: buildRulesFromPredicate((_platform, ruleKey) => ruleKey !== 'block_entire_site'),
     timestamp,
   });
 

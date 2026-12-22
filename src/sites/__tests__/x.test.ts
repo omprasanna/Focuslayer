@@ -45,7 +45,10 @@ describe('xAdapter', () => {
     );
     for (const def of PLATFORM_SWITCHES.x) {
       const attr = `data-${def.cssKey}`;
-      const covered = xCss.includes(attr) || routeRuleKeys.has(def.ruleKey);
+      const covered =
+        xCss.includes(attr) ||
+        routeRuleKeys.has(def.ruleKey) ||
+        def.ruleKey === 'block_entire_site';
       expect(covered, `Missing X mapping for ${def.ruleKey}`).toBe(true);
     }
 

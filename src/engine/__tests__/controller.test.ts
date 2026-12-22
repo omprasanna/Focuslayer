@@ -70,32 +70,48 @@ describe('contentEngine live toggling integration', () => {
     await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
     const activeState = await store.getEffectiveState();
     await broadcastToRuntime('STATE_UPDATED', { effectiveState: activeState });
-    await wait(60);
 
-    expect(
-      document.documentElement.hasAttribute('data-fl-youtube-hide-shorts-home'),
-    ).toBe(true);
-    expect(isCollapsedPlaceholder(shelf)).toBe(true);
-    expect(pauseSpy).toHaveBeenCalled();
-    expect(video.muted).toBe(true);
+    await vi.waitFor(
+      () => {
+        expect(
+          document.documentElement.hasAttribute(
+            'data-fl-youtube-hide-shorts-home',
+          ),
+        ).toBe(true);
+        expect(isCollapsedPlaceholder(shelf)).toBe(true);
+        expect(pauseSpy).toHaveBeenCalled();
+        expect(video.muted).toBe(true);
+      },
+      { timeout: 1000, interval: 15 },
+    );
 
     // Toggle back to Safe Defaults via storage write (fires storage.onChanged)
     await store.activateProfile(BUILT_IN_PROFILE_IDS.DEFAULT);
-    await wait(80);
 
-    expect(
-      document.documentElement.hasAttribute('data-fl-youtube-hide-shorts-home'),
-    ).toBe(false);
-    expect(isCollapsedPlaceholder(shelf)).toBe(false);
-    expect(video.muted).toBe(false);
+    await vi.waitFor(
+      () => {
+        expect(
+          document.documentElement.hasAttribute(
+            'data-fl-youtube-hide-shorts-home',
+          ),
+        ).toBe(false);
+        expect(isCollapsedPlaceholder(shelf)).toBe(false);
+        expect(video.muted).toBe(false);
+      },
+      { timeout: 1000, interval: 15 },
+    );
 
     // Flushing on destroy sends buffered hidden-Shorts analytics
     engine.destroy();
     engine = null;
-    await wait(20);
-    expect(sendAnalyticsBatch).toHaveBeenCalledWith([
-      { platform: 'youtube', contentType: 'shorts', count: 1 },
-    ]);
+    await vi.waitFor(
+      () => {
+        expect(sendAnalyticsBatch).toHaveBeenCalledWith([
+          { platform: 'youtube', contentType: 'shorts', count: 1 },
+        ]);
+      },
+      { timeout: 1000, interval: 15 },
+    );
   });
 
   it('silences non-placeholder media targets, counts once, and releases when toggled OFF', async () => {
@@ -139,14 +155,18 @@ describe('contentEngine live toggling integration', () => {
     await store.activateProfile(BUILT_IN_PROFILE_IDS.USER_MODE);
     const activeState = await store.getEffectiveState();
     engine.applyState(activeState);
-    await wait(50);
 
-    expect(video.muted).toBe(true);
-    expect(video.dataset.flMediaGuarded).toBe('true');
+    await vi.waitFor(
+      () => {
+        expect(video.muted).toBe(true);
+        expect(video.dataset.flMediaGuarded).toBe('true');
+      },
+      { timeout: 1000, interval: 15 },
+    );
 
     // Triggering another full scan must not double-count the card
     engine.applyState(activeState);
-    await wait(50);
+    await wait(80);
 
     // Toggle OFF releases the guarded media
     await store.activateProfile(BUILT_IN_PROFILE_IDS.DEFAULT);
@@ -157,10 +177,14 @@ describe('contentEngine live toggling integration', () => {
 
     engine.destroy();
     engine = null;
-    await wait(20);
-    expect(sendAnalyticsBatch).toHaveBeenCalledWith([
-      { platform: 'youtube', contentType: 'shorts', count: 1 },
-    ]);
+    await vi.waitFor(
+      () => {
+        expect(sendAnalyticsBatch).toHaveBeenCalledWith([
+          { platform: 'youtube', contentType: 'shorts', count: 1 },
+        ]);
+      },
+      { timeout: 1000, interval: 15 },
+    );
   });
 
   it('ignores fl:limits storage ticks and prevents stale initial state from overwriting newer broadcasts', async () => {
@@ -244,9 +268,12 @@ describe('contentEngine live toggling integration', () => {
       throttleMs: 10,
     });
     await engine.start();
-    await wait(40);
-
-    expect(video.muted).toBe(true);
+    await vi.waitFor(
+      () => {
+        expect(video.muted).toBe(true);
+      },
+      { timeout: 1000, interval: 15 },
+    );
 
     // Pause FocusLayer -> zapped media must be unmuted & mutations must not re-apply state
     await store.setPaused(true);

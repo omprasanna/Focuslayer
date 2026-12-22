@@ -288,6 +288,10 @@ export function createContentEngine(options: ContentEngineOptions) {
     }
   }
 
+  function isSiteBlocked(state: EffectiveState): boolean {
+    return resolveRuleValue(state.rules, adapter.platform, 'block_entire_site');
+  }
+
   function isDailyLimitExceeded(state: EffectiveState): boolean {
     if (limitForcedMinutes !== null) return true;
     const entry = state.limits[adapter.platform];
@@ -325,6 +329,11 @@ export function createContentEngine(options: ContentEngineOptions) {
     }
 
     unmountLimitOverlay();
+
+    if (isSiteBlocked(currentState ?? state)) {
+      unmountIntentionality();
+      return;
+    }
 
     const sessionState = getIntentSessionState();
     const shouldRestoreBreak = sessionState.mode === 'break';
@@ -437,6 +446,11 @@ export function createContentEngine(options: ContentEngineOptions) {
 
     const activeHiddenSelectors: string[] = [];
     let deadline = performance.now() + ELEMENT_CHUNK_BUDGET_MS;
+
+    if (isSiteBlocked(stateSnapshot)) {
+      mediaGuard.silenceMediaInContainer(doc);
+      return;
+    }
 
     for (const target of adapter.domTargets) {
       if (destroyed || currentState !== stateSnapshot) return;
@@ -671,6 +685,7 @@ export function createContentEngine(options: ContentEngineOptions) {
     currentExemptRules = nextExemptRules;
 
     // Restore placeholders & release media for any rule toggled OFF live
+    let siteBlockDisabled = false;
     if (currentState) {
       const prevRules = currentState.rules[adapter.platform];
       const nextRules = nextState.rules[adapter.platform];
@@ -683,6 +698,10 @@ export function createContentEngine(options: ContentEngineOptions) {
           restorePlaceholdersByRule(ruleKey, doc, mediaGuard);
           releaseNonPlaceholderRule(ruleKey);
           clearCountedByRule(ruleKey, doc);
+          if (ruleKey === 'block_entire_site') {
+            mediaGuard.releaseAll();
+            siteBlockDisabled = true;
+          }
           adapter.onRuleDisabled?.({ doc, ruleKey });
         }
       }
@@ -692,6 +711,15 @@ export function createContentEngine(options: ContentEngineOptions) {
 
     // 1. Synchronous CSS class / attribute toggle on <html>
     cssManager.applyState(nextState);
+
+    const siteBlocked = isSiteBlocked(nextState);
+    if (siteBlocked) {
+      mediaGuard.silenceMediaInContainer(doc);
+    } else if (siteBlockDisabled) {
+      for (const el of doc.querySelectorAll('[data-fl-placeholder-host="true"]')) {
+        mediaGuard.silenceMediaInContainer(el);
+      }
+    }
 
     // 2. Sync adapter route/state attributes
     adapter.onStateApplied?.({ doc, win, state: nextState });
@@ -715,8 +743,16 @@ export function createContentEngine(options: ContentEngineOptions) {
       },
     });
 
-    // 5. Re-evaluate active route against updated redirect rules
-    spaRouter.updateState(nextState);
+    // 5. Re-evaluate active route against updated redirect rules (skip while site is blanked)
+    spaRouter.updateState(
+      siteBlocked
+        ? {
+            ...nextState,
+            defaultRedirects: {},
+            rules: createAllOffPlatformRules(),
+          }
+        : nextState,
+    );
 
     // 6. Sync Shadow DOM guardrail overlays
     syncOverlays(nextRawState);

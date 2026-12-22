@@ -62,10 +62,11 @@ export const GLOBAL_SWITCHES: readonly SwitchDefinition[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// YouTube (20 switches)
+// YouTube (21 switches)
 // ---------------------------------------------------------------------------
 
 const YOUTUBE_SWITCHES: readonly SwitchDefinition[] = [
+  createSwitch('youtube', 'block_entire_site', 'feeds', 'Block entire website', 'Totally blocks YouTube with a blank white screen and silences all media.'),
   createSwitch('youtube', 'hide_shorts_home', 'short_form', 'Hide Shorts on Home', 'Hides Shorts shelves and cards from the YouTube home feed.'),
   createSwitch('youtube', 'hide_shorts_subscriptions', 'short_form', 'Hide Shorts in Subscriptions', 'Hides Shorts shelves and items from the Subscriptions feed.'),
   createSwitch('youtube', 'hide_shorts_search', 'short_form', 'Hide Shorts in Search', 'Removes Shorts shelves and vertical video blocks from search results.'),
@@ -89,10 +90,11 @@ const YOUTUBE_SWITCHES: readonly SwitchDefinition[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Facebook (16 switches)
+// Facebook (17 switches)
 // ---------------------------------------------------------------------------
 
 const FACEBOOK_SWITCHES: readonly SwitchDefinition[] = [
+  createSwitch('facebook', 'block_entire_site', 'feeds', 'Block entire website', 'Totally blocks Facebook with a blank white screen and silences all media.'),
   createSwitch('facebook', 'hide_reels_feed', 'short_form', 'Hide Reels in feed', 'Hides Reels carousels and short-form video cards from the feed.'),
   createSwitch('facebook', 'hide_reels_nav', 'short_form', 'Hide Reels navigation', 'Removes Reels shortcuts from top and side navigation menus.'),
   createSwitch('facebook', 'hide_stories_tray', 'short_form', 'Hide Stories tray', 'Hides the horizontal Stories tray above the feed.'),
@@ -112,10 +114,11 @@ const FACEBOOK_SWITCHES: readonly SwitchDefinition[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Instagram (15 switches)
+// Instagram (16 switches)
 // ---------------------------------------------------------------------------
 
 const INSTAGRAM_SWITCHES: readonly SwitchDefinition[] = [
+  createSwitch('instagram', 'block_entire_site', 'feeds', 'Block entire website', 'Totally blocks Instagram with a blank white screen and silences all media.'),
   createSwitch('instagram', 'hide_reels_nav', 'short_form', 'Hide Reels nav link', 'Removes the Reels link from the primary navigation bar.'),
   createSwitch('instagram', 'hide_reels_feed', 'short_form', 'Hide Reels in feed', 'Hides Reels cards inserted into the home feed.'),
   createSwitch('instagram', 'hide_reels_profile_tab', 'short_form', 'Hide Reels profile tab', 'Hides the Reels tab when viewing profiles.'),
@@ -134,10 +137,11 @@ const INSTAGRAM_SWITCHES: readonly SwitchDefinition[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// X / Twitter (16 switches)
+// X / Twitter (17 switches)
 // ---------------------------------------------------------------------------
 
 const X_SWITCHES: readonly SwitchDefinition[] = [
+  createSwitch('x', 'block_entire_site', 'feeds', 'Block entire website', 'Totally blocks X with a blank white screen and silences all media.'),
   createSwitch('x', 'hide_for_you_tab', 'feeds', 'Hide For You tab', 'Hides the algorithmic "For you" home timeline tab.'),
   createSwitch('x', 'hide_home_timeline', 'feeds', 'Hide Home timeline', 'Hides the entire home feed timeline while preserving Search, Compose, and DMs.'),
   createSwitch('x', 'hide_trending', 'recommendations', 'Hide Trending / What\'s happening', 'Hides the Trending and "What\'s happening" sidebar widget.'),
@@ -157,10 +161,11 @@ const X_SWITCHES: readonly SwitchDefinition[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Reddit (16 switches)
+// Reddit (17 switches)
 // ---------------------------------------------------------------------------
 
 const REDDIT_SWITCHES: readonly SwitchDefinition[] = [
+  createSwitch('reddit', 'block_entire_site', 'feeds', 'Block entire website', 'Totally blocks Reddit with a blank white screen and silences all media.'),
   createSwitch('reddit', 'hide_home_feed', 'feeds', 'Hide Home feed', 'Hides the algorithmic Home feed while keeping direct subreddits and search usable.'),
   createSwitch('reddit', 'hide_popular_feed', 'feeds', 'Hide Popular feed', 'Hides /r/popular links and feed content.'),
   createSwitch('reddit', 'hide_all_feed', 'feeds', 'Hide All feed', 'Hides /r/all links and feed content.'),
@@ -180,10 +185,11 @@ const REDDIT_SWITCHES: readonly SwitchDefinition[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// LinkedIn (14 switches)
+// LinkedIn (15 switches)
 // ---------------------------------------------------------------------------
 
 const LINKEDIN_SWITCHES: readonly SwitchDefinition[] = [
+  createSwitch('linkedin', 'block_entire_site', 'feeds', 'Block entire website', 'Totally blocks LinkedIn with a blank white screen and silences all media.'),
   createSwitch('linkedin', 'hide_news_feed', 'feeds', 'Hide News Feed', 'Hides the main LinkedIn feed while preserving Jobs, Messaging, Notifications, and Search.'),
   createSwitch('linkedin', 'hide_feed_sort_algorithmic', 'feeds', 'Hide Top sort prompt', 'Hides the algorithmic "Top" feed sort toggle banner.'),
   createSwitch('linkedin', 'hide_suggested_posts', 'recommendations', 'Hide Suggested posts', 'Hides "Suggested" and recommended network posts in the feed.'),
@@ -201,10 +207,11 @@ const LINKEDIN_SWITCHES: readonly SwitchDefinition[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// TikTok Web (13 switches)
+// TikTok Web (14 switches)
 // ---------------------------------------------------------------------------
 
 const TIKTOK_SWITCHES: readonly SwitchDefinition[] = [
+  createSwitch('tiktok', 'block_entire_site', 'feeds', 'Block entire website', 'Totally blocks TikTok Web with a blank white screen and silences all media.'),
   createSwitch('tiktok', 'hide_for_you_feed', 'short_form', 'Hide For You feed', 'Hides the algorithmic For You infinite-scroll feed.'),
   createSwitch('tiktok', 'hide_explore_feed', 'recommendations', 'Hide Explore feed', 'Hides the Explore discovery grid and navigation link.'),
   createSwitch('tiktok', 'hide_following_feed', 'feeds', 'Hide Following feed', 'Hides the Following scrolling feed while preserving direct links and search.'),

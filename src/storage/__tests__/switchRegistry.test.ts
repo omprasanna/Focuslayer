@@ -13,9 +13,9 @@ import {
 } from '../switchRegistry.ts';
 
 describe('switchRegistry', () => {
-  it('defines at least 100 granular switches (113 total)', () => {
+  it('defines at least 100 granular switches (120 total)', () => {
     expect(SWITCH_REGISTRY.length).toBeGreaterThanOrEqual(100);
-    expect(SWITCH_REGISTRY.length).toBe(113);
+    expect(SWITCH_REGISTRY.length).toBe(120);
     expect(GLOBAL_SWITCHES.length).toBe(3);
   });
 

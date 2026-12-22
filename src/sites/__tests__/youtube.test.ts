@@ -51,7 +51,8 @@ describe('youtubeAdapter', () => {
       const covered =
         youtubeCss.includes(attr) ||
         routeRuleKeys.has(def.ruleKey) ||
-        targetRuleKeys.has(def.ruleKey);
+        targetRuleKeys.has(def.ruleKey) ||
+        def.ruleKey === 'block_entire_site';
       expect(covered, `Missing YouTube mapping for ${def.ruleKey}`).toBe(true);
     }
 

@@ -17,6 +17,22 @@ export interface CssManagerOptions {
 }
 
 const BASE_ENGINE_CSS = `
+/* Total website block (blank white screen) */
+html[data-fl-block-entire-site="true"] {
+  background: #ffffff !important;
+  overflow: hidden !important;
+}
+
+html[data-fl-block-entire-site="true"] body {
+  background: #ffffff !important;
+  overflow: hidden !important;
+}
+
+html[data-fl-block-entire-site="true"] body > :not(focuslayer-limit-overlay) {
+  display: none !important;
+  visibility: hidden !important;
+}
+
 /* Cross-platform visual modifiers */
 html[data-fl-global-grayscale-mode] {
   filter: grayscale(100%) !important;
@@ -149,6 +165,16 @@ export function createCssManager(options: CssManagerOptions) {
         appliedKeys.add(nextKey);
       }
     }
+
+    // Sync unified blank-screen website block attribute for BASE_ENGINE_CSS
+    const blockSiteKey = `fl-${platform}-block-entire-site`;
+    if (nextKeys.has(blockSiteKey)) {
+      if (root.getAttribute('data-fl-block-entire-site') !== 'true') {
+        root.setAttribute('data-fl-block-entire-site', 'true');
+      }
+    } else if (root.hasAttribute('data-fl-block-entire-site')) {
+      root.removeAttribute('data-fl-block-entire-site');
+    }
   }
 
   function writeSessionCache(snapshot: CssCacheSnapshot): void {
@@ -250,6 +276,7 @@ export function createCssManager(options: CssManagerOptions) {
       root.removeAttribute('data-fl-active');
       root.removeAttribute('data-fl-platform');
       root.removeAttribute('data-fl-mode');
+      root.removeAttribute('data-fl-block-entire-site');
     }
     appliedKeys.clear();
     currentMode = null;
