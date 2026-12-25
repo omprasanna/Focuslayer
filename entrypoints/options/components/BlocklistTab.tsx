@@ -3,6 +3,8 @@ import {
   ArrowRight,
   Globe,
   Image as ImageIcon,
+  KeyRound,
+  Lock,
   Pencil,
   Plus,
   ShieldBan,
@@ -17,6 +19,7 @@ import {
   PresetArtworkSvg,
 } from '../../../src/components/BlockedPageVisual.tsx';
 import { Switch } from '../../../src/components/Switch.tsx';
+import { sha256Hex } from '../../../src/utils/crypto.ts';
 import {
   SafeHttpsImageUrlSchema,
   SafeImageDataUrlSchema,
@@ -25,6 +28,8 @@ import {
   type BlockedPagePresetId,
   type CustomBlockEntry,
   type DomainExceptionEntry,
+  type SiteAccessConfig,
+  type TempSiteUnlock,
 } from '../../../src/types/index.ts';
 import {
   normalizeDomainInput,
@@ -35,11 +40,22 @@ export interface BlocklistTabProps {
   blocklist: readonly CustomBlockEntry[];
   domainExceptions: readonly DomainExceptionEntry[];
   blockedPageAppearance: BlockedPageAppearance;
+  siteAccess: SiteAccessConfig;
+  frictionPinConfigured: boolean;
+  tempSiteUnlocks: readonly TempSiteUnlock[];
   onSaveBlocklist: (next: CustomBlockEntry[]) => Promise<boolean>;
   onSaveDomainExceptions: (next: DomainExceptionEntry[]) => Promise<boolean>;
   onUpdateBlockedPageAppearance: (
     next: BlockedPageAppearance,
   ) => Promise<boolean>;
+  onUpdateSiteAccess: (patch: {
+    enabled?: boolean;
+    passwordHash?: string | null;
+    useFrictionPinFallback?: boolean;
+    defaultUnlockMinutes?: number;
+    allowedDurations?: number[];
+  }) => Promise<boolean>;
+  onRevokeSiteUnlock: (domain: string, pathPrefix?: string) => Promise<boolean>;
 }
 
 const IMAGE_MODE_OPTIONS: ReadonlyArray<{
@@ -124,9 +140,14 @@ export function BlocklistTab({
   blocklist,
   domainExceptions,
   blockedPageAppearance,
+  siteAccess,
+  frictionPinConfigured,
+  tempSiteUnlocks,
   onSaveBlocklist,
   onSaveDomainExceptions,
   onUpdateBlockedPageAppearance,
+  onUpdateSiteAccess,
+  onRevokeSiteUnlock,
 }: BlocklistTabProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const [imageUrlInput, setImageUrlInput] = useState(
@@ -139,6 +160,9 @@ export function BlocklistTab({
     blockedPageAppearance.customMessage,
   );
   const [appearanceError, setAppearanceError] = useState<string | null>(null);
+  const [newSitePassword, setNewSitePassword] = useState('');
+  const [confirmSitePassword, setConfirmSitePassword] = useState('');
+  const [siteAccessError, setSiteAccessError] = useState<string | null>(null);
 
   useEffect(() => {
     setImageUrlInput(blockedPageAppearance.customImageUrl ?? '');
@@ -406,6 +430,25 @@ export function BlocklistTab({
       customHeadline: headlineInput.trim().slice(0, 120),
       customMessage: messageInput.trim().slice(0, 240),
     });
+  };
+
+  const handleSaveSitePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    setSiteAccessError(null);
+    if (newSitePassword.length < 4) {
+      setSiteAccessError('Password must be at least 4 characters long.');
+      return;
+    }
+    if (newSitePassword !== confirmSitePassword) {
+      setSiteAccessError('Passwords do not match.');
+      return;
+    }
+    const passwordHash = await sha256Hex(newSitePassword);
+    const ok = await onUpdateSiteAccess({ passwordHash });
+    if (ok) {
+      setNewSitePassword('');
+      setConfirmSitePassword('');
+    }
   };
 
   return (
@@ -1290,6 +1333,256 @@ export function BlocklistTab({
               ) : null}
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Section 4: Password-Protected Website Access */}
+      <section
+        aria-labelledby="fl-site-access-heading"
+        className="overflow-hidden rounded-lg border"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div
+          className="flex items-center justify-between border-b px-4 py-3"
+          style={{
+            backgroundColor: 'var(--fl-surface-low)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <KeyRound
+              className="h-4 w-4"
+              style={{ color: 'var(--fl-accent)' }}
+              aria-hidden="true"
+            />
+            <h2
+              id="fl-site-access-heading"
+              className="text-sm font-semibold"
+            >
+              Password-Protected Website Access
+            </h2>
+          </div>
+          <Switch
+            checked={siteAccess.enabled}
+            aria-label="Enable On-Page Password Gate"
+            onChange={(next) => void onUpdateSiteAccess({ enabled: next })}
+          />
+        </div>
+
+        <div className="flex flex-col gap-4 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
+              Require a password or PIN right on blocked websites to grant a
+              timed temporary unlock. Auto re-locks when time expires.
+            </p>
+            <span
+              className="rounded border px-2 py-0.5 text-[11px] font-medium"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color:
+                  siteAccess.passwordHash ||
+                  (siteAccess.useFrictionPinFallback && frictionPinConfigured)
+                    ? 'var(--fl-accent)'
+                    : 'var(--fl-warning)',
+              }}
+            >
+              {siteAccess.passwordHash
+                ? 'Dedicated password set'
+                : siteAccess.useFrictionPinFallback && frictionPinConfigured
+                  ? 'Using Friction Lock PIN'
+                  : 'Set a password or Friction Lock PIN'}
+            </span>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleSaveSitePassword(e)}
+            className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]"
+          >
+            <input
+              type="password"
+              name="newSitePassword"
+              value={newSitePassword}
+              onChange={(e) => setNewSitePassword(e.target.value)}
+              placeholder="New site-access password (min 4 chars)"
+              aria-label="New site-access password"
+              className="h-8 rounded-md border px-2.5 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            />
+            <input
+              type="password"
+              name="confirmSitePassword"
+              value={confirmSitePassword}
+              onChange={(e) => setConfirmSitePassword(e.target.value)}
+              placeholder="Confirm password"
+              aria-label="Confirm site-access password"
+              className="h-8 rounded-md border px-2.5 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            />
+            <button
+              type="submit"
+              className="h-8 cursor-pointer rounded-md px-3 text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--fl-segment-active-bg)',
+                color: 'var(--fl-segment-active-text)',
+              }}
+            >
+              Save Password
+            </button>
+          </form>
+
+          {siteAccess.passwordHash ? (
+            <div>
+              <button
+                type="button"
+                onClick={() => void onUpdateSiteAccess({ passwordHash: null })}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded border px-2 text-[11px]"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text-muted)',
+                }}
+              >
+                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                Remove dedicated password
+              </button>
+            </div>
+          ) : null}
+
+          {siteAccessError ? (
+            <p
+              role="alert"
+              className="rounded-md border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-danger-subtle)',
+                borderColor: 'var(--fl-danger-border)',
+                color: 'var(--fl-danger)',
+              }}
+            >
+              {siteAccessError}
+            </p>
+          ) : null}
+
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 border-t pt-3"
+            style={{ borderColor: 'var(--fl-border)' }}
+          >
+            <span className="text-xs">
+              Use Friction Lock PIN as fallback when no dedicated password is set
+            </span>
+            <Switch
+              checked={siteAccess.useFrictionPinFallback}
+              aria-label="Use Friction Lock PIN as fallback"
+              onChange={(next) =>
+                void onUpdateSiteAccess({ useFrictionPinFallback: next })
+              }
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs">Default temporary unlock duration</span>
+            <div className="flex items-center gap-1.5">
+              {[5, 15, 30, 60].map((mins) => {
+                const selected = siteAccess.defaultUnlockMinutes === mins;
+                return (
+                  <button
+                    key={mins}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() =>
+                      void onUpdateSiteAccess({ defaultUnlockMinutes: mins })
+                    }
+                    className="h-7 cursor-pointer rounded border px-2.5 font-mono text-[11px] font-medium"
+                    style={
+                      selected
+                        ? {
+                            backgroundColor: 'var(--fl-segment-active-bg)',
+                            borderColor: 'var(--fl-segment-active-bg)',
+                            color: 'var(--fl-segment-active-text)',
+                          }
+                        : {
+                            backgroundColor: 'var(--fl-surface-elevated)',
+                            borderColor: 'var(--fl-border)',
+                            color: 'var(--fl-text-muted)',
+                          }
+                    }
+                  >
+                    {mins}m
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {tempSiteUnlocks.length > 0 ? (
+            <div
+              className="flex flex-col gap-2 border-t pt-3"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Active Temporary Unlocks</span>
+              </div>
+              <ul className="divide-y rounded-md border" style={{ borderColor: 'var(--fl-border)' }}>
+                {tempSiteUnlocks.map((unlock) => {
+                  const target = unlock.pathPrefix
+                    ? `${unlock.domain}${unlock.pathPrefix}`
+                    : unlock.domain;
+                  const minsLeft = Math.max(
+                    1,
+                    Math.ceil((unlock.expiresAt - Date.now()) / 60_000),
+                  );
+                  return (
+                    <li
+                      key={target}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                      style={{ borderColor: 'var(--fl-border)' }}
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-mono font-medium">
+                          {target}
+                        </span>
+                        <span
+                          className="shrink-0 text-[11px]"
+                          style={{ color: 'var(--fl-text-muted)' }}
+                        >
+                          {minsLeft}m left
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onRevokeSiteUnlock(
+                            unlock.domain,
+                            unlock.pathPrefix,
+                          )
+                        }
+                        className="h-7 shrink-0 cursor-pointer rounded border px-2.5 text-[11px] font-medium"
+                        style={{
+                          backgroundColor: 'var(--fl-surface-elevated)',
+                          borderColor: 'var(--fl-border)',
+                          color: 'var(--fl-text-secondary)',
+                        }}
+                      >
+                        Re-lock Now
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
         </div>
       </section>
     </div>

@@ -181,4 +181,29 @@ describe('domainMatcher', () => {
       evaluateCustomBlockForUrl('https://espn.com/', blocklist, exceptions, true),
     ).toEqual({ blocked: false });
   });
+
+  it('bypasses custom block only while a temporary site unlock is active', () => {
+    const blocklist: CustomBlockEntry[] = [
+      makeBlock({ id: 'b-espn', domain: 'espn.com', redirectUrl: null }),
+    ];
+    const nowMs = Date.parse(NOW_ISO);
+    const activeUnlock = {
+      domain: 'espn.com',
+      unlockedAt: NOW_ISO,
+      expiresAt: nowMs + 60_000,
+    };
+    const expiredUnlock = {
+      domain: 'espn.com',
+      unlockedAt: NOW_ISO,
+      expiresAt: nowMs - 1000,
+    };
+
+    expect(
+      evaluateCustomBlockForUrl('https://nba.espn.com/', blocklist, [], false, [activeUnlock], nowMs),
+    ).toMatchObject({ blocked: false, tempUnlock: { domain: 'espn.com' } });
+
+    expect(
+      evaluateCustomBlockForUrl('https://nba.espn.com/', blocklist, [], false, [expiredUnlock], nowMs),
+    ).toMatchObject({ blocked: true, entry: { id: 'b-espn' } });
+  });
 });

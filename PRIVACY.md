@@ -21,6 +21,7 @@ FocusLayer stores your preferences and local-only statistics solely on your devi
   - Keyword muter filters, channel/account whitelist entries, Element Zapper CSS selectors, Custom Website Blocklist rules, external redirect URLs, and domain exceptions
   - Blocked-Page appearance settings (including optional locally uploaded images stored as base64 data URLs)
   - Optional Friction Lock settings, including a locally hashed (SHA-256) PIN if you choose to set one
+  - Optional Password-Protected Website Access settings, including a locally hashed (SHA-256) password and temporary unlock expiry timestamps
   - Rolling 12-week (84-day) local counts of hidden items and redirects displayed in your Reports tab
 - **`sessionStorage` (per tab, cleared when the tab closes):**
   - Cached CSS rule keys used to prevent flash of unstyled content (FOUC) at page load

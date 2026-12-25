@@ -218,6 +218,55 @@ export const BlockedPageAppearanceSchema = z.object({
 });
 export type BlockedPageAppearance = z.infer<typeof BlockedPageAppearanceSchema>;
 
+export const SiteAccessConfigSchema = z.object({
+  enabled: z.boolean(),
+  passwordHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i, 'Expected 64-character SHA-256 hex digest')
+    .nullable(),
+  useFrictionPinFallback: z.boolean(),
+  defaultUnlockMinutes: z.number().int().min(1).max(240),
+  allowedDurations: z
+    .array(z.number().int().min(1).max(240))
+    .min(1)
+    .max(6),
+});
+export type SiteAccessConfig = z.infer<typeof SiteAccessConfigSchema>;
+
+export const ExportedSiteAccessConfigSchema = z.strictObject({
+  enabled: z.boolean(),
+  useFrictionPinFallback: z.boolean(),
+  defaultUnlockMinutes: z.number().int().min(1).max(240),
+  allowedDurations: z
+    .array(z.number().int().min(1).max(240))
+    .min(1)
+    .max(6),
+});
+
+export const EffectiveSiteAccessSummarySchema = z.object({
+  enabled: z.boolean(),
+  hasPassword: z.boolean(),
+  defaultUnlockMinutes: z.number().int().min(1).max(240),
+  allowedDurations: z
+    .array(z.number().int().min(1).max(240))
+    .min(1)
+    .max(6),
+});
+export type EffectiveSiteAccessSummary = z.infer<
+  typeof EffectiveSiteAccessSummarySchema
+>;
+
+export const TempSiteUnlockSchema = z.object({
+  domain: z.string().min(1).max(253),
+  pathPrefix: z
+    .string()
+    .regex(/^\/(?!\/)/, 'Expected a path prefix starting with /')
+    .optional(),
+  unlockedAt: IsoDateTimeSchema,
+  expiresAt: z.number().int().nonnegative(),
+});
+export type TempSiteUnlock = z.infer<typeof TempSiteUnlockSchema>;
+
 export const GlobalSettingsSchema = z.object({
   schemaVersion: z.number().int().min(1),
   activeMode: AppModeSchema,
@@ -226,6 +275,7 @@ export const GlobalSettingsSchema = z.object({
   intentionality: IntentionalityConfigSchema,
   frictionLock: FrictionLockConfigSchema,
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
+  siteAccess: SiteAccessConfigSchema.optional(),
   updatedAt: IsoDateTimeSchema,
 });
 export type GlobalSettings = z.infer<typeof GlobalSettingsSchema>;
@@ -471,6 +521,8 @@ export const EffectiveStateSchema = z.object({
   limits: DailySiteLimitsMapSchema,
   intentionality: IntentionalityConfigSchema,
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
+  siteAccess: EffectiveSiteAccessSummarySchema.optional(),
+  tempSiteUnlocks: z.array(TempSiteUnlockSchema).optional(),
   isFrictionLocked: z.boolean(),
   unlockedUntil: z.number().int().nonnegative().nullable(),
 });
@@ -493,6 +545,7 @@ export const ExportedSettingsSchema = z.strictObject({
   intentionality: IntentionalityConfigSchema,
   frictionLock: ExportedFrictionLockSchema,
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
+  siteAccess: ExportedSiteAccessConfigSchema.optional(),
   updatedAt: IsoDateTimeSchema,
 });
 

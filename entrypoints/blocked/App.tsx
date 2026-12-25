@@ -1,13 +1,18 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, Lock, ShieldBan, Settings, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowLeft, KeyRound, Lock, ShieldBan, Settings, X } from 'lucide-react';
 import { browser } from 'wxt/browser';
 import { BlockedPageVisual } from '../../src/components/BlockedPageVisual.tsx';
+import { sendRequest } from '../../src/messaging/bus.ts';
 import { createDefaultBlockedPageAppearance } from '../../src/storage/defaults.ts';
 import { storageStore } from '../../src/storage/store.ts';
-import type { BlockedPageAppearance } from '../../src/types/index.ts';
+import type {
+  BlockedPageAppearance,
+  EffectiveSiteAccessSummary,
+} from '../../src/types/index.ts';
 
 interface BlockedPageInfo {
   domain: string;
+  hasDomain: boolean;
   pathPrefix: string | null;
   label: string | null;
   reason: string;
@@ -23,6 +28,7 @@ function readBlockedParams(): BlockedPageInfo {
   const rawLabel = (params.get('label') ?? '').trim();
   return {
     domain: rawDomain || 'This website',
+    hasDomain: rawDomain.length > 0,
     pathPrefix: rawPath || null,
     label: rawLabel || null,
     reason: params.get('reason') ?? 'blocklist',
@@ -37,6 +43,12 @@ export function BlockedApp() {
   const [appearance, setAppearance] = useState<BlockedPageAppearance>(() =>
     createDefaultBlockedPageAppearance(),
   );
+  const [siteAccess, setSiteAccess] =
+    useState<EffectiveSiteAccessSummary | null>(null);
+  const [unlockDuration, setUnlockDuration] = useState<number>(15);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,6 +60,10 @@ export function BlockedApp() {
         setAppearance(
           state.blockedPageAppearance ?? createDefaultBlockedPageAppearance(),
         );
+        if (state.siteAccess) {
+          setSiteAccess(state.siteAccess);
+          setUnlockDuration(state.siteAccess.defaultUnlockMinutes);
+        }
         if (info.ruleId && state.blocklist) {
           const matched = state.blocklist.find((e) => e.id === info.ruleId);
           if (matched?.label) {
@@ -102,6 +118,33 @@ export function BlockedApp() {
       } catch {
         // Ignore in non-browser environments.
       }
+    }
+  };
+
+  const handleUnlockSite = async (e: FormEvent) => {
+    e.preventDefault();
+    setUnlockError(null);
+    if (!unlockPassword.trim()) {
+      setUnlockError('Enter your password or PIN.');
+      return;
+    }
+    setUnlocking(true);
+    try {
+      const res = await sendRequest('UNLOCK_SITE_TEMPORARILY', {
+        domain: info.domain,
+        ...(info.pathPrefix ? { pathPrefix: info.pathPrefix } : {}),
+        password: unlockPassword,
+        durationMinutes: unlockDuration,
+      });
+      if (!res.ok) {
+        setUnlockError(res.message);
+        return;
+      }
+      window.location.replace(
+        `https://${res.data.unlock.domain}${res.data.unlock.pathPrefix ?? ''}`,
+      );
+    } finally {
+      setUnlocking(false);
     }
   };
 
@@ -186,6 +229,91 @@ export function BlockedApp() {
             </p>
           </div>
         </div>
+
+        {info.hasDomain && siteAccess?.enabled && siteAccess.hasPassword ? (
+          <form
+            onSubmit={(e) => void handleUnlockSite(e)}
+            data-fl-site-unlock-form="true"
+            className="mb-4 rounded-lg border p-3.5"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold">
+              <KeyRound className="h-3.5 w-3.5" style={{ color: 'var(--fl-accent)' }} aria-hidden="true" />
+              <span>Temporarily Unlock This Site</span>
+            </div>
+
+            <div className="mb-2.5 flex flex-wrap gap-1.5">
+              {siteAccess.allowedDurations.map((mins) => {
+                const selected = unlockDuration === mins;
+                return (
+                  <button
+                    key={mins}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setUnlockDuration(mins)}
+                    className="h-7 cursor-pointer rounded border px-2 font-mono text-[11px] font-medium"
+                    style={
+                      selected
+                        ? {
+                            backgroundColor: 'var(--fl-segment-active-bg)',
+                            borderColor: 'var(--fl-segment-active-bg)',
+                            color: 'var(--fl-segment-active-text)',
+                          }
+                        : {
+                            backgroundColor: 'var(--fl-surface)',
+                            borderColor: 'var(--fl-border)',
+                            color: 'var(--fl-text-muted)',
+                          }
+                    }
+                  >
+                    {mins}m
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                name="siteUnlockPassword"
+                value={unlockPassword}
+                onChange={(e) => setUnlockPassword(e.target.value)}
+                placeholder="Password or PIN"
+                aria-label="Password or PIN to unlock website"
+                className="h-8 min-w-0 flex-1 rounded-md border px-2.5 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+              <button
+                type="submit"
+                disabled={unlocking}
+                className="h-8 shrink-0 cursor-pointer rounded-md px-3 text-xs font-semibold disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--fl-accent)',
+                  color: '#ffffff',
+                }}
+              >
+                {unlocking ? 'Checking…' : 'Unlock Site'}
+              </button>
+            </div>
+
+            {unlockError ? (
+              <p
+                role="alert"
+                className="mt-2 text-xs"
+                style={{ color: 'var(--fl-danger)' }}
+              >
+                {unlockError}
+              </p>
+            ) : null}
+          </form>
+        ) : null}
 
         {isFrictionLocked ? (
           <div

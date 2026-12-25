@@ -1,5 +1,6 @@
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { browser, type Browser } from 'wxt/browser';
+import { BG_SITE_UNLOCKS_KEY } from '../background/constants.ts';
 import { onBroadcastEvent, sendRequest } from '../messaging/bus.ts';
 import type { SiteAdapter } from '../sites/types.ts';
 import {
@@ -10,6 +11,11 @@ import {
   createAllOffPlatformRules,
   resolveRuleValue,
 } from '../storage/switchRegistry.ts';
+import { createDefaultBlockedPageAppearance } from '../storage/defaults.ts';
+import {
+  extractRegistrableHost,
+  isHostTemporarilyUnlocked,
+} from '../utils/domainMatcher.ts';
 import {
   STORAGE_KEYS,
   type AnalyticsBatchEvent,
@@ -346,12 +352,40 @@ export function createContentEngine(options: ContentEngineOptions) {
 
     if (isSiteBlocked(currentState ?? state)) {
       unmountIntentionality();
-      if (state.blockedPageAppearance?.showOnFullSiteBlock) {
+      const canPasswordUnlock = Boolean(
+        state.siteAccess?.enabled && state.siteAccess.hasPassword,
+      );
+      if (state.blockedPageAppearance?.showOnFullSiteBlock || canPasswordUnlock) {
         const siteBlockedProps = {
           platform: adapter.platform,
           hostname: win.location.hostname,
-          appearance: state.blockedPageAppearance,
+          appearance:
+            state.blockedPageAppearance?.showOnFullSiteBlock
+              ? state.blockedPageAppearance
+              : {
+                  ...(state.blockedPageAppearance ??
+                    createDefaultBlockedPageAppearance()),
+                  mode: 'none' as const,
+                },
           isFrictionLocked: state.isFrictionLocked,
+          siteAccess: state.siteAccess,
+          onUnlockSite: canPasswordUnlock
+            ? async (password: string, durationMinutes: number) => {
+                const domain =
+                  extractRegistrableHost(win.location.href) ??
+                  win.location.hostname;
+                const res = await sendRequest('UNLOCK_SITE_TEMPORARILY', {
+                  domain,
+                  password,
+                  durationMinutes,
+                });
+                if (!res.ok) {
+                  return { ok: false, message: res.message };
+                }
+                await refreshStateFromStorage();
+                return { ok: true };
+              }
+            : undefined,
           onLeaveSite: leaveSite,
           onOpenOptions: () => openOptionsPage('controls'),
         };
@@ -698,11 +732,29 @@ export function createContentEngine(options: ContentEngineOptions) {
       adapter.platform,
       detectedIds,
     );
-    const nextState = applyWhitelistToState(
+    const baseState = applyWhitelistToState(
       nextRawState,
       adapter.platform,
       nextExemptRules,
     );
+
+    const tempUnlock = isHostTemporarilyUnlocked(
+      win.location.href,
+      nextRawState.tempSiteUnlocks,
+      Date.now(),
+    );
+    const nextState: EffectiveState = tempUnlock
+      ? {
+          ...baseState,
+          rules: {
+            ...baseState.rules,
+            [adapter.platform]: {
+              ...baseState.rules[adapter.platform],
+              block_entire_site: false,
+            },
+          },
+        }
+      : baseState;
 
     const wasKeywordExempt =
       currentExemptRules.has('*') ||
@@ -934,9 +986,10 @@ export function createContentEngine(options: ContentEngineOptions) {
       const changedKeys = Object.keys(changes);
       const hasRelevantChange = changedKeys.some(
         (key) =>
-          key.startsWith('fl:') &&
-          (!IGNORED_STORAGE_KEYS.has(key) ||
-            (key === STORAGE_KEYS.LIMITS && limitOverlay !== null)),
+          key === BG_SITE_UNLOCKS_KEY ||
+          (key.startsWith('fl:') &&
+            (!IGNORED_STORAGE_KEYS.has(key) ||
+              (key === STORAGE_KEYS.LIMITS && limitOverlay !== null))),
       );
       if (!hasRelevantChange) return;
       void refreshStateFromStorage();

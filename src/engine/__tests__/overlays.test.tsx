@@ -364,4 +364,85 @@ describe('Shadow DOM overlays', () => {
     });
     expect(document.querySelector(SITE_BLOCKED_OVERLAY_HOST_NAME)).toBeNull();
   });
+
+  it('renders on-page password gate inside SiteBlockedOverlay, handles errors, and submits selected duration', async () => {
+    const onUnlockSite = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, message: 'Incorrect password.' })
+      .mockResolvedValueOnce({ ok: true });
+
+    let ui!: ReturnType<typeof mountSiteBlockedOverlay>;
+    await act(async () => {
+      ui = mountSiteBlockedOverlay({
+        platform: 'x',
+        hostname: 'x.com',
+        appearance: {
+          ...createDefaultBlockedPageAppearance(),
+          mode: 'none',
+        },
+        isFrictionLocked: false,
+        siteAccess: {
+          enabled: true,
+          hasPassword: true,
+          defaultUnlockMinutes: 15,
+          allowedDurations: [5, 15, 30],
+        },
+        doc: document,
+        onUnlockSite,
+        onLeaveSite: vi.fn(),
+        onOpenOptions: vi.fn(),
+      });
+    });
+
+    const shadow = document.querySelector(SITE_BLOCKED_OVERLAY_HOST_NAME)!.shadowRoot!;
+    expect(shadow.querySelector('form[data-fl-site-unlock-form="true"]')).not.toBeNull();
+
+    // Select 30m pill and enter wrong password
+    const pill30 = [...shadow.querySelectorAll('button')].find((b) =>
+      b.textContent?.trim() === '30m',
+    )!;
+    await act(async () => {
+      pill30.click();
+    });
+
+    const passInput = shadow.querySelector(
+      'input[name="siteUnlockPassword"]',
+    ) as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    await act(async () => {
+      setter.call(passInput, 'badpass');
+      passInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      shadow
+        .querySelector('form[data-fl-site-unlock-form="true"]')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(onUnlockSite).toHaveBeenCalledWith('badpass', 30);
+    expect(shadow.querySelector('[role="alert"]')?.textContent).toContain(
+      'Incorrect password.',
+    );
+
+    // Correct password succeeds and clears input
+    await act(async () => {
+      setter.call(passInput, 'goodpass');
+      passInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      shadow
+        .querySelector('form[data-fl-site-unlock-form="true"]')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(onUnlockSite).toHaveBeenCalledWith('goodpass', 30);
+
+    await act(async () => {
+      ui.remove();
+    });
+  });
 });

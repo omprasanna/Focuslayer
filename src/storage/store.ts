@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { z } from 'zod';
+import { BG_SITE_UNLOCKS_KEY } from '../background/constants.ts';
 import {
   ANALYTICS_RETENTION_DAYS,
   AnalyticsBatchEventSchema,
@@ -20,6 +21,8 @@ import {
   PLATFORM_IDS,
   PlatformIdSchema,
   STORAGE_KEYS,
+  SiteAccessConfigSchema,
+  TempSiteUnlockSchema,
   WhitelistEntrySchema,
   ZappedElementSchema,
   createSafeRecordSchema,
@@ -53,6 +56,7 @@ import {
   createDefaultBlockedPageAppearance,
   createDefaultDailyLimits,
   createDefaultGlobalSettings,
+  createDefaultSiteAccessConfig,
   createDefaultStorageState,
   getLocalDateKey,
 } from './defaults.ts';
@@ -352,6 +356,9 @@ export function migrateRawStorage(
       const parsedAppearance = BlockedPageAppearanceSchema.safeParse(
         legacy['blockedPageAppearance'],
       );
+      const parsedSiteAccess = SiteAccessConfigSchema.safeParse(
+        legacy['siteAccess'],
+      );
 
       settings = {
         ...defaults[STORAGE_KEYS.SETTINGS],
@@ -368,6 +375,9 @@ export function migrateRawStorage(
         blockedPageAppearance: parsedAppearance.success
           ? parsedAppearance.data
           : createDefaultBlockedPageAppearance(),
+        siteAccess: parsedSiteAccess.success
+          ? parsedSiteAccess.data
+          : createDefaultSiteAccessConfig(),
         updatedAt: timestamp,
       };
     } else {
@@ -1155,6 +1165,17 @@ export function createStorageStore(
 
     const effectiveProfile = getOwn(profiles, baseProfileId) ?? fallbackProfile;
 
+    const siteAccessConfig =
+      settings.siteAccess ?? createDefaultSiteAccessConfig();
+    const rawTempUnlocks = await storageArea.get(BG_SITE_UNLOCKS_KEY);
+    const parsedTempUnlocks = z
+      .array(TempSiteUnlockSchema)
+      .safeParse(rawTempUnlocks[BG_SITE_UNLOCKS_KEY]);
+    const nowMs = now.getTime();
+    const tempSiteUnlocks = parsedTempUnlocks.success
+      ? parsedTempUnlocks.data.filter((u) => u.expiresAt > nowMs)
+      : [];
+
     return {
       activeMode: matchingSchedule
         ? effectiveProfile.baseMode
@@ -1179,7 +1200,18 @@ export function createStorageStore(
           : settings.intentionality,
       blockedPageAppearance:
         settings.blockedPageAppearance ?? createDefaultBlockedPageAppearance(),
-      isFrictionLocked: isFrictionCurrentlyLocked(settings, now.getTime()),
+      siteAccess: {
+        enabled: siteAccessConfig.enabled,
+        hasPassword: Boolean(
+          siteAccessConfig.passwordHash ||
+            (siteAccessConfig.useFrictionPinFallback &&
+              settings.frictionLock.pinHash),
+        ),
+        defaultUnlockMinutes: siteAccessConfig.defaultUnlockMinutes,
+        allowedDurations: siteAccessConfig.allowedDurations,
+      },
+      tempSiteUnlocks,
+      isFrictionLocked: isFrictionCurrentlyLocked(settings, nowMs),
       unlockedUntil: settings.frictionLock.unlockedUntil,
     };
   }
@@ -1269,6 +1301,12 @@ export function createStorageStore(
           blockedPageAppearance:
             settingsWithoutLock.blockedPageAppearance ??
             createDefaultBlockedPageAppearance(),
+          siteAccess: {
+            enabled: (settingsWithoutLock.siteAccess ?? createDefaultSiteAccessConfig()).enabled,
+            useFrictionPinFallback: (settingsWithoutLock.siteAccess ?? createDefaultSiteAccessConfig()).useFrictionPinFallback,
+            defaultUnlockMinutes: (settingsWithoutLock.siteAccess ?? createDefaultSiteAccessConfig()).defaultUnlockMinutes,
+            allowedDurations: (settingsWithoutLock.siteAccess ?? createDefaultSiteAccessConfig()).allowedDurations,
+          },
         },
         profiles,
         schedules,
@@ -1321,6 +1359,12 @@ export function createStorageStore(
         blockedPageAppearance:
           data.settings.blockedPageAppearance ??
           createDefaultBlockedPageAppearance(),
+        siteAccess: data.settings.siteAccess
+          ? {
+              ...data.settings.siteAccess,
+              passwordHash: existingSettings.siteAccess?.passwordHash ?? null,
+            }
+          : (existingSettings.siteAccess ?? createDefaultSiteAccessConfig()),
         updatedAt: importedAt,
       };
 

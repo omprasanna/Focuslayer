@@ -1,22 +1,35 @@
 import { browser, type Browser } from 'wxt/browser';
-import type { StorageStore } from '../storage/store.ts';
-import type { CustomBlockEntry, DomainExceptionEntry } from '../types/index.ts';
+import { z } from 'zod';
+import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
+import {
+  TempSiteUnlockSchema,
+  type CustomBlockEntry,
+  type DomainExceptionEntry,
+  type TempSiteUnlock,
+} from '../types/index.ts';
 import {
   evaluateCustomBlockForUrl,
   validateExternalRedirectUrl,
 } from '../utils/domainMatcher.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
+import {
+  ALARM_SITE_UNLOCK_EXPIRY,
+  BG_SITE_UNLOCKS_KEY,
+} from './constants.ts';
 
 export const DNR_CUSTOM_BLOCK_ID_START = 10_000 as const;
 export const DNR_CUSTOM_BLOCK_ID_END = 14_999 as const;
 export const DNR_DOMAIN_EXCEPTION_ID_START = 20_000 as const;
 export const DNR_DOMAIN_EXCEPTION_ID_END = 24_999 as const;
+export const DNR_TEMP_UNLOCK_ID_START = 25_000 as const;
+export const DNR_TEMP_UNLOCK_ID_END = 29_999 as const;
 export const DNR_MAX_RULES_PER_BAND = 5_000 as const;
 export const DNR_MAX_TOTAL_RULES = 5_000 as const;
 export const DNR_MAX_REGEX_RULES = 1_000 as const;
 
 export const DNR_PRIORITY_CUSTOM_BLOCK = 10 as const;
 export const DNR_PRIORITY_DOMAIN_EXCEPTION = 100 as const;
+export const DNR_PRIORITY_TEMP_UNLOCK = 150 as const;
 
 export function computeDnrBlockPriority(entry: CustomBlockEntry): number {
   if (!entry.pathPrefix) {
@@ -48,11 +61,19 @@ export interface TabsApiLike {
   ): Promise<Browser.tabs.Tab | undefined>;
 }
 
+export interface AlarmsApiLike {
+  create(name: string, alarmInfo: Browser.alarms.AlarmCreateInfo): Promise<void> | void;
+  clear(name?: string): Promise<boolean> | boolean;
+}
+
 export interface BlocklistEngineOptions {
   store: StorageStore;
+  storageArea?: StorageAreaLike;
   dnrApi?: DnrApiLike | null;
   tabsApi?: TabsApiLike | null;
+  alarmsApi?: AlarmsApiLike | null;
   getExtensionUrl?: (path: string) => string;
+  now?: () => Date;
 }
 
 function escapeRegex(value: string): string {
@@ -62,7 +83,8 @@ function escapeRegex(value: string): string {
 function isManagedRuleId(id: number): boolean {
   return (
     (id >= DNR_CUSTOM_BLOCK_ID_START && id <= DNR_CUSTOM_BLOCK_ID_END) ||
-    (id >= DNR_DOMAIN_EXCEPTION_ID_START && id <= DNR_DOMAIN_EXCEPTION_ID_END)
+    (id >= DNR_DOMAIN_EXCEPTION_ID_START && id <= DNR_DOMAIN_EXCEPTION_ID_END) ||
+    (id >= DNR_TEMP_UNLOCK_ID_START && id <= DNR_TEMP_UNLOCK_ID_END)
   );
 }
 
@@ -143,11 +165,36 @@ export function buildDnrRules(
   blocklist: readonly CustomBlockEntry[],
   exceptions: readonly DomainExceptionEntry[],
   isPaused: boolean = false,
+  tempUnlocks: readonly TempSiteUnlock[] = [],
+  nowMs: number = Date.now(),
 ): DnrRule[] {
   if (isPaused) return [];
 
   const rules: DnrRule[] = [];
   let regexCount = 0;
+
+  const activeTempUnlocks = tempUnlocks.filter((u) => u.expiresAt > nowMs);
+  let tempIndex = 0;
+  for (const unlock of activeTempUnlocks) {
+    if (rules.length >= DNR_MAX_TOTAL_RULES || tempIndex >= DNR_MAX_RULES_PER_BAND) {
+      break;
+    }
+    const condition = buildRuleCondition({
+      domain: unlock.domain,
+      matchSubdomains: true,
+      pathPrefix: unlock.pathPrefix,
+    });
+    const isRegex = condition.regexFilter !== undefined;
+    if (isRegex && regexCount >= DNR_MAX_REGEX_RULES) continue;
+    if (isRegex) regexCount += 1;
+    rules.push({
+      id: DNR_TEMP_UNLOCK_ID_START + tempIndex,
+      priority: DNR_PRIORITY_TEMP_UNLOCK,
+      action: { type: 'allow' },
+      condition,
+    });
+    tempIndex += 1;
+  }
 
   const enabledExceptions = exceptions.filter((entry) => entry.enabled);
   let exceptionIndex = 0;
@@ -240,19 +287,76 @@ function resolveDefaultTabsApi(): TabsApiLike | null {
   return null;
 }
 
+function resolveDefaultAlarmsApi(): AlarmsApiLike | null {
+  try {
+    const api = browser.alarms;
+    if (
+      api &&
+      typeof api.create === 'function' &&
+      typeof api.clear === 'function'
+    ) {
+      return api;
+    }
+  } catch {
+    // Ignore when alarms API is unavailable.
+  }
+  return null;
+}
+
 /**
- * Coordinates MV3 `declarativeNetRequest` dynamic rules and open-tab redirect
- * enforcement for Custom Blocklist, Domain Exceptions, and External Redirects.
+ * Coordinates MV3 `declarativeNetRequest` dynamic rules, temporary site
+ * unlocks with alarm expiry, and open-tab redirect enforcement for Custom
+ * Blocklist, Domain Exceptions, and External Redirects.
  */
 export function createBlocklistEngine(options: BlocklistEngineOptions) {
   const { store } = options;
+  const storageArea = options.storageArea ?? browser.storage.local;
   const dnrApi =
     options.dnrApi === undefined ? resolveDefaultDnrApi() : options.dnrApi;
   const tabsApi =
     options.tabsApi === undefined ? resolveDefaultTabsApi() : options.tabsApi;
+  const alarmsApi =
+    options.alarmsApi === undefined
+      ? resolveDefaultAlarmsApi()
+      : options.alarmsApi;
   const getExtensionUrl = options.getExtensionUrl ?? defaultGetExtensionUrl;
+  const now = options.now ?? (() => new Date());
 
   const enqueueSync = createSerialQueue();
+  const enqueueUnlockMutation = createSerialQueue();
+  const TempUnlocksArraySchema = z.array(TempSiteUnlockSchema);
+
+  async function getActiveTempUnlocks(
+    nowDate: Date = now(),
+  ): Promise<TempSiteUnlock[]> {
+    const raw = await storageArea.get(BG_SITE_UNLOCKS_KEY);
+    const parsed = TempUnlocksArraySchema.safeParse(raw[BG_SITE_UNLOCKS_KEY]);
+    const list = parsed.success ? parsed.data : [];
+    const nowMs = nowDate.getTime();
+    const active = list.filter((entry) => entry.expiresAt > nowMs);
+    if (active.length !== list.length) {
+      await storageArea.set({ [BG_SITE_UNLOCKS_KEY]: active });
+    }
+    return active;
+  }
+
+  async function scheduleNextExpiryAlarm(
+    activeUnlocks: readonly TempSiteUnlock[],
+  ): Promise<void> {
+    if (!alarmsApi) return;
+    try {
+      if (activeUnlocks.length === 0) {
+        await alarmsApi.clear(ALARM_SITE_UNLOCK_EXPIRY);
+        return;
+      }
+      const nextExpiry = Math.min(...activeUnlocks.map((u) => u.expiresAt));
+      await alarmsApi.create(ALARM_SITE_UNLOCK_EXPIRY, {
+        when: Math.max(now().getTime() + 1000, nextExpiry),
+      });
+    } catch {
+      // Ignore alarm scheduling errors in restricted contexts.
+    }
+  }
 
   function resolveDestinationUrl(
     entry: CustomBlockEntry,
@@ -266,6 +370,8 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     blocklist: readonly CustomBlockEntry[],
     exceptions: readonly DomainExceptionEntry[],
     isPaused: boolean,
+    tempUnlocks: readonly TempSiteUnlock[] = [],
+    nowMs: number = now().getTime(),
   ): Promise<number> {
     if (isPaused || !tabsApi) return 0;
 
@@ -284,6 +390,8 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
         blocklist,
         exceptions,
         false,
+        tempUnlocks,
+        nowMs,
       );
       if (!evaluation.blocked) continue;
 
@@ -305,13 +413,22 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
   }
 
   async function runSync(): Promise<void> {
-    const [settings, blocklist, exceptions] = await Promise.all([
+    const currentNow = now();
+    const nowMs = currentNow.getTime();
+    const [settings, blocklist, exceptions, tempUnlocks] = await Promise.all([
       store.getSettings(),
       store.getBlocklist(),
       store.getDomainExceptions(),
+      getActiveTempUnlocks(currentNow),
     ]);
     const isPaused = settings.isPaused === true;
-    const nextRules = buildDnrRules(blocklist, exceptions, isPaused);
+    const nextRules = buildDnrRules(
+      blocklist,
+      exceptions,
+      isPaused,
+      tempUnlocks,
+      nowMs,
+    );
 
     if (dnrApi) {
       try {
@@ -328,10 +445,86 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       }
     }
 
-    await enforceOpenTabs(blocklist, exceptions, isPaused);
+    await scheduleNextExpiryAlarm(tempUnlocks);
+    await enforceOpenTabs(blocklist, exceptions, isPaused, tempUnlocks, nowMs);
   }
 
   const syncRules = enqueueSync(runSync);
+
+  const mutateGrantTempUnlock = enqueueUnlockMutation(
+    async (
+      unlock: TempSiteUnlock,
+      nowDate: Date = now(),
+    ): Promise<TempSiteUnlock[]> => {
+      const active = await getActiveTempUnlocks(nowDate);
+      const filtered = active.filter(
+        (entry) =>
+          !(
+            entry.domain === unlock.domain &&
+            (entry.pathPrefix ?? undefined) === (unlock.pathPrefix ?? undefined)
+          ),
+      );
+      const next = [...filtered, unlock];
+      await storageArea.set({ [BG_SITE_UNLOCKS_KEY]: next });
+      await scheduleNextExpiryAlarm(next);
+      return next;
+    },
+  );
+
+  async function grantTempUnlock(
+    unlock: TempSiteUnlock,
+    nowDate: Date = now(),
+  ): Promise<TempSiteUnlock[]> {
+    const next = await mutateGrantTempUnlock(unlock, nowDate);
+    await syncRules();
+    return next;
+  }
+
+  const mutateRevokeTempUnlock = enqueueUnlockMutation(
+    async (
+      domain: string,
+      pathPrefix?: string,
+      nowDate: Date = now(),
+    ): Promise<TempSiteUnlock[]> => {
+      const active = await getActiveTempUnlocks(nowDate);
+      const next = active.filter(
+        (entry) =>
+          !(
+            entry.domain === domain &&
+            (entry.pathPrefix ?? undefined) === (pathPrefix ?? undefined)
+          ),
+      );
+      await storageArea.set({ [BG_SITE_UNLOCKS_KEY]: next });
+      await scheduleNextExpiryAlarm(next);
+      return next;
+    },
+  );
+
+  async function revokeTempUnlock(
+    domain: string,
+    pathPrefix?: string,
+    nowDate: Date = now(),
+  ): Promise<TempSiteUnlock[]> {
+    const next = await mutateRevokeTempUnlock(domain, pathPrefix, nowDate);
+    await syncRules();
+    return next;
+  }
+
+  const mutateExpiryAlarm = enqueueUnlockMutation(
+    async (nowDate: Date = now()): Promise<TempSiteUnlock[]> => {
+      const active = await getActiveTempUnlocks(nowDate);
+      await scheduleNextExpiryAlarm(active);
+      return active;
+    },
+  );
+
+  async function handleExpiryAlarm(
+    nowDate: Date = now(),
+  ): Promise<TempSiteUnlock[]> {
+    const active = await mutateExpiryAlarm(nowDate);
+    await syncRules();
+    return active;
+  }
 
   async function handleTabUpdated(
     tabId: number,
@@ -344,10 +537,12 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       return false;
     }
 
-    const [settings, blocklist, exceptions] = await Promise.all([
+    const currentNow = now();
+    const [settings, blocklist, exceptions, tempUnlocks] = await Promise.all([
       store.getSettings(),
       store.getBlocklist(),
       store.getDomainExceptions(),
+      getActiveTempUnlocks(currentNow),
     ]);
 
     const evaluation = evaluateCustomBlockForUrl(
@@ -355,6 +550,8 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       blocklist,
       exceptions,
       settings.isPaused === true,
+      tempUnlocks,
+      currentNow.getTime(),
     );
     if (!evaluation.blocked) return false;
 
@@ -376,6 +573,10 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     syncRules,
     enforceOpenTabs,
     handleTabUpdated,
+    getActiveTempUnlocks,
+    grantTempUnlock,
+    revokeTempUnlock,
+    handleExpiryAlarm,
   };
 }
 

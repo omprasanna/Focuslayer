@@ -8,11 +8,15 @@ import {
   DNR_DOMAIN_EXCEPTION_ID_START,
   DNR_PRIORITY_CUSTOM_BLOCK,
   DNR_PRIORITY_DOMAIN_EXCEPTION,
+  DNR_PRIORITY_TEMP_UNLOCK,
+  DNR_TEMP_UNLOCK_ID_START,
   buildDnrRules,
   createBlocklistEngine,
+  type AlarmsApiLike,
   type DnrApiLike,
   type TabsApiLike,
 } from '../blocklistEngine.ts';
+import { ALARM_SITE_UNLOCK_EXPIRY } from '../constants.ts';
 
 const NOW_ISO = '2026-12-25T10:00:00.000Z';
 
@@ -263,6 +267,86 @@ describe('blocklistEngine', () => {
         url: 'https://espn.com/nba',
       } as Browser.tabs.Tab),
     ).toBe(true);
+    expect(tabsApi.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds priority-150 temp-unlock DNR rules, schedules expiry alarm, and re-blocks open tabs on revoke/expiry', async () => {
+    let clockMs = Date.parse(NOW_ISO);
+    const dnrRules: Browser.declarativeNetRequest.Rule[] = [];
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => [...dnrRules]),
+      updateDynamicRules: vi.fn(async ({ removeRuleIds = [], addRules = [] }) => {
+        const removeSet = new Set(removeRuleIds);
+        const remaining = dnrRules.filter((r) => !removeSet.has(r.id));
+        dnrRules.length = 0;
+        dnrRules.push(...remaining, ...addRules);
+      }),
+    };
+    const tabsApi: TabsApiLike = {
+      query: vi.fn(async () => [
+        { id: 10, url: 'https://www.espn.com/nba' } as Browser.tabs.Tab,
+      ]),
+      update: vi.fn(async () => undefined),
+    };
+    const alarmsApi: AlarmsApiLike = {
+      create: vi.fn(async () => undefined),
+      clear: vi.fn(async () => true),
+    };
+
+    await store.saveBlocklist([
+      {
+        id: 'b-espn',
+        domain: 'espn.com',
+        matchSubdomains: true,
+        redirectUrl: null,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ]);
+
+    const engine = createBlocklistEngine({
+      store,
+      storageArea: fakeBrowser.storage.local,
+      dnrApi,
+      tabsApi,
+      alarmsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(clockMs),
+    });
+
+    await engine.grantTempUnlock({
+      domain: 'espn.com',
+      unlockedAt: NOW_ISO,
+      expiresAt: clockMs + 5 * 60_000,
+    });
+
+    const unlockRule = dnrRules.find((r) => r.id === DNR_TEMP_UNLOCK_ID_START)!;
+    expect(unlockRule.priority).toBe(DNR_PRIORITY_TEMP_UNLOCK);
+    expect(unlockRule.action.type).toBe('allow');
+    expect(alarmsApi.create).toHaveBeenCalledWith(ALARM_SITE_UNLOCK_EXPIRY, {
+      when: clockMs + 5 * 60_000,
+    });
+    expect(tabsApi.update).not.toHaveBeenCalled();
+
+    // Advance past expiry -> handleExpiryAlarm prunes unlock & re-redirects tab 10
+    clockMs += 6 * 60_000;
+    const remaining = await engine.handleExpiryAlarm();
+    expect(remaining).toHaveLength(0);
+    expect(dnrRules.some((r) => r.id === DNR_TEMP_UNLOCK_ID_START)).toBe(false);
+    expect(tabsApi.update).toHaveBeenCalledWith(10, {
+      url: expect.stringContaining('/blocked.html?domain=espn.com'),
+    });
+
+    // Grant again, then revoke manually -> immediately re-locks & clears alarm
+    (tabsApi.update as ReturnType<typeof vi.fn>).mockClear();
+    await engine.grantTempUnlock({
+      domain: 'espn.com',
+      unlockedAt: new Date(clockMs).toISOString(),
+      expiresAt: clockMs + 15 * 60_000,
+    });
+    await engine.revokeTempUnlock('espn.com');
+    expect(dnrRules.some((r) => r.id === DNR_TEMP_UNLOCK_ID_START)).toBe(false);
+    expect(alarmsApi.clear).toHaveBeenCalledWith(ALARM_SITE_UNLOCK_EXPIRY);
     expect(tabsApi.update).toHaveBeenCalledTimes(1);
   });
 });

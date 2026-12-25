@@ -10,6 +10,7 @@ import {
   type GlobalSettings,
   type PlatformId,
   type PlatformRulesMap,
+  type SiteAccessConfig,
   type StorageSchemaMap,
   type VisualModifiers,
 } from '../types/index.ts';
@@ -301,6 +302,16 @@ export function createDefaultBlockedPageAppearance(): BlockedPageAppearance {
   };
 }
 
+export function createDefaultSiteAccessConfig(): SiteAccessConfig {
+  return {
+    enabled: false,
+    passwordHash: null,
+    useFrictionPinFallback: true,
+    defaultUnlockMinutes: 15,
+    allowedDurations: [5, 15, 30, 60],
+  };
+}
+
 export function createDefaultGlobalSettings(
   timestamp: string = new Date().toISOString(),
 ): GlobalSettings {
@@ -332,6 +343,7 @@ export function createDefaultGlobalSettings(
       unlockedUntil: null,
     },
     blockedPageAppearance: createDefaultBlockedPageAppearance(),
+    siteAccess: createDefaultSiteAccessConfig(),
     updatedAt: timestamp,
   };
 }

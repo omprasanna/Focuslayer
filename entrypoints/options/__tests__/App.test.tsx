@@ -1037,4 +1037,60 @@ describe('OptionsApp', () => {
       customImageUrl: null,
     });
   });
+
+  it('enables Password-Protected Website Access, sets dedicated password, changes duration, and revokes active temporary unlock', async () => {
+    await fakeBrowser.storage.local.set({
+      'fl_bg:site_unlocks': [
+        {
+          domain: 'espn.com',
+          unlockedAt: fixedNow.toISOString(),
+          expiresAt: fixedNow.getTime() + 10 * 60_000,
+        },
+      ],
+    });
+
+    await renderOptions('#blocklist');
+
+    expect(container.textContent).toContain('Password-Protected Website Access');
+    expect(container.textContent).toContain('espn.com');
+
+    // Enable gate
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable On-Page Password Gate"]',
+      ) as HTMLButtonElement,
+    );
+
+    // Save dedicated password
+    await setInputValue(
+      container.querySelector('input[name="newSitePassword"]') as HTMLInputElement,
+      'focus123',
+    );
+    await setInputValue(
+      container.querySelector('input[name="confirmSitePassword"]') as HTMLInputElement,
+      'focus123',
+    );
+    await clickEl(findButton('Save Password'));
+
+    // Change default unlock duration to 30m
+    const siteAccessSection = container.querySelector(
+      'section[aria-labelledby="fl-site-access-heading"]',
+    )!;
+    const btn30m = [...siteAccessSection.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === '30m',
+    )!;
+    await clickEl(btn30m);
+
+    const saved = (await store.getSettings()).siteAccess;
+    expect(saved).toMatchObject({
+      enabled: true,
+      defaultUnlockMinutes: 30,
+    });
+    expect(saved?.passwordHash).toMatch(/^[a-f0-9]{64}$/i);
+
+    // Revoke active temporary unlock
+    await clickEl(findButton('Re-lock Now'));
+    const rawUnlocks = await fakeBrowser.storage.local.get('fl_bg:site_unlocks');
+    expect(rawUnlocks['fl_bg:site_unlocks']).toEqual([]);
+  });
 });

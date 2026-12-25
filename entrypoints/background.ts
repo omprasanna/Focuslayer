@@ -3,6 +3,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 import {
   ALARM_MIDNIGHT_MAINTENANCE,
   ALARM_SCHEDULE_BOUNDARY,
+  ALARM_SITE_UNLOCK_EXPIRY,
   ALARM_TIME_TRACKER,
   createAnalyticsEngine,
   createBlocklistEngine,
@@ -65,6 +66,12 @@ export default defineBackground(() => {
       runSafely('timeTracker tick', () => timeTracker.handleTickAlarm(now));
     } else if (alarm.name === ALARM_SCHEDULE_BOUNDARY) {
       runSafely('schedule boundary', () => scheduler.evaluateSchedules(now));
+    } else if (alarm.name === ALARM_SITE_UNLOCK_EXPIRY) {
+      runSafely('site unlock expiry', async () => {
+        await blocklistEngine.handleExpiryAlarm(now);
+        const effectiveState = await storageStore.getEffectiveState({ now });
+        await broadcastEvent('STATE_UPDATED', { effectiveState });
+      });
     } else if (alarm.name === ALARM_MIDNIGHT_MAINTENANCE) {
       runSafely('midnight maintenance', async () => {
         try {

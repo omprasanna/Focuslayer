@@ -17,7 +17,10 @@ import {
   computeWeeklySummary,
   type WeeklyAnalyticsSummary,
 } from '../../src/background/analytics.ts';
-import { resolvePlatformFromUrl } from '../../src/background/constants.ts';
+import {
+  BG_SITE_UNLOCKS_KEY,
+  resolvePlatformFromUrl,
+} from '../../src/background/constants.ts';
 import {
   detectPrimaryIdentifierFromUrl,
   whitelistIdentifiersMatch,
@@ -42,6 +45,7 @@ import {
 import {
   evaluateCustomBlockForUrl,
   extractRegistrableHost,
+  isHostTemporarilyUnlocked,
 } from '../../src/utils/domainMatcher.ts';
 import { Switch } from './components/Switch.tsx';
 import {
@@ -294,8 +298,8 @@ export function PopupApp({
       areaName: string,
     ) => {
       if (areaName !== 'local' || cancelled) return;
-      const hasRelevant = Object.keys(changes).some((key) =>
-        key.startsWith('fl:'),
+      const hasRelevant = Object.keys(changes).some(
+        (key) => key === BG_SITE_UNLOCKS_KEY || key.startsWith('fl:'),
       );
       if (!hasRelevant) return;
       void loadSnapshot();
@@ -645,6 +649,24 @@ export function PopupApp({
     }
   };
 
+  const handleRevokeTempUnlock = async (domain: string, pathPrefix?: string) => {
+    setBusyKey('quick-block');
+    setNotice(null);
+    try {
+      const res = await sendRequest('REVOKE_SITE_UNLOCK', {
+        domain,
+        ...(pathPrefix ? { pathPrefix } : {}),
+      });
+      if (!res.ok) {
+        setNotice({ message: res.message, isFrictionLock: false });
+        return;
+      }
+      await loadSnapshot();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const isPaused = effectiveState?.isPaused === true;
   const currentWebHost =
     activeTab.platform === null ? extractRegistrableHost(activeTab.url) : null;
@@ -655,8 +677,22 @@ export function PopupApp({
           effectiveState?.blocklist ?? [],
           effectiveState?.domainExceptions ?? [],
           false,
+          effectiveState?.tempSiteUnlocks,
+          now().getTime(),
         )
       : null;
+  const activeTempUnlock =
+    currentBlockStatus !== null && !currentBlockStatus.blocked
+      ? currentBlockStatus.tempUnlock
+      : undefined;
+  const activePlatformTempUnlock =
+    activeTab.platform !== null && activeTab.url
+      ? isHostTemporarilyUnlocked(
+          activeTab.url,
+          effectiveState?.tempSiteUnlocks,
+          now().getTime(),
+        )
+      : undefined;
   const isCurrentWebBlocked = currentBlockStatus?.blocked === true;
   const isCurrentWebExempt =
     currentBlockStatus !== null &&
@@ -968,24 +1004,32 @@ export function PopupApp({
                           borderColor: 'var(--fl-danger-border)',
                           color: 'var(--fl-danger)',
                         }
-                      : isCurrentWebExempt
+                      : activeTempUnlock
                         ? {
-                            backgroundColor: 'var(--fl-accent-subtle)',
-                            borderColor: 'var(--fl-accent-border)',
-                            color: 'var(--fl-accent)',
+                            backgroundColor: 'var(--fl-warning-subtle)',
+                            borderColor: 'var(--fl-warning-border)',
+                            color: 'var(--fl-warning)',
                           }
-                        : {
-                            backgroundColor: 'var(--fl-surface-elevated)',
-                            borderColor: 'var(--fl-border)',
-                            color: 'var(--fl-text-muted)',
-                          }
+                        : isCurrentWebExempt
+                          ? {
+                              backgroundColor: 'var(--fl-accent-subtle)',
+                              borderColor: 'var(--fl-accent-border)',
+                              color: 'var(--fl-accent)',
+                            }
+                          : {
+                              backgroundColor: 'var(--fl-surface-elevated)',
+                              borderColor: 'var(--fl-border)',
+                              color: 'var(--fl-text-muted)',
+                            }
                   }
                 >
                   {isCurrentWebBlocked
                     ? 'Blocked'
-                    : isCurrentWebExempt
-                      ? 'Exempt'
-                      : 'Active'}
+                    : activeTempUnlock
+                      ? `Unlocked · ${Math.max(1, Math.ceil((activeTempUnlock.expiresAt - now().getTime()) / 60_000))}m left`
+                      : isCurrentWebExempt
+                        ? 'Exempt'
+                        : 'Active'}
                 </span>
               </div>
               <button
@@ -997,7 +1041,27 @@ export function PopupApp({
                 Manage blocklist &amp; redirects
               </button>
             </div>
-            {isCurrentWebBlocked && currentBlockStatus?.blocked ? (
+            {activeTempUnlock ? (
+              <button
+                type="button"
+                disabled={loading || busyKey === 'quick-block'}
+                onClick={() =>
+                  void handleRevokeTempUnlock(
+                    activeTempUnlock.domain,
+                    activeTempUnlock.pathPrefix,
+                  )
+                }
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--fl-warning-subtle)',
+                  borderColor: 'var(--fl-warning-border)',
+                  color: 'var(--fl-warning)',
+                }}
+              >
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                Re-lock
+              </button>
+            ) : isCurrentWebBlocked && currentBlockStatus?.blocked ? (
               <button
                 type="button"
                 disabled={loading || busyKey === 'quick-block'}
@@ -1054,6 +1118,54 @@ export function PopupApp({
                 Block Site
               </button>
             )}
+          </section>
+        ) : activeTab.platform !== null && activePlatformTempUnlock ? (
+          <section
+            aria-label="Temporary Site Unlock"
+            className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate font-mono text-[12px] font-medium">
+                  {activePlatformTempUnlock.pathPrefix
+                    ? `${activePlatformTempUnlock.domain}${activePlatformTempUnlock.pathPrefix}`
+                    : activePlatformTempUnlock.domain}
+                </span>
+                <span
+                  className="shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--fl-warning-subtle)',
+                    borderColor: 'var(--fl-warning-border)',
+                    color: 'var(--fl-warning)',
+                  }}
+                >
+                  {`Unlocked · ${Math.max(1, Math.ceil((activePlatformTempUnlock.expiresAt - now().getTime()) / 60_000))}m left`}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={loading || busyKey === 'quick-block'}
+              onClick={() =>
+                void handleRevokeTempUnlock(
+                  activePlatformTempUnlock.domain,
+                  activePlatformTempUnlock.pathPrefix,
+                )
+              }
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+              style={{
+                backgroundColor: 'var(--fl-warning-subtle)',
+                borderColor: 'var(--fl-warning-border)',
+                color: 'var(--fl-warning)',
+              }}
+            >
+              <Lock className="h-3 w-3" aria-hidden="true" />
+              Re-lock
+            </button>
           </section>
         ) : null}
 

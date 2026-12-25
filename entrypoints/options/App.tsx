@@ -14,11 +14,13 @@ import {
   X,
 } from 'lucide-react';
 import { browser, type Browser } from 'wxt/browser';
+import { BG_SITE_UNLOCKS_KEY } from '../../src/background/constants.ts';
 import { FrictionUnlockModal } from '../../src/components/FrictionUnlockModal.tsx';
 import { onBroadcastEvent, sendRequest } from '../../src/messaging/bus.ts';
 import {
   BUILT_IN_PROFILE_IDS,
   createDefaultBlockedPageAppearance,
+  createDefaultSiteAccessConfig,
 } from '../../src/storage/defaults.ts';
 import {
   storageStore as defaultStorageStore,
@@ -274,7 +276,9 @@ export function OptionsApp({
       areaName: string,
     ) => {
       if (areaName !== 'local' || cancelled) return;
-      const relevant = Object.keys(changes).some((key) => key.startsWith('fl:'));
+      const relevant = Object.keys(changes).some(
+        (key) => key === BG_SITE_UNLOCKS_KEY || key.startsWith('fl:'),
+      );
       if (!relevant) return;
       void loadSnapshot();
     };
@@ -760,6 +764,58 @@ export function OptionsApp({
     showNotice({
       kind: 'success',
       message: 'Saved blocked-page appearance.',
+    });
+    return true;
+  };
+
+  const handleUpdateSiteAccess = async (patch: {
+    enabled?: boolean;
+    passwordHash?: string | null;
+    useFrictionPinFallback?: boolean;
+    defaultUnlockMinutes?: number;
+    allowedDurations?: number[];
+  }): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_SITE_ACCESS', patch);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify Password-Protected Website Access',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateSiteAccess(patch);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved website access password settings.',
+    });
+    return true;
+  };
+
+  const handleRevokeSiteUnlock = async (
+    domain: string,
+    pathPrefix?: string,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('REVOKE_SITE_UNLOCK', {
+      domain,
+      ...(pathPrefix ? { pathPrefix } : {}),
+    });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: `Re-locked ${domain}${pathPrefix ?? ''}.`,
     });
     return true;
   };
@@ -1299,9 +1355,16 @@ export function OptionsApp({
                 settings.blockedPageAppearance ??
                 createDefaultBlockedPageAppearance()
               }
+              siteAccess={
+                settings.siteAccess ?? createDefaultSiteAccessConfig()
+              }
+              frictionPinConfigured={settings.frictionLock.pinHash !== null}
+              tempSiteUnlocks={effectiveState.tempSiteUnlocks ?? []}
               onSaveBlocklist={handleSaveBlocklist}
               onSaveDomainExceptions={handleSaveDomainExceptions}
               onUpdateBlockedPageAppearance={handleUpdateBlockedPageAppearance}
+              onUpdateSiteAccess={handleUpdateSiteAccess}
+              onRevokeSiteUnlock={handleRevokeSiteUnlock}
             />
           ) : activeTab === 'keywords' ? (
             <RulesZapperTab

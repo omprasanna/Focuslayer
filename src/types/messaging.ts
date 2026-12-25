@@ -12,6 +12,7 @@ import {
   IntentionalityConfigSchema,
   KeywordFilterSchema,
   PlatformIdSchema,
+  SiteAccessConfigSchema,
   WhitelistEntrySchema,
   ZappedElementSchema,
   type AppMode,
@@ -27,6 +28,7 @@ import {
   type IntentionalityConfig,
   type KeywordFilter,
   type PlatformId,
+  type TempSiteUnlock,
   type WhitelistEntry,
   type ZappedElement,
 } from './domain.ts';
@@ -164,6 +166,23 @@ export const RequestPayloadSchemas = {
   UPDATE_BLOCKED_PAGE_APPEARANCE: z.object({
     appearance: BlockedPageAppearanceSchema,
   }),
+  UPDATE_SITE_ACCESS: z.object({
+    enabled: z.boolean().optional(),
+    passwordHash: SiteAccessConfigSchema.shape.passwordHash.optional(),
+    useFrictionPinFallback: z.boolean().optional(),
+    defaultUnlockMinutes: z.number().int().min(1).max(240).optional(),
+    allowedDurations: SiteAccessConfigSchema.shape.allowedDurations.optional(),
+  }),
+  UNLOCK_SITE_TEMPORARILY: z.object({
+    domain: z.string().min(1),
+    pathPrefix: z.string().optional(),
+    password: z.string().min(1).max(256),
+    durationMinutes: z.number().int().min(1).max(240).optional(),
+  }),
+  REVOKE_SITE_UNLOCK: z.object({
+    domain: z.string().min(1),
+    pathPrefix: z.string().optional(),
+  }),
   RESET_ALL_SETTINGS: z.void(),
   CLEAR_ANALYTICS: z.void(),
   RECORD_ANALYTICS_BATCH: z.object({
@@ -261,6 +280,23 @@ export interface RequestPayloadMap {
   };
   UPDATE_INTENTIONALITY: { intentionality: IntentionalityConfig };
   UPDATE_BLOCKED_PAGE_APPEARANCE: { appearance: BlockedPageAppearance };
+  UPDATE_SITE_ACCESS: {
+    enabled?: boolean;
+    passwordHash?: string | null;
+    useFrictionPinFallback?: boolean;
+    defaultUnlockMinutes?: number;
+    allowedDurations?: number[];
+  };
+  UNLOCK_SITE_TEMPORARILY: {
+    domain: string;
+    pathPrefix?: string;
+    password: string;
+    durationMinutes?: number;
+  };
+  REVOKE_SITE_UNLOCK: {
+    domain: string;
+    pathPrefix?: string;
+  };
   RESET_ALL_SETTINGS: void;
   CLEAR_ANALYTICS: void;
   RECORD_ANALYTICS_BATCH: {
@@ -319,6 +355,12 @@ export interface RequestResponseMap {
   };
   UPDATE_INTENTIONALITY: GlobalSettings;
   UPDATE_BLOCKED_PAGE_APPEARANCE: GlobalSettings;
+  UPDATE_SITE_ACCESS: GlobalSettings;
+  UNLOCK_SITE_TEMPORARILY: {
+    unlock: TempSiteUnlock;
+    activeUnlocks: TempSiteUnlock[];
+  };
+  REVOKE_SITE_UNLOCK: { activeUnlocks: TempSiteUnlock[] };
   RESET_ALL_SETTINGS: GlobalSettings;
   CLEAR_ANALYTICS: void;
   RECORD_ANALYTICS_BATCH: void;

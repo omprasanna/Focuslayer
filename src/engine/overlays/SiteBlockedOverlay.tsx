@@ -1,8 +1,12 @@
-import { useEffect, useRef } from 'react';
-import { ArrowLeft, Lock, Settings, ShieldBan } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowLeft, KeyRound, Lock, Settings, ShieldBan } from 'lucide-react';
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { BlockedPageVisual } from '../../components/BlockedPageVisual.tsx';
-import type { BlockedPageAppearance, PlatformId } from '../../types/index.ts';
+import type {
+  BlockedPageAppearance,
+  EffectiveSiteAccessSummary,
+  PlatformId,
+} from '../../types/index.ts';
 import { PLATFORM_INTENT_ROUTES } from './intentRoutes.ts';
 import {
   SITE_BLOCKED_OVERLAY_HOST_NAME,
@@ -15,6 +19,11 @@ export interface SiteBlockedOverlayProps {
   hostname?: string;
   appearance: BlockedPageAppearance;
   isFrictionLocked: boolean;
+  siteAccess?: EffectiveSiteAccessSummary;
+  onUnlockSite?: (
+    password: string,
+    durationMinutes: number,
+  ) => Promise<{ ok: boolean; message?: string }>;
   onLeaveSite: () => void;
   onOpenOptions: () => void;
 }
@@ -37,10 +46,45 @@ export function SiteBlockedOverlay({
   hostname,
   appearance,
   isFrictionLocked,
+  siteAccess,
+  onUnlockSite,
   onLeaveSite,
   onOpenOptions,
 }: SiteBlockedOverlayProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const [durationMinutes, setDurationMinutes] = useState<number>(
+    siteAccess?.defaultUnlockMinutes ?? 15,
+  );
+  const [password, setPassword] = useState('');
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
+
+  useEffect(() => {
+    if (siteAccess?.defaultUnlockMinutes) {
+      setDurationMinutes(siteAccess.defaultUnlockMinutes);
+    }
+  }, [siteAccess?.defaultUnlockMinutes]);
+
+  const handleUnlockSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onUnlockSite) return;
+    setUnlockError(null);
+    if (!password.trim()) {
+      setUnlockError('Enter your password or PIN.');
+      return;
+    }
+    setUnlocking(true);
+    try {
+      const result = await onUnlockSite(password, durationMinutes);
+      if (!result.ok) {
+        setUnlockError(result.message ?? 'Incorrect password.');
+      } else {
+        setPassword('');
+      }
+    } finally {
+      setUnlocking(false);
+    }
+  };
 
   useEffect(() => {
     openDialogSafely(dialogRef.current);
@@ -84,7 +128,63 @@ export function SiteBlockedOverlay({
 
         <BlockedPageVisual appearance={appearance} showCustomCaption={false} />
 
-        <p className="mb-5 text-sm text-zinc-400">{message}</p>
+        <p className="mb-4 text-sm text-zinc-400">{message}</p>
+
+        {siteAccess?.enabled && siteAccess.hasPassword && onUnlockSite ? (
+          <form
+            onSubmit={(e) => void handleUnlockSubmit(e)}
+            data-fl-site-unlock-form="true"
+            className="mb-4 rounded-xl border border-[#27272a] bg-[#18181b] p-3.5"
+          >
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+              <KeyRound className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              <span>Temporarily Unlock This Site</span>
+            </div>
+            <div className="mb-2.5 flex flex-wrap gap-1.5">
+              {siteAccess.allowedDurations.map((mins) => {
+                const selected = durationMinutes === mins;
+                return (
+                  <button
+                    key={mins}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setDurationMinutes(mins)}
+                    className={`cursor-pointer rounded border px-2 py-1 font-mono text-[11px] font-medium ${
+                      selected
+                        ? 'border-white bg-white text-zinc-950'
+                        : 'border-[#27272a] bg-[#111113] text-zinc-400'
+                    }`}
+                  >
+                    {mins}m
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                name="siteUnlockPassword"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password or PIN"
+                aria-label="Password or PIN to unlock website"
+                className="h-8 min-w-0 flex-1 rounded-lg border border-[#27272a] bg-[#111113] px-2.5 text-xs text-zinc-100"
+              />
+              <button
+                type="submit"
+                disabled={unlocking}
+                className="h-8 shrink-0 cursor-pointer rounded-lg bg-amber-500 px-3 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                {unlocking ? 'Checking…' : 'Unlock Site'}
+              </button>
+            </div>
+            {unlockError ? (
+              <p role="alert" className="mt-2 text-xs text-rose-400">
+                {unlockError}
+              </p>
+            ) : null}
+          </form>
+        ) : null}
 
         {isFrictionLocked ? (
           <div

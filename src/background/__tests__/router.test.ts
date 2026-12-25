@@ -1164,4 +1164,137 @@ describe('background message router', () => {
     });
     expect(badSvgDataUrl.ok).toBe(false);
   });
+
+  it('supports password-protected website access with Friction Lock gating, PIN fallback, rate limiting, same-domain sender scoping, revocation, and secret-free export', async () => {
+    mountRouter();
+
+    const frictionPinHash = await sha256Hex('2468');
+    const sitePassHash = await sha256Hex('letmein');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash: frictionPinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    // Enabling siteAccess while Friction Lock is active is blocked
+    const lockedEnable = await sendRequest('UPDATE_SITE_ACCESS', { enabled: true });
+    expect(lockedEnable.ok).toBe(false);
+    if (!lockedEnable.ok) {
+      expect(lockedEnable.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Setting/overwriting passwordHash over Friction PIN fallback while locked is blocked
+    const lockedSetPassword = await sendRequest('UPDATE_SITE_ACCESS', {
+      passwordHash: sitePassHash,
+    });
+    expect(lockedSetPassword.ok).toBe(false);
+    if (!lockedSetPassword.ok) {
+      expect(lockedSetPassword.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Unlock Friction Lock -> enable siteAccess with Friction PIN fallback
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    expect((await sendRequest('UPDATE_SITE_ACCESS', { enabled: true })).ok).toBe(true);
+
+    // Export must NEVER include passwordHash
+    const exported = await store.exportConfig({ now: fixedNow });
+    expect(exported.data.settings.siteAccess).toBeDefined();
+    expect('passwordHash' in (exported.data.settings.siteAccess ?? {})).toBe(false);
+
+    // Unlocking via Friction Lock PIN fallback succeeds
+    const fallbackUnlock = await sendRequest('UNLOCK_SITE_TEMPORARILY', {
+      domain: 'espn.com',
+      password: '2468',
+      durationMinutes: 15,
+    });
+    expect(fallbackUnlock.ok).toBe(true);
+    if (fallbackUnlock.ok) {
+      expect(fallbackUnlock.data.activeUnlocks).toHaveLength(1);
+      expect(fallbackUnlock.data.unlock.domain).toBe('espn.com');
+    }
+
+    // Set dedicated password -> old Friction PIN no longer works
+    expect(
+      (await sendRequest('UPDATE_SITE_ACCESS', { passwordHash: sitePassHash })).ok,
+    ).toBe(true);
+    const wrongFallback = await sendRequest('UNLOCK_SITE_TEMPORARILY', {
+      domain: 'espn.com',
+      password: '2468',
+    });
+    expect(wrongFallback.ok).toBe(false);
+    if (!wrongFallback.ok) {
+      expect(wrongFallback.error).toBe('INVALID_PIN');
+    }
+
+    // Revoke active unlock
+    const revokeRes = await sendRequest('REVOKE_SITE_UNLOCK', { domain: 'espn.com' });
+    expect(revokeRes.ok).toBe(true);
+    if (revokeRes.ok) {
+      expect(revokeRes.data.activeUnlocks).toHaveLength(0);
+    }
+
+    // Cross-domain web tab sender rejected on UNLOCK_SITE_TEMPORARILY
+    const listeners: Array<
+      (msg: unknown, sender: Browser.runtime.MessageSender, sendResponse: (r: unknown) => void) => unknown
+    > = [];
+    const addListenerSpy = vi
+      .spyOn(fakeBrowser.runtime.onMessage, 'addListener')
+      .mockImplementation((fn) => {
+        listeners.push(fn as typeof listeners[number]);
+      });
+    unsub?.();
+    mountRouter();
+    const crossOriginResp = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      listeners[0]!(
+        {
+          kind: 'FL_REQUEST',
+          type: 'UNLOCK_SITE_TEMPORARILY',
+          payload: { domain: 'espn.com', password: 'letmein' },
+        },
+        {
+          tab: { id: 9, url: 'https://evil.example/' } as Browser.tabs.Tab,
+          url: 'https://evil.example/',
+        },
+        (r) => resolve(r as { ok: boolean; error?: string }),
+      );
+    });
+    addListenerSpy.mockRestore();
+    unsub?.();
+    mountRouter();
+    expect(crossOriginResp.ok).toBe(false);
+    expect(crossOriginResp.error).toBe('FORBIDDEN_SENDER');
+
+    // Rate-limit after 5 consecutive wrong password attempts (1 already recorded above + 4 more)
+    for (let i = 0; i < 4; i += 1) {
+      const attempt = await sendRequest('UNLOCK_SITE_TEMPORARILY', {
+        domain: 'espn.com',
+        password: 'wrong',
+      });
+      expect(attempt.ok).toBe(false);
+    }
+    const blockedAttempt = await sendRequest('UNLOCK_SITE_TEMPORARILY', {
+      domain: 'espn.com',
+      password: 'letmein',
+    });
+    expect(blockedAttempt.ok).toBe(false);
+    if (!blockedAttempt.ok) {
+      expect(blockedAttempt.error).toBe('RATE_LIMITED');
+    }
+
+    // Advance past 60s lockout -> valid dedicated password succeeds
+    fixedNow = new Date(fixedNow.getTime() + PIN_LOCKOUT_MS + 1000);
+    const okUnlock = await sendRequest('UNLOCK_SITE_TEMPORARILY', {
+      domain: 'espn.com',
+      password: 'letmein',
+      durationMinutes: 30,
+    });
+    expect(okUnlock.ok).toBe(true);
+  });
 });

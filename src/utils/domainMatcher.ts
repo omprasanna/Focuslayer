@@ -1,4 +1,8 @@
-import type { CustomBlockEntry, DomainExceptionEntry } from '../types/index.ts';
+import type {
+  CustomBlockEntry,
+  DomainExceptionEntry,
+  TempSiteUnlock,
+} from '../types/index.ts';
 
 const FORBIDDEN_SCHEMES = [
   'chrome:',
@@ -25,7 +29,11 @@ export type ValidateRedirectUrlResult =
   | { ok: false; error: string };
 
 export type CustomBlockEvaluation =
-  | { blocked: false; exemptedBy?: DomainExceptionEntry }
+  | {
+      blocked: false;
+      exemptedBy?: DomainExceptionEntry;
+      tempUnlock?: TempSiteUnlock;
+    }
   | {
       blocked: true;
       entry: CustomBlockEntry;
@@ -267,14 +275,37 @@ function findMatchingBlockEntry(
 }
 
 /**
+ * Returns the first active (non-expired) temporary unlock matching `urlStr`.
+ */
+export function isHostTemporarilyUnlocked(
+  urlStr: string,
+  tempUnlocks: readonly TempSiteUnlock[] | undefined,
+  nowMs: number = Date.now(),
+): TempSiteUnlock | undefined {
+  if (!tempUnlocks || tempUnlocks.length === 0) return undefined;
+  return tempUnlocks.find(
+    (entry) =>
+      entry.expiresAt > nowMs &&
+      matchesDomainRule(urlStr, {
+        domain: entry.domain,
+        matchSubdomains: true,
+        pathPrefix: entry.pathPrefix,
+      }),
+  );
+}
+
+/**
  * Evaluates whether a URL is blocked by the custom blocklist after applying
- * enabled domain exceptions and redirect loop protection.
+ * enabled domain exceptions, active temporary site unlocks, and redirect loop
+ * protection.
  */
 export function evaluateCustomBlockForUrl(
   urlStr: string,
   blocklist: readonly CustomBlockEntry[],
   exceptions: readonly DomainExceptionEntry[],
   isPaused: boolean = false,
+  tempUnlocks?: readonly TempSiteUnlock[],
+  nowMs: number = Date.now(),
 ): CustomBlockEvaluation {
   if (isPaused) {
     return { blocked: false };
@@ -283,6 +314,11 @@ export function evaluateCustomBlockForUrl(
   const host = extractRegistrableHost(urlStr);
   if (!host) {
     return { blocked: false };
+  }
+
+  const tempUnlock = isHostTemporarilyUnlocked(urlStr, tempUnlocks, nowMs);
+  if (tempUnlock) {
+    return { blocked: false, tempUnlock };
   }
 
   const exemptedBy = exceptions.find(

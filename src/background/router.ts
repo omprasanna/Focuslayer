@@ -5,7 +5,7 @@ import {
   sendEventToTab,
   type RequestHandler,
 } from '../messaging/bus.ts';
-import { BUILT_IN_PROFILE_IDS } from '../storage/defaults.ts';
+import { BUILT_IN_PROFILE_IDS, createDefaultSiteAccessConfig } from '../storage/defaults.ts';
 import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
 import type {
   ApiResponse,
@@ -17,11 +17,13 @@ import type {
   GlobalSettings,
   PlatformId,
   RequestType,
+  TempSiteUnlock,
 } from '../types/index.ts';
 import type { AnalyticsEngine } from './analytics.ts';
 import type { BlocklistEngine } from './blocklistEngine.ts';
 import { sha256Hex } from '../utils/crypto.ts';
 import {
+  extractRegistrableHost,
   normalizeDomainInput,
   normalizePathPrefix,
   validateExternalRedirectUrl,
@@ -33,6 +35,7 @@ import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 export { sha256Hex };
 import {
   BG_FRICTION_STATE_KEY,
+  BG_SITE_UNLOCKS_KEY,
   PLATFORM_URL_PATTERNS,
   resolvePlatformFromUrl,
 } from './constants.ts';
@@ -70,6 +73,8 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'TEST_ZAPPED_SELECTOR',
   'UPDATE_INTENTIONALITY',
   'UPDATE_BLOCKED_PAGE_APPEARANCE',
+  'UPDATE_SITE_ACCESS',
+  'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
   'UPDATE_FRICTION_LOCK',
@@ -1753,6 +1758,258 @@ export function registerBackgroundMessageRouter(
       },
     ),
 
+    UPDATE_SITE_ACCESS: guard('UPDATE_SITE_ACCESS', async (payload) => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      const prev = settings.siteAccess ?? createDefaultSiteAccessConfig();
+      const nextAllowed = payload.allowedDurations
+        ? [...new Set(payload.allowedDurations)].sort((a, b) => a - b)
+        : prev.allowedDurations;
+      const next = {
+        enabled: payload.enabled ?? prev.enabled,
+        passwordHash:
+          payload.passwordHash !== undefined
+            ? payload.passwordHash
+            : prev.passwordHash,
+        useFrictionPinFallback:
+          payload.useFrictionPinFallback ?? prev.useFrictionPinFallback,
+        defaultUnlockMinutes:
+          payload.defaultUnlockMinutes ?? prev.defaultUnlockMinutes,
+        allowedDurations: nextAllowed,
+      };
+
+      const prevMaxDuration = Math.max(...prev.allowedDurations, prev.defaultUnlockMinutes);
+      const nextMaxDuration = Math.max(...next.allowedDurations, next.defaultUnlockMinutes);
+      const isLoosening =
+        (!prev.enabled && next.enabled) ||
+        (!prev.useFrictionPinFallback && next.useFrictionPinFallback) ||
+        next.defaultUnlockMinutes > prev.defaultUnlockMinutes ||
+        nextMaxDuration > prevMaxDuration ||
+        next.passwordHash !== prev.passwordHash;
+
+      if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message:
+            'Unlock Friction Lock before enabling or loosening Password-Protected Website Access.',
+        };
+      }
+
+      const updated = await deps.store.saveSettings({
+        ...settings,
+        siteAccess: next,
+        updatedAt: currentTime.toISOString(),
+      });
+      await publishCurrentState();
+      return { ok: true, data: updated };
+    }),
+
+    UNLOCK_SITE_TEMPORARILY: frictionExclusive(async (payload, sender) => {
+        const currentTime = now();
+        const nowMs = currentTime.getTime();
+        const domainResult = normalizeDomainInput(payload.domain);
+        if (!domainResult.ok) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: domainResult.error,
+          };
+        }
+
+        const resolvedPath =
+          payload.pathPrefix !== undefined
+            ? normalizePathPrefix(payload.pathPrefix)
+            : domainResult.pathPrefix;
+
+        // If called from a web content script (non-extension tab), enforce same-domain scoping
+        if (sender.tab !== undefined) {
+          let extensionOriginPrefix = '';
+          try {
+            const rawPrefix = browser.runtime.getURL('/');
+            extensionOriginPrefix = rawPrefix.endsWith('/')
+              ? rawPrefix
+              : `${rawPrefix}/`;
+          } catch {
+            extensionOriginPrefix = '';
+          }
+          const isExtensionPage =
+            extensionOriginPrefix.length > 0 &&
+            typeof sender.url === 'string' &&
+            sender.url.startsWith(extensionOriginPrefix);
+
+          if (!isExtensionPage) {
+            const senderHost = extractRegistrableHost(sender.url ?? sender.tab.url);
+            const matchesSender =
+              senderHost !== null &&
+              (senderHost === domainResult.domain ||
+                senderHost.endsWith(`.${domainResult.domain}`));
+            if (!matchesSender) {
+              return {
+                ok: false,
+                error: 'FORBIDDEN_SENDER',
+                message: 'A website tab can only request temporary access for its own domain.',
+              };
+            }
+          }
+        }
+
+        const settings = await deps.store.getSettings();
+        const siteAccess =
+          settings.siteAccess ?? createDefaultSiteAccessConfig();
+        if (!siteAccess.enabled) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: 'Password-Protected Website Access is not enabled.',
+          };
+        }
+
+        const expectedHash =
+          siteAccess.passwordHash ??
+          (siteAccess.useFrictionPinFallback
+            ? settings.frictionLock.pinHash
+            : null);
+        if (!expectedHash) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message:
+              'Set a dedicated site-access password or Friction Lock PIN in Settings first.',
+          };
+        }
+
+        const frictionState = await readFrictionState();
+        if (
+          frictionState.pinLockedUntil !== null &&
+          frictionState.pinLockedUntil > nowMs
+        ) {
+          const secsLeft = Math.ceil(
+            (frictionState.pinLockedUntil - nowMs) / 1000,
+          );
+          return {
+            ok: false,
+            error: 'RATE_LIMITED',
+            message: `Too many incorrect attempts. Try again in ${secsLeft}s.`,
+          };
+        }
+
+        const inputHash = await sha256Hex(payload.password);
+        if (inputHash.toLowerCase() !== expectedHash.toLowerCase()) {
+          const nextFailures = frictionState.pinFailures + 1;
+          const lockedOut = nextFailures >= PIN_MAX_FAILURES;
+          await writeFrictionState({
+            ...frictionState,
+            pinFailures: lockedOut ? 0 : nextFailures,
+            pinLockedUntil: lockedOut ? nowMs + PIN_LOCKOUT_MS : null,
+          });
+          return {
+            ok: false,
+            error: lockedOut ? 'RATE_LIMITED' : 'INVALID_PIN',
+            message: lockedOut
+              ? 'Too many incorrect attempts. Locked for 60 seconds.'
+              : `Incorrect password. ${PIN_MAX_FAILURES - nextFailures} attempt(s) remaining.`,
+          };
+        }
+
+        await writeFrictionState({
+          ...frictionState,
+          pinFailures: 0,
+          pinLockedUntil: null,
+        });
+
+        const chosenDuration =
+          payload.durationMinutes !== undefined &&
+          siteAccess.allowedDurations.includes(payload.durationMinutes)
+            ? payload.durationMinutes
+            : siteAccess.defaultUnlockMinutes;
+
+        const unlock: TempSiteUnlock = {
+          domain: domainResult.domain,
+          ...(resolvedPath ? { pathPrefix: resolvedPath } : {}),
+          unlockedAt: currentTime.toISOString(),
+          expiresAt: nowMs + chosenDuration * 60_000,
+        };
+
+        let activeUnlocks: TempSiteUnlock[];
+        if (deps.blocklistEngine) {
+          activeUnlocks = await deps.blocklistEngine.grantTempUnlock(
+            unlock,
+            currentTime,
+          );
+        } else {
+          const raw = await storageArea.get(BG_SITE_UNLOCKS_KEY);
+          const existing = Array.isArray(raw[BG_SITE_UNLOCKS_KEY])
+            ? (raw[BG_SITE_UNLOCKS_KEY] as TempSiteUnlock[]).filter(
+                (entry) => entry.expiresAt > nowMs,
+              )
+            : [];
+          activeUnlocks = [
+            ...existing.filter(
+              (entry) =>
+                !(
+                  entry.domain === unlock.domain &&
+                  (entry.pathPrefix ?? undefined) ===
+                    (unlock.pathPrefix ?? undefined)
+                ),
+            ),
+            unlock,
+          ];
+          await storageArea.set({ [BG_SITE_UNLOCKS_KEY]: activeUnlocks });
+        }
+
+        await publishCurrentState();
+        return { ok: true, data: { unlock, activeUnlocks } };
+      }),
+
+    REVOKE_SITE_UNLOCK: guard(
+      'REVOKE_SITE_UNLOCK',
+      async ({ domain, pathPrefix }) => {
+        const currentTime = now();
+        const domainResult = normalizeDomainInput(domain);
+        if (!domainResult.ok) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: domainResult.error,
+          };
+        }
+
+        const resolvedPath =
+          pathPrefix !== undefined
+            ? normalizePathPrefix(pathPrefix)
+            : domainResult.pathPrefix;
+
+        let activeUnlocks: TempSiteUnlock[];
+        if (deps.blocklistEngine) {
+          activeUnlocks = await deps.blocklistEngine.revokeTempUnlock(
+            domainResult.domain,
+            resolvedPath,
+            currentTime,
+          );
+        } else {
+          const raw = await storageArea.get(BG_SITE_UNLOCKS_KEY);
+          const nowMs = currentTime.getTime();
+          const existing = Array.isArray(raw[BG_SITE_UNLOCKS_KEY])
+            ? (raw[BG_SITE_UNLOCKS_KEY] as TempSiteUnlock[]).filter(
+                (entry) => entry.expiresAt > nowMs,
+              )
+            : [];
+          activeUnlocks = existing.filter(
+            (entry) =>
+              !(
+                entry.domain === domainResult.domain &&
+                (entry.pathPrefix ?? undefined) === (resolvedPath ?? undefined)
+              ),
+          );
+          await storageArea.set({ [BG_SITE_UNLOCKS_KEY]: activeUnlocks });
+        }
+
+        await publishCurrentState();
+        return { ok: true, data: { activeUnlocks } };
+      },
+    ),
+
     RESET_ALL_SETTINGS: guard('RESET_ALL_SETTINGS', async () => {
       const currentTime = now();
       const settings = await deps.store.getSettings();
@@ -1765,6 +2022,7 @@ export function registerBackgroundMessageRouter(
       }
 
       await writeFrictionState({ ...DEFAULT_FRICTION_STATE });
+      await storageArea.set({ [BG_SITE_UNLOCKS_KEY]: [] });
       const resetSettings = await deps.store.resetAllSettings(currentTime);
       await deps.timeTracker.resetMidnight(currentTime);
       await deps.scheduler.evaluateSchedules(currentTime);
