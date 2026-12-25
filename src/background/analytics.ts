@@ -13,6 +13,9 @@ import {
   type AnalyticsMap,
   type ContentType,
   type PlatformId,
+  type ThreatCategory,
+  type ThreatEvent,
+  type ThreatLog,
   type TrackerCategory,
   type TrackerCategoryCounts,
   type TrackerLogMap,
@@ -698,6 +701,114 @@ export function computeTrackerReport(
   };
 }
 
+export interface ThreatReport {
+  range: WebUsageRange;
+  startDateKey: string;
+  endDateKey: string;
+  totalEvents: number;
+  blockedCount: number;
+  detectedCount: number;
+  highSeverityCount: number;
+  unreadAlerts: number;
+  uniqueDomains: number;
+  byCategory: Record<ThreatCategory, number>;
+  topDomains: Array<{
+    domain: string;
+    category: ThreatCategory;
+    count: number;
+    blockedCount: number;
+  }>;
+  recentEvents: ThreatEvent[];
+}
+
+/**
+ * Aggregates local blocked/detected threat events across `today`, `7d`, `30d`,
+ * or `84d` (12 weeks) windows.
+ */
+export function computeThreatReport(
+  threatLog: ThreatLog,
+  options: { range?: WebUsageRange; now?: Date } = {},
+): ThreatReport {
+  const range: WebUsageRange = options.range ?? '7d';
+  const now = options.now ?? new Date();
+  const windowDays = WEB_USAGE_RANGE_DAYS[range];
+  const endDateKey = getLocalDateKey(now);
+  const startDateKey = dateKeyDaysAgo(now, windowDays - 1);
+
+  const byCategory: Record<ThreatCategory, number> = {
+    phishing: 0,
+    malware: 0,
+    cryptominer: 0,
+    scam: 0,
+  };
+  const domainMap = new Map<
+    string,
+    { category: ThreatCategory; count: number; blockedCount: number }
+  >();
+  const filtered: ThreatEvent[] = [];
+
+  let blockedCount = 0;
+  let detectedCount = 0;
+  let highSeverityCount = 0;
+  let unreadAlerts = 0;
+  const lastAckMs = threatLog.lastAcknowledgedAt
+    ? Date.parse(threatLog.lastAcknowledgedAt)
+    : 0;
+
+  for (const event of threatLog.events) {
+    const evtMs = Date.parse(event.timestamp);
+    if (!Number.isNaN(evtMs) && evtMs > lastAckMs) {
+      unreadAlerts += 1;
+    }
+
+    if (event.dateKey < startDateKey || event.dateKey > endDateKey) continue;
+    filtered.push(event);
+    if (event.action === 'blocked') {
+      blockedCount += 1;
+    } else {
+      detectedCount += 1;
+    }
+    if (event.severity === 'high') {
+      highSeverityCount += 1;
+    }
+    byCategory[event.category] += 1;
+
+    const existing = domainMap.get(event.domain);
+    if (existing) {
+      existing.count += 1;
+      if (event.action === 'blocked') existing.blockedCount += 1;
+    } else {
+      domainMap.set(event.domain, {
+        category: event.category,
+        count: 1,
+        blockedCount: event.action === 'blocked' ? 1 : 0,
+      });
+    }
+  }
+
+  const topDomains = [...domainMap.entries()]
+    .map(([domain, stats]) => ({ domain, ...stats }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.domain.localeCompare(b.domain);
+    });
+
+  return {
+    range,
+    startDateKey,
+    endDateKey,
+    totalEvents: filtered.length,
+    blockedCount,
+    detectedCount,
+    highSeverityCount,
+    unreadAlerts,
+    uniqueDomains: topDomains.length,
+    byCategory,
+    topDomains,
+    recentEvents: filtered.slice(0, 25),
+  };
+}
+
 /**
  * 12-week local analytics engine managing `ITEMS_HIDDEN` / `BLOCKED_REDIRECT`
  * aggregation, weighted time-reclaimed heuristics, weekly summaries, and
@@ -770,6 +881,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}) {
     const after = await store.pruneExpiredAnalytics(now);
     await store.pruneExpiredWebUsage(now);
     await store.pruneExpiredTrackerLog(now);
+    await store.pruneExpiredThreatLog(now);
     const nextAlarmMs = await scheduleMidnightAlarm(now);
 
     return {

@@ -10,6 +10,7 @@ import {
   createDefaultAdultContentConfig,
   createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
+  createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
   createDefaultWhitelistOnlyModeConfig,
 } from '../storage/defaults.ts';
@@ -30,6 +31,7 @@ import type {
 import type { AnalyticsEngine } from './analytics.ts';
 import type { BlocklistEngine } from './blocklistEngine.ts';
 import { createPomodoroEngine, type PomodoroEngine } from './pomodoro.ts';
+import type { ThreatMonitor } from './threatMonitor.ts';
 import type { TrackerMonitor } from './trackerMonitor.ts';
 import { sha256Hex } from '../utils/crypto.ts';
 import {
@@ -87,12 +89,19 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPDATE_SITE_ACCESS',
   'UPDATE_WHITELIST_ONLY_MODE',
   'UPDATE_ADULT_CONTENT_CONFIG',
+  'GET_INCOGNITO_STATUS',
+  'OPEN_EXTENSION_SETTINGS',
   'UPDATE_POMODORO_CONFIG',
   'POMODORO_CONTROL',
   'SET_WEB_USAGE_TRACKING',
   'UPDATE_TRACKING_MONITOR_CONFIG',
   'GET_TAB_TRACKER_SNAPSHOT',
   'CLEAR_TRACKER_LOG',
+  'UPDATE_THREAT_PROTECTION_CONFIG',
+  'GET_TAB_THREAT_SNAPSHOT',
+  'DISMISS_THREAT_ALERTS',
+  'CLEAR_THREAT_LOG',
+  'ALLOW_THREAT_DOMAIN_EXCEPTION',
   'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
@@ -143,6 +152,7 @@ export interface BackgroundRouterDeps {
   blocklistEngine?: BlocklistEngine;
   pomodoro?: PomodoroEngine;
   trackerMonitor?: TrackerMonitor;
+  threatMonitor?: ThreatMonitor;
   storageArea?: StorageAreaLike;
   now?: () => Date;
   broadcastState?: (effectiveState: EffectiveState) => Promise<void>;
@@ -460,6 +470,7 @@ export function registerBackgroundMessageRouter(
 
       const updated = await deps.store.setPaused(paused);
       await deps.trackerMonitor?.refreshConfig();
+      await deps.threatMonitor?.refreshConfig();
       await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: updated };
@@ -1024,6 +1035,7 @@ export function registerBackgroundMessageRouter(
     CLEAR_ANALYTICS: guard('CLEAR_ANALYTICS', async () => {
       await deps.store.clearAnalytics();
       deps.trackerMonitor?.clearLiveState();
+      deps.threatMonitor?.clearLiveState();
       await publishCurrentState();
       return { ok: true, data: undefined };
     }),
@@ -1318,6 +1330,7 @@ export function registerBackgroundMessageRouter(
       await deps.scheduler.evaluateSchedules(currentTime);
       await deps.analytics.scheduleMidnightAlarm(currentTime);
       await deps.trackerMonitor?.refreshConfig();
+      await deps.threatMonitor?.refreshConfig();
       await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: result.data };
@@ -1680,6 +1693,7 @@ export function registerBackgroundMessageRouter(
         }
 
         const saved = await deps.store.saveDomainExceptions(normalized);
+        await deps.threatMonitor?.refreshConfig();
         await deps.blocklistEngine?.syncRules();
         await publishCurrentState();
         return { ok: true, data: saved };
@@ -1745,6 +1759,7 @@ export function registerBackgroundMessageRouter(
           }
 
           const saved = await deps.store.saveDomainExceptions(next);
+          await deps.threatMonitor?.refreshConfig();
           await deps.blocklistEngine?.syncRules();
           await publishCurrentState();
           return { ok: true, data: { exempted: true, entries: saved } };
@@ -1758,6 +1773,7 @@ export function registerBackgroundMessageRouter(
             ),
         );
         const saved = await deps.store.saveDomainExceptions(next);
+        await deps.threatMonitor?.refreshConfig();
         await deps.blocklistEngine?.syncRules();
         await publishCurrentState();
         return { ok: true, data: { exempted: false, entries: saved } };
@@ -2019,6 +2035,7 @@ export function registerBackgroundMessageRouter(
           enforceSafeSearch:
             payload.enforceSafeSearch ?? prev.enforceSafeSearch,
           allowExceptions: payload.allowExceptions ?? prev.allowExceptions,
+          blockIncognito: payload.blockIncognito ?? prev.blockIncognito ?? false,
           redirectUrl: nextRedirectUrl,
         };
 
@@ -2030,6 +2047,7 @@ export function registerBackgroundMessageRouter(
               (prev.blockExplicitKeywords && !next.blockExplicitKeywords) ||
               (prev.enforceSafeSearch && !next.enforceSafeSearch) ||
               (!prev.allowExceptions && next.allowExceptions) ||
+              (prev.blockIncognito === true && !next.blockIncognito) ||
               (prev.redirectUrl ?? null) !== (next.redirectUrl ?? null)));
 
         if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
@@ -2051,6 +2069,63 @@ export function registerBackgroundMessageRouter(
         return { ok: true, data: updated };
       },
     ),
+
+    GET_INCOGNITO_STATUS: guard('GET_INCOGNITO_STATUS', async () => {
+      const settings = await deps.store.getSettings();
+      let allowed = false;
+      try {
+        allowed =
+          (await browser.extension?.isAllowedIncognitoAccess?.()) ?? false;
+      } catch {
+        allowed = false;
+      }
+      const blockIncognitoActive = Boolean(
+        !settings.isPaused &&
+          settings.adultContent?.enabled &&
+          settings.adultContent.blockIncognito,
+      );
+      return { ok: true, data: { allowed, blockIncognitoActive } };
+    }),
+
+    OPEN_EXTENSION_SETTINGS: guard('OPEN_EXTENSION_SETTINGS', async () => {
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      if (/firefox/i.test(ua)) {
+        return {
+          ok: true,
+          data: {
+            opened: false,
+            manualHint:
+              'Open about:addons → Extensions → FocusLayer and set "Run in Private Windows" to Allow.',
+          },
+        };
+      }
+      if (/safari/i.test(ua) && !/(chrome|chromium|crios|edg)/i.test(ua)) {
+        return {
+          ok: true,
+          data: {
+            opened: false,
+            manualHint:
+              'Open Safari Settings → Extensions → FocusLayer and enable "Allow in Private Browsing".',
+          },
+        };
+      }
+      const url = /edg\//i.test(ua)
+        ? `edge://extensions/?id=${browser.runtime.id}`
+        : `chrome://extensions/?id=${browser.runtime.id}`;
+      try {
+        await browser.tabs.create({ url });
+        return { ok: true, data: { opened: true } };
+      } catch {
+        return {
+          ok: true,
+          data: {
+            opened: false,
+            manualHint:
+              'Open your browser Extensions page, select FocusLayer, and enable "Allow in Incognito".',
+          },
+        };
+      }
+    }),
 
     UPDATE_POMODORO_CONFIG: guard(
       'UPDATE_POMODORO_CONFIG',
@@ -2462,6 +2537,140 @@ export function registerBackgroundMessageRouter(
       return { ok: true, data: undefined };
     }),
 
+    UPDATE_THREAT_PROTECTION_CONFIG: guard(
+      'UPDATE_THREAT_PROTECTION_CONFIG',
+      async (payload) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev =
+          settings.threatProtection ?? createDefaultThreatProtectionConfig();
+        const next = {
+          enabled: payload.enabled ?? prev.enabled,
+          blockPhishing: payload.blockPhishing ?? prev.blockPhishing,
+          blockMalware: payload.blockMalware ?? prev.blockMalware,
+          blockCryptominers:
+            payload.blockCryptominers ?? prev.blockCryptominers,
+          blockScams: payload.blockScams ?? prev.blockScams,
+          enableHeuristics: payload.enableHeuristics ?? prev.enableHeuristics,
+          allowExceptions: payload.allowExceptions ?? prev.allowExceptions,
+          showAlerts: payload.showAlerts ?? prev.showAlerts,
+        };
+
+        const isLoosening =
+          (prev.enabled && !next.enabled) ||
+          (prev.blockPhishing && !next.blockPhishing) ||
+          (prev.blockMalware && !next.blockMalware) ||
+          (prev.blockCryptominers && !next.blockCryptominers) ||
+          (prev.blockScams && !next.blockScams) ||
+          (prev.enableHeuristics && !next.enableHeuristics) ||
+          (!prev.allowExceptions && next.allowExceptions);
+
+        if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before disabling or loosening Threat Protection.',
+          };
+        }
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          threatProtection: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.threatMonitor?.refreshConfig();
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    GET_TAB_THREAT_SNAPSHOT: guard(
+      'GET_TAB_THREAT_SNAPSHOT',
+      async ({ tabId }) => {
+        return {
+          ok: true,
+          data: deps.threatMonitor?.getTabSnapshot(tabId) ?? null,
+        };
+      },
+    ),
+
+    DISMISS_THREAT_ALERTS: guard('DISMISS_THREAT_ALERTS', async () => {
+      const updated = await deps.store.acknowledgeThreatAlerts(now());
+      await publishCurrentState();
+      return { ok: true, data: updated };
+    }),
+
+    CLEAR_THREAT_LOG: guard('CLEAR_THREAT_LOG', async () => {
+      await deps.store.clearThreatLog();
+      deps.threatMonitor?.clearLiveState();
+      await publishCurrentState();
+      return { ok: true, data: undefined };
+    }),
+
+    ALLOW_THREAT_DOMAIN_EXCEPTION: guard(
+      'ALLOW_THREAT_DOMAIN_EXCEPTION',
+      async ({ domain }) => {
+        const currentTime = now();
+        const domainResult = normalizeDomainInput(domain);
+        if (!domainResult.ok) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: domainResult.error,
+          };
+        }
+        const [settings, existing] = await Promise.all([
+          deps.store.getSettings(),
+          deps.store.getDomainExceptions(),
+        ]);
+        const threatConfig =
+          settings.threatProtection ?? createDefaultThreatProtectionConfig();
+        if (!threatConfig.allowExceptions) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message:
+              'Domain exceptions are disabled for Threat Protection in Settings.',
+          };
+        }
+        if (isSettingsLocked(settings, currentTime.getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before trusting a blocked threat domain.',
+          };
+        }
+        const existingIndex = existing.findIndex(
+          (entry) =>
+            entry.domain === domainResult.domain && !entry.pathPrefix,
+        );
+        const next: DomainExceptionEntry[] =
+          existingIndex >= 0
+            ? existing.map((entry, idx) =>
+                idx === existingIndex ? { ...entry, enabled: true } : entry,
+              )
+            : [
+                ...existing,
+                {
+                  id: crypto.randomUUID(),
+                  domain: domainResult.domain,
+                  matchSubdomains: true,
+                  label: 'Trusted (false positive)',
+                  enabled: true,
+                  createdAt: currentTime.toISOString(),
+                },
+              ];
+        const saved = await deps.store.saveDomainExceptions(next);
+        await deps.threatMonitor?.refreshConfig();
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: { entries: saved } };
+      },
+    ),
+
     RESET_ALL_SETTINGS: guard('RESET_ALL_SETTINGS', async () => {
       const currentTime = now();
       const settings = await deps.store.getSettings();
@@ -2482,7 +2691,9 @@ export function registerBackgroundMessageRouter(
       }
       const resetSettings = await deps.store.resetAllSettings(currentTime);
       deps.trackerMonitor?.clearLiveState();
+      deps.threatMonitor?.clearLiveState();
       await deps.trackerMonitor?.refreshConfig();
+      await deps.threatMonitor?.refreshConfig();
       await deps.timeTracker.resetMidnight(currentTime);
       await deps.scheduler.evaluateSchedules(currentTime);
       await deps.analytics.scheduleMidnightAlarm(currentTime);

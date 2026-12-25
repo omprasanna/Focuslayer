@@ -7,6 +7,7 @@ import type {
   FocusSchedule,
   GlobalSettings,
   KeywordFilter,
+  ThreatLog,
   TrackerLogMap,
   WebUsageMap,
   WhitelistEntry,
@@ -29,6 +30,7 @@ export const STORAGE_KEYS = {
   ANALYTICS: 'fl:analytics',
   WEB_USAGE: 'fl:web_usage',
   TRACKER_LOG: 'fl:tracker_log',
+  THREAT_LOG: 'fl:threat_log',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
@@ -46,6 +48,7 @@ export interface StorageSchemaMap {
   [STORAGE_KEYS.ANALYTICS]: AnalyticsMap;
   [STORAGE_KEYS.WEB_USAGE]: WebUsageMap;
   [STORAGE_KEYS.TRACKER_LOG]: TrackerLogMap;
+  [STORAGE_KEYS.THREAT_LOG]: ThreatLog;
 }
 
 export const SUPPORTED_HOST_PATTERNS = [

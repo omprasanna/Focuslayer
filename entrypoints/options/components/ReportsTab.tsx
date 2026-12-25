@@ -6,11 +6,13 @@ import {
   Eye,
   Globe,
   Shield,
+  ShieldAlert,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
 import {
   computeFilteredTwelveWeekReport,
+  computeThreatReport,
   computeTrackerReport,
   computeWebUsageReport,
   type WebUsageRange,
@@ -19,10 +21,14 @@ import { Switch } from '../../../src/components/Switch.tsx';
 import {
   CONTENT_TYPES,
   PLATFORM_IDS,
+  THREAT_CATEGORIES,
   TRACKER_CATEGORIES,
   type AnalyticsMap,
   type ContentType,
   type PlatformId,
+  type ThreatCategory,
+  type ThreatLog,
+  type ThreatProtectionConfig,
   type TrackerCategory,
   type TrackerLogMap,
   type TrackingMonitorConfig,
@@ -34,15 +40,29 @@ export interface ReportsTabProps {
   analytics: AnalyticsMap;
   webUsage: WebUsageMap;
   trackerLog: TrackerLogMap;
+  threatLog: ThreatLog;
   trackBrowserWideUsage: boolean;
   trackingMonitor: TrackingMonitorConfig;
+  threatProtection: ThreatProtectionConfig;
   now: () => Date;
   onClearAnalytics: () => Promise<boolean>;
   onToggleWebUsageTracking: (enabled: boolean) => Promise<boolean>;
   onUpdateTrackingMonitorConfig: (
     patch: Partial<TrackingMonitorConfig>,
   ) => Promise<boolean>;
+  onUpdateThreatProtectionConfig: (
+    patch: Partial<ThreatProtectionConfig>,
+  ) => Promise<boolean>;
+  onDismissThreatAlerts: () => Promise<boolean>;
+  onClearThreatLog: () => Promise<boolean>;
 }
+
+const THREAT_CATEGORY_LABELS: Readonly<Record<ThreatCategory, string>> = {
+  phishing: 'Phishing',
+  malware: 'Malware',
+  cryptominer: 'Cryptominers',
+  scam: 'Scams',
+};
 
 const TRACKER_CATEGORY_LABELS: Readonly<Record<TrackerCategory, string>> = {
   advertising: 'Advertising',
@@ -118,12 +138,17 @@ export function ReportsTab({
   analytics,
   webUsage,
   trackerLog,
+  threatLog,
   trackBrowserWideUsage,
   trackingMonitor,
+  threatProtection,
   now,
   onClearAnalytics,
   onToggleWebUsageTracking,
   onUpdateTrackingMonitorConfig,
+  onUpdateThreatProtectionConfig,
+  onDismissThreatAlerts,
+  onClearThreatLog,
 }: ReportsTabProps) {
   const siteFilterId = useId();
   const typeFilterId = useId();
@@ -153,6 +178,15 @@ export function ReportsTab({
         now: now(),
       }),
     [trackerLog, usageRange, now],
+  );
+
+  const threatReport = useMemo(
+    () =>
+      computeThreatReport(threatLog, {
+        range: usageRange,
+        now: now(),
+      }),
+    [threatLog, usageRange, now],
   );
 
   const maxDomainSeconds = useMemo(
@@ -1373,6 +1407,311 @@ export function ReportsTab({
         )}
       </section>
 
+      {/* Blocked Threat Monitoring */}
+      <section
+        aria-label="Blocked Threat Monitoring"
+        data-fl-threat-section="true"
+        className="flex flex-col gap-4 rounded-lg border p-5"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldAlert
+              className="h-4 w-4 shrink-0"
+              style={{ color: 'var(--fl-danger)' }}
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-sm font-semibold">Blocked Threat Monitoring</h2>
+              <p
+                className="text-[11.5px]"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Real-time local blocking and alerts for phishing, malware,
+                browser cryptominers, and scam websites.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {threatReport.unreadAlerts > 0 ? (
+              <button
+                type="button"
+                onClick={() => void onDismissThreatAlerts()}
+                className="h-7 cursor-pointer rounded border px-2 text-[11px] font-medium"
+                style={{
+                  backgroundColor: 'var(--fl-danger-subtle)',
+                  borderColor: 'var(--fl-danger-border)',
+                  color: 'var(--fl-danger)',
+                }}
+              >
+                Dismiss alerts ({threatReport.unreadAlerts})
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={threatLog.events.length === 0}
+              onClick={() => void onClearThreatLog()}
+              className="h-7 cursor-pointer rounded border px-2 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text-secondary)',
+              }}
+            >
+              Clear Threat Log
+            </button>
+            <span
+              className="rounded border px-2 py-0.5 font-mono text-[10.5px] font-medium"
+              style={{
+                backgroundColor: threatProtection.enabled
+                  ? 'var(--fl-accent-subtle)'
+                  : 'var(--fl-surface-elevated)',
+                borderColor: threatProtection.enabled
+                  ? 'var(--fl-accent-border)'
+                  : 'var(--fl-border)',
+                color: threatProtection.enabled
+                  ? 'var(--fl-accent)'
+                  : 'var(--fl-text-muted)',
+              }}
+            >
+              {threatProtection.enabled ? 'Active' : 'Off'}
+            </span>
+          </div>
+        </div>
+
+        <div
+          className="grid grid-cols-1 gap-2.5 rounded-md border p-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span>Real-time protection</span>
+            <Switch
+              checked={threatProtection.enabled}
+              aria-label="Enable Real-time Threat Protection"
+              onChange={(next) =>
+                void onUpdateThreatProtectionConfig({ enabled: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Phishing</span>
+            <Switch
+              checked={threatProtection.blockPhishing}
+              aria-label="Block phishing websites"
+              onChange={(next) =>
+                void onUpdateThreatProtectionConfig({ blockPhishing: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Malware</span>
+            <Switch
+              checked={threatProtection.blockMalware}
+              aria-label="Block malware websites"
+              onChange={(next) =>
+                void onUpdateThreatProtectionConfig({ blockMalware: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Cryptominers</span>
+            <Switch
+              checked={threatProtection.blockCryptominers}
+              aria-label="Block browser cryptominers"
+              onChange={(next) =>
+                void onUpdateThreatProtectionConfig({ blockCryptominers: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Scams</span>
+            <Switch
+              checked={threatProtection.blockScams}
+              aria-label="Block scam websites"
+              onChange={(next) =>
+                void onUpdateThreatProtectionConfig({ blockScams: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Local URL heuristics</span>
+            <Switch
+              checked={threatProtection.enableHeuristics}
+              aria-label="Enable local URL threat heuristics"
+              onChange={(next) =>
+                void onUpdateThreatProtectionConfig({ enableHeuristics: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Allow exceptions</span>
+            <Switch
+              checked={threatProtection.allowExceptions}
+              aria-label="Allow domain exceptions for threats"
+              onChange={(next) =>
+                void onUpdateThreatProtectionConfig({ allowExceptions: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Show threat alerts</span>
+            <Switch
+              checked={threatProtection.showAlerts}
+              aria-label="Show threat alert banner in Popup"
+              onChange={(next) =>
+                void onUpdateThreatProtectionConfig({ showAlerts: next })
+              }
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div
+            data-fl-threat-kpi="blocked"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Threats Blocked
+            </span>
+            <span
+              className="tabular-nums text-xl font-semibold"
+              style={{ color: 'var(--fl-danger)' }}
+            >
+              {threatReport.blockedCount.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-threat-kpi="high-risk"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              High-Risk Events
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {threatReport.highSeverityCount.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-threat-kpi="unread"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Unread Alerts
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {threatReport.unreadAlerts.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-threat-kpi="domains"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Flagged Domains
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {threatReport.uniqueDomains.toLocaleString()}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {THREAT_CATEGORIES.map((cat) => (
+            <span
+              key={cat}
+              className="tabular-nums rounded border px-2 py-1 font-mono text-[11px]"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color:
+                  threatReport.byCategory[cat] > 0
+                    ? 'var(--fl-text)'
+                    : 'var(--fl-text-muted)',
+              }}
+            >
+              {THREAT_CATEGORY_LABELS[cat]}:{' '}
+              {threatReport.byCategory[cat].toLocaleString()}
+            </span>
+          ))}
+        </div>
+
+        {threatReport.recentEvents.length === 0 ? (
+          <div
+            className="rounded-md border border-dashed px-4 py-6 text-center text-xs"
+            style={{
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-muted)',
+            }}
+          >
+            No malicious websites or cryptominers blocked in this range.
+          </div>
+        ) : (
+          <ul data-fl-threat-events="true" className="flex flex-col gap-1.5">
+            {threatReport.recentEvents.slice(0, 12).map((evt) => (
+              <li
+                key={evt.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                }}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                    style={{
+                      backgroundColor: 'var(--fl-danger-subtle)',
+                      borderColor: 'var(--fl-danger-border)',
+                      color: 'var(--fl-danger)',
+                    }}
+                  >
+                    {evt.category}
+                  </span>
+                  <span className="truncate font-mono font-medium">
+                    {evt.domain}
+                  </span>
+                  <span
+                    className="truncate text-[11px]"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    {evt.label}
+                  </span>
+                </div>
+                <span
+                  className="tabular-nums shrink-0 font-mono text-[10.5px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  {evt.action} · {evt.dateKey}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       {/* Clear History Confirmation Dialog */}
       <dialog
         ref={clearDialogRef}
@@ -1407,8 +1746,8 @@ export function ReportsTab({
               >
                 This permanently removes your local 12-week count history,
                 estimated time reclaimed stats, browser-wide usage statistics,
-                and tracker detection logs. Your profiles, schedules, limits,
-                and filters will not be affected.
+                tracker detection logs, and blocked threat logs. Your profiles,
+                schedules, limits, and filters will not be affected.
               </p>
             </div>
           </div>

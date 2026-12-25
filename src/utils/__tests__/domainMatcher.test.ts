@@ -480,4 +480,82 @@ describe('domainMatcher', () => {
       ),
     ).toMatchObject({ blocked: true, reason: 'whitelist_only', effectiveRedirectUrl: null });
   });
+
+  it('enforces Threat Protection with allowExceptions override and redirect loop guard', () => {
+    const nowMs = Date.parse(NOW_ISO);
+    const threatCfg = {
+      enabled: true,
+      blockPhishing: true,
+      blockMalware: true,
+      blockCryptominers: true,
+      blockScams: true,
+      enableHeuristics: true,
+      allowExceptions: true,
+      showAlerts: true,
+    };
+    const exceptions: DomainExceptionEntry[] = [
+      makeException({ id: 'e-phish', domain: 'phishing.focuslayer.test' }),
+    ];
+
+    expect(
+      evaluateCustomBlockForUrl(
+        'https://phishing.focuslayer.test/login',
+        [],
+        exceptions,
+        false,
+        [],
+        nowMs,
+        undefined,
+        undefined,
+        undefined,
+        threatCfg,
+      ),
+    ).toMatchObject({ blocked: false, exemptedBy: { id: 'e-phish' } });
+
+    expect(
+      evaluateCustomBlockForUrl(
+        'https://phishing.focuslayer.test/login',
+        [],
+        exceptions,
+        false,
+        [],
+        nowMs,
+        undefined,
+        undefined,
+        undefined,
+        { ...threatCfg, allowExceptions: false },
+      ),
+    ).toMatchObject({
+      blocked: true,
+      reason: 'threat',
+      threatCategory: 'phishing',
+      effectiveRedirectUrl: null,
+    });
+
+    // Blocklist entry redirecting to a flagged threat URL falls back to null
+    expect(
+      evaluateCustomBlockForUrl(
+        'https://distracting.example/',
+        [
+          makeBlock({
+            id: 'b-distract',
+            domain: 'distracting.example',
+            redirectUrl: 'https://malware.focuslayer.test/',
+          }),
+        ],
+        [],
+        false,
+        [],
+        nowMs,
+        undefined,
+        undefined,
+        undefined,
+        threatCfg,
+      ),
+    ).toMatchObject({
+      blocked: true,
+      reason: 'blocklist',
+      effectiveRedirectUrl: null,
+    });
+  });
 });

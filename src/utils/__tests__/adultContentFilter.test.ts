@@ -3,7 +3,10 @@ import type { AdultContentConfig } from '../../types/index.ts';
 import {
   ADULT_BLOCK_DOMAINS,
   ADULT_KEYWORD_REGEX_FILTER,
+  ADULT_KEYWORD_REGEX_FILTERS,
   ADULT_TLD_REGEX_FILTER,
+  SAFESEARCH_DNR_SPECS,
+  applySafeSearchToUrl,
   hasAdultTld,
   hasExplicitAdultKeyword,
   isAdultDomain,
@@ -99,12 +102,27 @@ describe('adultContentFilter', () => {
     // Sub-toggles off
     expect(
       matchAdultContentUrl(
-        'https://www.pornhub.com/',
+        'https://www.beeg.com/',
         makeConfig({ blockAdultDomains: false }),
       ),
     ).toEqual({ matched: false });
     expect(
-      matchAdultContentUrl('https://site.xxx/', makeConfig({ blockAdultTlds: false })),
+      matchAdultContentUrl(
+        'https://www.pornhub.com/',
+        makeConfig({ blockAdultDomains: false, blockExplicitKeywords: false }),
+      ),
+    ).toEqual({ matched: false });
+    expect(
+      matchAdultContentUrl(
+        'https://site.adult/',
+        makeConfig({ blockAdultTlds: false }),
+      ),
+    ).toEqual({ matched: false });
+    expect(
+      matchAdultContentUrl(
+        'https://site.xxx/',
+        makeConfig({ blockAdultTlds: false, blockExplicitKeywords: false }),
+      ),
     ).toEqual({ matched: false });
     expect(
       matchAdultContentUrl(
@@ -120,5 +138,82 @@ describe('adultContentFilter', () => {
     expect(
       matchAdultContentUrl('chrome://extensions', makeConfig()),
     ).toEqual({ matched: false });
+  });
+
+  it('catches explicit search queries, mirror domains, RE2-safe chunks, and rewrites SafeSearch URLs', () => {
+    // Screenshot regression cases
+    expect(
+      hasExplicitAdultKeyword(
+        'https://www.google.com/search?q=huge+boob+sex&source=lnms',
+      ),
+    ).toBe(true);
+    expect(
+      hasExplicitAdultKeyword('https://www.google.co.in/search?q=free+sex'),
+    ).toBe(true);
+    expect(isAdultDomain('goldtits.com')).toBe(true);
+    expect(isAdultDomain('theyarehuge.com')).toBe(true);
+    expect(isAdultDomain('xnxx2.com')).toBe(true);
+    expect(hasExplicitAdultKeyword('https://www.xnxx2.com/search/test')).toBe(
+      true,
+    );
+    expect(hasExplicitAdultKeyword('https://xvideos99.example/')).toBe(true);
+
+    // Common false positives remain unflagged
+    expect(hasExplicitAdultKeyword('https://www.google.com/search?q=essex+weather')).toBe(false);
+    expect(hasExplicitAdultKeyword('https://www.google.com/search?q=charles+dickens')).toBe(false);
+    expect(hasExplicitAdultKeyword('https://www.google.com/search?q=cocktail+recipes')).toBe(false);
+    expect(hasExplicitAdultKeyword('https://www.google.com/search?q=sexism+definition')).toBe(false);
+    expect(hasExplicitAdultKeyword('https://en.wikipedia.org/wiki/Human_sexuality')).toBe(false);
+
+    // All chunked regex filters are compact and RE2-safe (no `.*` prefix)
+    expect(ADULT_KEYWORD_REGEX_FILTERS.length).toBeGreaterThanOrEqual(4);
+    for (const pattern of ADULT_KEYWORD_REGEX_FILTERS) {
+      expect(pattern.length).toBeLessThan(180);
+      expect(pattern).not.toContain('.*');
+    }
+
+    // SafeSearch DNR specs keep first 5 in order + regional Google & Brave
+    expect(SAFESEARCH_DNR_SPECS.length).toBe(8);
+    expect(
+      applySafeSearchToUrl(
+        'https://www.google.com/search?q=cats',
+        makeConfig(),
+      ),
+    ).toBe('https://www.google.com/search?q=cats&safe=active');
+    expect(
+      applySafeSearchToUrl(
+        'https://www.google.com/search?q=cats&safe=active',
+        makeConfig(),
+      ),
+    ).toBeNull();
+    expect(
+      applySafeSearchToUrl(
+        'https://www.google.co.in/search?q=cats',
+        makeConfig(),
+      ),
+    ).toBe('https://www.google.co.in/search?q=cats&safe=active');
+    expect(
+      applySafeSearchToUrl(
+        'https://www.bing.com/search?q=cats',
+        makeConfig(),
+      ),
+    ).toBe('https://www.bing.com/search?q=cats&adlt=strict');
+    expect(
+      applySafeSearchToUrl(
+        'https://search.brave.com/search?q=cats',
+        makeConfig(),
+      ),
+    ).toBe('https://search.brave.com/search?q=cats&safesearch=strict');
+
+    // `18+` search query matching uses whitespace/end boundary only
+    expect(
+      hasExplicitAdultKeyword('https://www.google.com/search?q=18%2B+videos'),
+    ).toBe(true);
+    expect(
+      hasExplicitAdultKeyword('https://www.google.com/search?q=18%2B-2'),
+    ).toBe(false);
+    expect(
+      hasExplicitAdultKeyword('https://www.google.com/search?q=18%2B%2B'),
+    ).toBe(false);
   });
 });

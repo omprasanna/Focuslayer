@@ -29,6 +29,8 @@ import {
   STORAGE_KEYS,
   SiteAccessConfigSchema,
   TempSiteUnlockSchema,
+  ThreatLogSchema,
+  ThreatProtectionConfigSchema,
   TrackerLogMapSchema,
   TrackingMonitorConfigSchema,
   WebUsageMapSchema,
@@ -56,6 +58,8 @@ import {
   type PlatformId,
   type StorageKey,
   type StorageSchemaMap,
+  type ThreatEvent,
+  type ThreatLog,
   type TrackerCategoryCounts,
   type TrackerLogMap,
   type TrackerSiteDailyEntry,
@@ -76,6 +80,8 @@ import {
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
   createDefaultStorageState,
+  createDefaultThreatLog,
+  createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
   createDefaultWhitelistOnlyModeConfig,
   getLocalDateKey,
@@ -227,6 +233,23 @@ function pruneTrackerLogMap(
   }
 
   return pruned;
+}
+
+const MAX_THREAT_EVENTS = 500;
+
+function pruneThreatLog(
+  log: ThreatLog,
+  now: Date = new Date(),
+  retentionDays: number = ANALYTICS_RETENTION_DAYS,
+): ThreatLog {
+  const cutoffKey = getCutoffDateKey(now, retentionDays);
+  const events = log.events
+    .filter((event) => event.dateKey >= cutoffKey)
+    .slice(0, MAX_THREAT_EVENTS);
+  return {
+    events,
+    lastAcknowledgedAt: log.lastAcknowledgedAt,
+  };
 }
 
 function isScheduleActiveAt(schedule: FocusSchedule, now: Date): boolean {
@@ -422,6 +445,9 @@ export function migrateRawStorage(
       const parsedTrackingMonitor = TrackingMonitorConfigSchema.safeParse(
         legacy['trackingMonitor'],
       );
+      const parsedThreatProtection = ThreatProtectionConfigSchema.safeParse(
+        legacy['threatProtection'],
+      );
       const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
@@ -446,11 +472,17 @@ export function migrateRawStorage(
           ? parsedWhitelistOnlyMode.data
           : createDefaultWhitelistOnlyModeConfig(),
         adultContent: parsedAdultContent.success
-          ? parsedAdultContent.data
+          ? {
+              ...parsedAdultContent.data,
+              blockIncognito: parsedAdultContent.data.blockIncognito ?? false,
+            }
           : createDefaultAdultContentConfig(),
         trackingMonitor: parsedTrackingMonitor.success
           ? parsedTrackingMonitor.data
           : createDefaultTrackingMonitorConfig(),
+        threatProtection: parsedThreatProtection.success
+          ? parsedThreatProtection.data
+          : createDefaultThreatProtectionConfig(),
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
@@ -659,6 +691,21 @@ export function migrateRawStorage(
     didMigrate = true;
   }
 
+  // Blocked Threat Log (prune entries older than 84 days, cap 500)
+  const threatLogNorm = normalizeRecord(
+    raw[STORAGE_KEYS.THREAT_LOG],
+    ThreatLogSchema,
+    defaults[STORAGE_KEYS.THREAT_LOG],
+  );
+  if (threatLogNorm.usedFallback) didMigrate = true;
+
+  const prunedThreatLog = pruneThreatLog(threatLogNorm.value, now);
+  if (
+    prunedThreatLog.events.length !== threatLogNorm.value.events.length
+  ) {
+    didMigrate = true;
+  }
+
   let migrated: StorageSchemaMap = {
     [STORAGE_KEYS.SETTINGS]: settings,
     [STORAGE_KEYS.PROFILES]: profiles,
@@ -672,6 +719,7 @@ export function migrateRawStorage(
     [STORAGE_KEYS.ANALYTICS]: prunedAnalytics,
     [STORAGE_KEYS.WEB_USAGE]: prunedWebUsage,
     [STORAGE_KEYS.TRACKER_LOG]: prunedTrackerLog,
+    [STORAGE_KEYS.THREAT_LOG]: prunedThreatLog,
   };
 
   for (const step of MIGRATIONS) {
@@ -1426,6 +1474,64 @@ export function createStorageStore(
     return pruned;
   }
 
+  // --- Blocked Threat Log (12-week / 84-day rolling window, newest-first, max 500) ---
+
+  async function getThreatLog(): Promise<ThreatLog> {
+    return readValidatedKey(
+      STORAGE_KEYS.THREAT_LOG,
+      ThreatLogSchema,
+      createDefaultThreatLog(),
+    );
+  }
+
+  async function recordThreatEventsBatch(
+    events: readonly ThreatEvent[],
+    now: Date = new Date(),
+  ): Promise<ThreatLog> {
+    if (events.length === 0) return getThreatLog();
+    const current = await getThreatLog();
+    const combined = [...events].reverse().concat(current.events);
+    const seen = new Set<string>();
+    const deduped: ThreatEvent[] = [];
+    for (const evt of combined) {
+      if (seen.has(evt.id)) continue;
+      seen.add(evt.id);
+      deduped.push(evt);
+    }
+    const next = pruneThreatLog(
+      {
+        events: deduped,
+        lastAcknowledgedAt: current.lastAcknowledgedAt,
+      },
+      now,
+    );
+    await writeKey(STORAGE_KEYS.THREAT_LOG, next);
+    return next;
+  }
+
+  async function acknowledgeThreatAlerts(
+    now: Date = new Date(),
+  ): Promise<ThreatLog> {
+    const current = await getThreatLog();
+    const next: ThreatLog = {
+      ...current,
+      lastAcknowledgedAt: now.toISOString(),
+    };
+    await writeKey(STORAGE_KEYS.THREAT_LOG, next);
+    return next;
+  }
+
+  async function pruneExpiredThreatLog(
+    now: Date = new Date(),
+  ): Promise<ThreatLog> {
+    const current = await getThreatLog();
+    const pruned = pruneThreatLog(current, now);
+    if (pruned.events.length !== current.events.length) {
+      await writeKey(STORAGE_KEYS.THREAT_LOG, pruned);
+    }
+    return pruned;
+  }
+
   // --- Effective State Resolver ---
 
   async function getEffectiveState(options?: {
@@ -1580,9 +1686,16 @@ export function createStorageStore(
       },
       whitelistOnlyMode:
         settings.whitelistOnlyMode ?? createDefaultWhitelistOnlyModeConfig(),
-      adultContent: settings.adultContent ?? createDefaultAdultContentConfig(),
+      adultContent: settings.adultContent
+        ? {
+            ...settings.adultContent,
+            blockIncognito: settings.adultContent.blockIncognito ?? false,
+          }
+        : createDefaultAdultContentConfig(),
       trackingMonitor:
         settings.trackingMonitor ?? createDefaultTrackingMonitorConfig(),
+      threatProtection:
+        settings.threatProtection ?? createDefaultThreatProtectionConfig(),
       pomodoroConfig,
       pomodoro,
       trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
@@ -1686,12 +1799,19 @@ export function createStorageStore(
           whitelistOnlyMode:
             settingsWithoutLock.whitelistOnlyMode ??
             createDefaultWhitelistOnlyModeConfig(),
-          adultContent:
-            settingsWithoutLock.adultContent ??
-            createDefaultAdultContentConfig(),
+          adultContent: settingsWithoutLock.adultContent
+            ? {
+                ...settingsWithoutLock.adultContent,
+                blockIncognito:
+                  settingsWithoutLock.adultContent.blockIncognito ?? false,
+              }
+            : createDefaultAdultContentConfig(),
           trackingMonitor:
             settingsWithoutLock.trackingMonitor ??
             createDefaultTrackingMonitorConfig(),
+          threatProtection:
+            settingsWithoutLock.threatProtection ??
+            createDefaultThreatProtectionConfig(),
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
           trackBrowserWideUsage:
@@ -1710,6 +1830,7 @@ export function createStorageStore(
               analytics: await getAnalytics(),
               webUsage: await getWebUsage(),
               trackerLog: await getTrackerLog(),
+              threatLog: await getThreatLog(),
             }
           : {}),
       },
@@ -1785,10 +1906,17 @@ export function createStorageStore(
         whitelistOnlyMode:
           data.settings.whitelistOnlyMode ??
           createDefaultWhitelistOnlyModeConfig(),
-        adultContent:
-          data.settings.adultContent ?? createDefaultAdultContentConfig(),
+        adultContent: data.settings.adultContent
+          ? {
+              ...data.settings.adultContent,
+              blockIncognito: data.settings.adultContent.blockIncognito ?? false,
+            }
+          : createDefaultAdultContentConfig(),
         trackingMonitor:
           data.settings.trackingMonitor ?? createDefaultTrackingMonitorConfig(),
+        threatProtection:
+          data.settings.threatProtection ??
+          createDefaultThreatProtectionConfig(),
         pomodoro: sanitizedPomodoro,
         trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,
@@ -1837,6 +1965,10 @@ export function createStorageStore(
           data.trackerLog,
           now,
         );
+      }
+
+      if (data.threatLog !== undefined) {
+        updates[STORAGE_KEYS.THREAT_LOG] = pruneThreatLog(data.threatLog, now);
       }
 
       await storageArea.set(updates);
@@ -1896,11 +2028,19 @@ export function createStorageStore(
     clearTrackerLog: exclusive(async (): Promise<void> => {
       await writeKey(STORAGE_KEYS.TRACKER_LOG, {});
     }),
+    getThreatLog,
+    recordThreatEventsBatch: exclusive(recordThreatEventsBatch),
+    acknowledgeThreatAlerts: exclusive(acknowledgeThreatAlerts),
+    pruneExpiredThreatLog: exclusive(pruneExpiredThreatLog),
+    clearThreatLog: exclusive(async (): Promise<void> => {
+      await writeKey(STORAGE_KEYS.THREAT_LOG, createDefaultThreatLog());
+    }),
     clearAnalytics: exclusive(async (): Promise<void> => {
       await storageArea.set({
         [STORAGE_KEYS.ANALYTICS]: {},
         [STORAGE_KEYS.WEB_USAGE]: {},
         [STORAGE_KEYS.TRACKER_LOG]: {},
+        [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
       });
     }),
     getEffectiveState,

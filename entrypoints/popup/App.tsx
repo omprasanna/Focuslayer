@@ -12,6 +12,7 @@ import {
   Play,
   RotateCcw,
   Settings,
+  ShieldAlert,
   ShieldBan,
   ShieldCheck,
   SkipForward,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { browser, type Browser } from 'wxt/browser';
 import {
+  computeThreatReport,
   computeWeeklySummary,
   type WeeklyAnalyticsSummary,
 } from '../../src/background/analytics.ts';
@@ -49,6 +51,7 @@ import {
   type FocusSchedule,
   type GlobalSettings,
   type PlatformId,
+  type TabThreatSnapshot,
   type TabTrackerSnapshot,
 } from '../../src/types/index.ts';
 import {
@@ -180,6 +183,10 @@ export function PopupApp({
   const [pageIdentity, setPageIdentity] = useState<PageIdentity | null>(null);
   const [trackerSnapshot, setTrackerSnapshot] =
     useState<TabTrackerSnapshot | null>(null);
+  const [threatSnapshot, setThreatSnapshot] =
+    useState<TabThreatSnapshot | null>(null);
+  const [unreadThreatAlerts, setUnreadThreatAlerts] = useState(0);
+  const [incognitoAllowed, setIncognitoAllowed] = useState(false);
   const [notice, setNotice] = useState<PopupNotice | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [unlockModal, setUnlockModal] = useState<UnlockModalState>({
@@ -221,16 +228,26 @@ export function PopupApp({
   const loadSnapshot = useCallback(async () => {
     const epoch = ++snapshotEpochRef.current;
     const currentNow = nowRef.current();
-    const [nextSettings, nextProfiles, nextSchedules, nextAnalytics, nextWebUsage] =
-      await Promise.all([
-        storageStore.getSettings(),
-        storageStore.getProfiles(),
-        storageStore.getSchedules(),
-        storageStore.getAnalytics(),
-        storageStore.getWebUsage(),
-      ]);
+    const [
+      nextSettings,
+      nextProfiles,
+      nextSchedules,
+      nextAnalytics,
+      nextWebUsage,
+      nextThreatLog,
+    ] = await Promise.all([
+      storageStore.getSettings(),
+      storageStore.getProfiles(),
+      storageStore.getSchedules(),
+      storageStore.getAnalytics(),
+      storageStore.getWebUsage(),
+      storageStore.getThreatLog(),
+    ]);
 
-    const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
+    const [effectiveRes, incognitoRes] = await Promise.all([
+      sendRequest('GET_EFFECTIVE_STATE', {}),
+      sendRequest('GET_INCOGNITO_STATUS'),
+    ]);
     const nextEffective = effectiveRes.ok
       ? effectiveRes.data
       : await storageStore.getEffectiveState({ now: currentNow });
@@ -245,6 +262,10 @@ export function PopupApp({
     setEffectiveState(nextEffective);
     setWeeklySummary(computeWeeklySummary(nextAnalytics, currentNow));
     setWebUsage(nextWebUsage);
+    setIncognitoAllowed(incognitoRes.ok ? incognitoRes.data.allowed : false);
+    setUnreadThreatAlerts(
+      computeThreatReport(nextThreatLog, { now: currentNow }).unreadAlerts,
+    );
   }, [storageStore]);
 
   const detectActiveTab = useCallback(async () => {
@@ -265,10 +286,15 @@ export function PopupApp({
 
     setActiveTab({ tabId, url, platform });
     if (tabId !== null) {
-      const snapRes = await sendRequest('GET_TAB_TRACKER_SNAPSHOT', { tabId });
+      const [snapRes, threatRes] = await Promise.all([
+        sendRequest('GET_TAB_TRACKER_SNAPSHOT', { tabId }),
+        sendRequest('GET_TAB_THREAT_SNAPSHOT', { tabId }),
+      ]);
       setTrackerSnapshot(snapRes.ok ? snapRes.data : null);
+      setThreatSnapshot(threatRes.ok ? threatRes.data : null);
     } else {
       setTrackerSnapshot(null);
+      setThreatSnapshot(null);
     }
     if (platform) {
       setSelectedPlatform(platform);
@@ -1115,6 +1141,50 @@ export function PopupApp({
             </select>
           </div>
         </section>
+
+        {/* Inline Threat Alert Banner */}
+        {effectiveState?.threatProtection?.showAlerts !== false &&
+        unreadThreatAlerts > 0 ? (
+          <div
+            data-fl-threat-alert-banner="true"
+            role="status"
+            className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-[11.5px]"
+            style={{
+              backgroundColor: 'var(--fl-danger-subtle)',
+              borderColor: 'var(--fl-danger-border)',
+              color: 'var(--fl-danger)',
+            }}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate font-medium">
+                {unreadThreatAlerts} threat{unreadThreatAlerts === 1 ? '' : 's'}{' '}
+                blocked
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void openOptions('threats')}
+                className="cursor-pointer font-semibold underline underline-offset-2"
+              >
+                View
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void (async () => {
+                    const res = await sendRequest('DISMISS_THREAT_ALERTS');
+                    if (res.ok) setUnreadThreatAlerts(0);
+                  })();
+                }}
+                className="cursor-pointer underline-offset-2 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {/* Optional Quick-Block bar for arbitrary websites */}
         {activeTab.platform === null && currentWebHost ? (
@@ -2008,7 +2078,13 @@ export function PopupApp({
                   style={{ color: 'var(--fl-text-muted)' }}
                 >
                   Adult Filter:{' '}
-                  <span style={{ color: 'var(--fl-text)' }}>ON</span>
+                  <span style={{ color: 'var(--fl-text)' }}>
+                    {effectiveState.adultContent.blockIncognito
+                      ? incognitoAllowed
+                        ? 'ON · Incognito Blocked'
+                        : 'ON · Allow Incognito'
+                      : 'ON'}
+                  </span>
                 </span>
               </div>
               <button
@@ -2061,6 +2137,60 @@ export function PopupApp({
                 type="button"
                 aria-label="Manage Online Tracking Monitoring"
                 onClick={() => void openOptions('tracking')}
+                className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Manage
+              </button>
+            </div>
+          ) : null}
+
+          {/* Threats (when protection enabled) */}
+          {effectiveState?.threatProtection?.enabled !== false ? (
+            <div
+              className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldAlert
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{
+                    color:
+                      (threatSnapshot?.blockedCount ?? 0) +
+                        (threatSnapshot?.detectedCount ?? 0) >
+                      0
+                        ? 'var(--fl-danger)'
+                        : 'var(--fl-accent)',
+                  }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="truncate text-[11.5px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Threats:{' '}
+                  <span
+                    className="tabular-nums"
+                    style={{ color: 'var(--fl-text)' }}
+                  >
+                    {threatSnapshot &&
+                    threatSnapshot.blockedCount > 0 &&
+                    threatSnapshot.detectedCount > 0
+                      ? `${threatSnapshot.blockedCount} blocked · ${threatSnapshot.detectedCount} detected`
+                      : threatSnapshot && threatSnapshot.blockedCount > 0
+                        ? `${threatSnapshot.blockedCount} blocked`
+                        : threatSnapshot && threatSnapshot.detectedCount > 0
+                          ? `${threatSnapshot.detectedCount} detected`
+                          : unreadThreatAlerts > 0
+                            ? `${unreadThreatAlerts} alert${unreadThreatAlerts === 1 ? '' : 's'}`
+                            : 'Protected'}
+                  </span>
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Manage Blocked Threat Monitoring"
+                onClick={() => void openOptions('threats')}
                 className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
                 style={{ color: 'var(--fl-text-muted)' }}
               >

@@ -10,15 +10,26 @@ import {
   type GlobalSettings,
   type ScheduledDomainRule,
   type TempSiteUnlock,
+  type ThreatProtectionConfig,
   type TrackingMonitorConfig,
   type WhitelistOnlyModeConfig,
 } from '../types/index.ts';
 import {
   ADULT_BLOCK_DOMAINS,
-  ADULT_KEYWORD_REGEX_FILTER,
+  ADULT_KEYWORD_REGEX_FILTERS,
   ADULT_TLD_REGEX_FILTER,
   SAFESEARCH_DNR_SPECS,
+  applySafeSearchToUrl,
 } from '../utils/adultContentFilter.ts';
+import {
+  KNOWN_CRYPTOMINER_DOMAINS,
+  KNOWN_MALWARE_DOMAINS,
+  KNOWN_PHISHING_DOMAINS,
+  KNOWN_SCAM_DOMAINS,
+  type ThreatCategory,
+  type ThreatRuleId,
+  type ThreatSeverity,
+} from '../utils/threatCatalog.ts';
 import {
   TRACKER_DOMAINS,
   TRACKING_QUERY_PARAMS,
@@ -58,6 +69,13 @@ export const DNR_TRACKER_BLOCK_ID_START = 35_000 as const;
 export const DNR_TRACKER_BLOCK_ID_END = 35_999 as const;
 export const DNR_TRACKER_DOMAINS_RULE_ID = 35_000 as const;
 export const DNR_TRACKER_PARAMS_RULE_ID = 35_001 as const;
+export const DNR_THREAT_BLOCK_ID_START = 36_000 as const;
+export const DNR_THREAT_BLOCK_ID_END = 36_999 as const;
+export const DNR_THREAT_PHISHING_RULE_ID = 36_000 as const;
+export const DNR_THREAT_MALWARE_RULE_ID = 36_001 as const;
+export const DNR_THREAT_CRYPTOMINER_MAIN_RULE_ID = 36_002 as const;
+export const DNR_THREAT_CRYPTOMINER_SUB_RULE_ID = 36_003 as const;
+export const DNR_THREAT_SCAM_RULE_ID = 36_004 as const;
 export const DNR_MAX_RULES_PER_BAND = 5_000 as const;
 export const DNR_MAX_TOTAL_RULES = 5_000 as const;
 export const DNR_MAX_REGEX_RULES = 1_000 as const;
@@ -68,10 +86,12 @@ export const DNR_PRIORITY_CUSTOM_BLOCK = 10 as const;
 export const DNR_PRIORITY_SCHEDULED_BLOCK = 9 as const;
 export const DNR_PRIORITY_TRACKER_BLOCK = 20 as const;
 export const DNR_PRIORITY_ADULT_BLOCK = 25 as const;
+export const DNR_PRIORITY_THREAT_BLOCK = 28 as const;
 export const DNR_PRIORITY_TRACKER_PARAMS = 6 as const;
 export const DNR_PRIORITY_SAFESEARCH = 22 as const;
 export const DNR_PRIORITY_DOMAIN_EXCEPTION = 100 as const;
 export const DNR_PRIORITY_ADULT_STRICT = 120 as const;
+export const DNR_PRIORITY_THREAT_STRICT = 125 as const;
 export const DNR_PRIORITY_TEMP_UNLOCK = 150 as const;
 
 export interface ActiveScheduledBlockContext {
@@ -105,6 +125,10 @@ export interface DnrApiLike {
     removeRuleIds?: number[];
     addRules?: DnrRule[];
   }): Promise<void>;
+  isRegexSupported?: (regexOptions: {
+    regex: string;
+    isCaseSensitive?: boolean;
+  }) => Promise<{ isSupported: boolean; reason?: string }>;
 }
 
 export interface TabsApiLike {
@@ -113,6 +137,12 @@ export interface TabsApiLike {
     tabId: number,
     updateProperties: Browser.tabs.UpdateProperties,
   ): Promise<Browser.tabs.Tab | undefined>;
+  remove?: (tabId: number) => Promise<void>;
+}
+
+export interface WindowsApiLike {
+  getAll(queryOptions?: Browser.windows.QueryOptions): Promise<Browser.windows.Window[]>;
+  remove(windowId: number): Promise<void>;
 }
 
 export interface AlarmsApiLike {
@@ -120,14 +150,26 @@ export interface AlarmsApiLike {
   clear(name?: string): Promise<boolean> | boolean;
 }
 
+export interface ThreatBlockedEventPayload {
+  tabId: number;
+  url: string;
+  domain: string;
+  category: ThreatCategory;
+  severity: ThreatSeverity;
+  rule: ThreatRuleId;
+  label: string;
+}
+
 export interface BlocklistEngineOptions {
   store: StorageStore;
   storageArea?: StorageAreaLike;
   dnrApi?: DnrApiLike | null;
   tabsApi?: TabsApiLike | null;
+  windowsApi?: WindowsApiLike | null;
   alarmsApi?: AlarmsApiLike | null;
   getExtensionUrl?: (path: string) => string;
   now?: () => Date;
+  onThreatBlocked?: (payload: ThreatBlockedEventPayload) => Promise<void> | void;
 }
 
 function escapeRegex(value: string): string {
@@ -143,7 +185,8 @@ function isManagedRuleId(id: number): boolean {
     id === DNR_WHITELIST_ONLY_CATCHALL_ID ||
     (id >= DNR_WHITELIST_ONLY_ALLOW_START && id <= DNR_WHITELIST_ONLY_ALLOW_END) ||
     (id >= DNR_ADULT_BLOCK_ID_START && id <= DNR_ADULT_BLOCK_ID_END) ||
-    (id >= DNR_TRACKER_BLOCK_ID_START && id <= DNR_TRACKER_BLOCK_ID_END)
+    (id >= DNR_TRACKER_BLOCK_ID_START && id <= DNR_TRACKER_BLOCK_ID_END) ||
+    (id >= DNR_THREAT_BLOCK_ID_START && id <= DNR_THREAT_BLOCK_ID_END)
   );
 }
 
@@ -159,12 +202,17 @@ export function buildBlockedPageUrl(
         label?: string;
         pathPrefix?: string;
         scheduleName?: string;
+        threatCategory?: ThreatCategory;
+        threatRule?: ThreatRuleId;
+        threatLabel?: string;
       },
   reason:
     | 'blocklist'
     | 'scheduled_block'
     | 'whitelist_only'
-    | 'adult_content' = 'blocklist',
+    | 'adult_content'
+    | 'threat'
+    | 'incognito_blocked' = 'blocklist',
 ): string {
   const params = new URLSearchParams();
   if (entry.domain) {
@@ -182,6 +230,15 @@ export function buildBlockedPageUrl(
   }
   if ('scheduleName' in entry && entry.scheduleName?.trim()) {
     params.set('schedule', entry.scheduleName.trim());
+  }
+  if ('threatCategory' in entry && entry.threatCategory) {
+    params.set('threatCategory', entry.threatCategory);
+  }
+  if ('threatRule' in entry && entry.threatRule) {
+    params.set('threatRule', entry.threatRule);
+  }
+  if ('threatLabel' in entry && entry.threatLabel?.trim()) {
+    params.set('threatLabel', entry.threatLabel.trim());
   }
   return `/blocked.html?${params.toString()}`;
 }
@@ -226,6 +283,7 @@ function resolveSafeRedirectUrl(
   whitelistOnlyMode?: WhitelistOnlyModeConfig,
   scheduledBlock?: ActiveScheduledBlockContext,
   adultContent?: AdultContentConfig,
+  threatProtection?: ThreatProtectionConfig,
 ): string | null {
   if (!redirectUrl) return null;
   const validated = validateExternalRedirectUrl(redirectUrl);
@@ -241,6 +299,7 @@ function resolveSafeRedirectUrl(
     whitelistOnlyMode,
     scheduledBlock,
     adultContent,
+    threatProtection,
   );
   return evalResult.blocked ? null : validated.url;
 }
@@ -261,6 +320,7 @@ export function buildDnrRules(
   scheduledBlock?: ActiveScheduledBlockContext,
   adultContent?: AdultContentConfig,
   trackingMonitor?: TrackingMonitorConfig,
+  threatProtection?: ThreatProtectionConfig,
 ): DnrRule[] {
   if (isPaused) return [];
 
@@ -443,6 +503,7 @@ export function buildDnrRules(
       whitelistOnlyMode,
       scheduledBlock,
       adultContent,
+      threatProtection,
     );
     const adultRedirectAction: DnrRule['action'] = {
       type: 'redirect',
@@ -485,22 +546,26 @@ export function buildDnrRules(
       });
     }
 
-    if (
-      adultContent.blockExplicitKeywords &&
-      rules.length < DNR_MAX_TOTAL_RULES &&
-      regexCount < DNR_MAX_REGEX_RULES
-    ) {
-      regexCount += 1;
-      rules.push({
-        id: DNR_ADULT_KEYWORD_RULE_ID,
-        priority: adultPriority,
-        action: adultRedirectAction,
-        condition: {
-          regexFilter: ADULT_KEYWORD_REGEX_FILTER,
-          excludedRequestDomains: ['localhost', '127.0.0.1'],
-          resourceTypes: ['main_frame'],
-          isUrlFilterCaseSensitive: false,
-        },
+    if (adultContent.blockExplicitKeywords) {
+      ADULT_KEYWORD_REGEX_FILTERS.forEach((pattern, idx) => {
+        if (
+          rules.length >= DNR_MAX_TOTAL_RULES ||
+          regexCount >= DNR_MAX_REGEX_RULES
+        ) {
+          return;
+        }
+        regexCount += 1;
+        rules.push({
+          id: DNR_ADULT_KEYWORD_RULE_ID + idx,
+          priority: adultPriority,
+          action: adultRedirectAction,
+          condition: {
+            regexFilter: pattern,
+            excludedRequestDomains: ['localhost', '127.0.0.1'],
+            resourceTypes: ['main_frame'],
+            isUrlFilterCaseSensitive: false,
+          },
+        });
       });
     }
 
@@ -532,6 +597,143 @@ export function buildDnrRules(
     }
   }
 
+  // Reserve and emit Threat Protection DNR rules (36_000..36_999)
+  if (threatProtection?.enabled) {
+    const threatPriority = threatProtection.allowExceptions
+      ? DNR_PRIORITY_THREAT_BLOCK
+      : DNR_PRIORITY_THREAT_STRICT;
+
+    if (
+      threatProtection.blockPhishing &&
+      KNOWN_PHISHING_DOMAINS.length > 0 &&
+      rules.length < DNR_MAX_TOTAL_RULES
+    ) {
+      rules.push({
+        id: DNR_THREAT_PHISHING_RULE_ID,
+        priority: threatPriority,
+        action: {
+          type: 'redirect',
+          redirect: {
+            extensionPath: buildBlockedPageUrl(
+              {
+                threatCategory: 'phishing',
+                threatRule: 'catalog_domain',
+                threatLabel: 'Known phishing domain',
+              },
+              'threat',
+            ),
+          },
+        },
+        condition: {
+          requestDomains: [...KNOWN_PHISHING_DOMAINS],
+          resourceTypes: ['main_frame'],
+        },
+      });
+    }
+
+    if (
+      threatProtection.blockMalware &&
+      KNOWN_MALWARE_DOMAINS.length > 0 &&
+      rules.length < DNR_MAX_TOTAL_RULES
+    ) {
+      rules.push({
+        id: DNR_THREAT_MALWARE_RULE_ID,
+        priority: threatPriority,
+        action: {
+          type: 'redirect',
+          redirect: {
+            extensionPath: buildBlockedPageUrl(
+              {
+                threatCategory: 'malware',
+                threatRule: 'catalog_domain',
+                threatLabel: 'Known malware domain',
+              },
+              'threat',
+            ),
+          },
+        },
+        condition: {
+          requestDomains: [...KNOWN_MALWARE_DOMAINS],
+          resourceTypes: ['main_frame'],
+        },
+      });
+    }
+
+    if (
+      threatProtection.blockCryptominers &&
+      KNOWN_CRYPTOMINER_DOMAINS.length > 0
+    ) {
+      if (rules.length < DNR_MAX_TOTAL_RULES) {
+        rules.push({
+          id: DNR_THREAT_CRYPTOMINER_MAIN_RULE_ID,
+          priority: threatPriority,
+          action: {
+            type: 'redirect',
+            redirect: {
+              extensionPath: buildBlockedPageUrl(
+                {
+                  threatCategory: 'cryptominer',
+                  threatRule: 'catalog_domain',
+                  threatLabel: 'Known browser cryptominer domain',
+                },
+                'threat',
+              ),
+            },
+          },
+          condition: {
+            requestDomains: [...KNOWN_CRYPTOMINER_DOMAINS],
+            resourceTypes: ['main_frame'],
+          },
+        });
+      }
+      if (rules.length < DNR_MAX_TOTAL_RULES) {
+        rules.push({
+          id: DNR_THREAT_CRYPTOMINER_SUB_RULE_ID,
+          priority: threatPriority,
+          action: { type: 'block' },
+          condition: {
+            requestDomains: [...KNOWN_CRYPTOMINER_DOMAINS],
+            resourceTypes: [
+              'script',
+              'xmlhttprequest',
+              'sub_frame',
+              'websocket',
+              'other',
+            ],
+          },
+        });
+      }
+    }
+
+    if (
+      threatProtection.blockScams &&
+      KNOWN_SCAM_DOMAINS.length > 0 &&
+      rules.length < DNR_MAX_TOTAL_RULES
+    ) {
+      rules.push({
+        id: DNR_THREAT_SCAM_RULE_ID,
+        priority: threatPriority,
+        action: {
+          type: 'redirect',
+          redirect: {
+            extensionPath: buildBlockedPageUrl(
+              {
+                threatCategory: 'scam',
+                threatRule: 'catalog_domain',
+                threatLabel: 'Known scam domain',
+              },
+              'threat',
+            ),
+          },
+        },
+        condition: {
+          requestDomains: [...KNOWN_SCAM_DOMAINS],
+          resourceTypes: ['main_frame'],
+        },
+      });
+    }
+  }
+
   const scheduledDomains = scheduledBlock?.blockedDomains ?? [];
   let scheduledIndex = 0;
   for (const entry of scheduledDomains) {
@@ -554,6 +756,7 @@ export function buildDnrRules(
       whitelistOnlyMode,
       scheduledBlock,
       adultContent,
+      threatProtection,
     );
     rules.push({
       id: DNR_SCHEDULED_BLOCK_ID_START + scheduledIndex,
@@ -646,6 +849,7 @@ export function buildDnrRules(
       whitelistOnlyMode,
       scheduledBlock,
       adultContent,
+      threatProtection,
     );
     rules.push({
       id: DNR_CUSTOM_BLOCK_ID_START + blockIndex,
@@ -708,6 +912,22 @@ function resolveDefaultTabsApi(): TabsApiLike | null {
   return null;
 }
 
+function resolveDefaultWindowsApi(): WindowsApiLike | null {
+  try {
+    const api = browser.windows;
+    if (
+      api &&
+      typeof api.getAll === 'function' &&
+      typeof api.remove === 'function'
+    ) {
+      return api;
+    }
+  } catch {
+    // Ignore when windows API is unavailable.
+  }
+  return null;
+}
+
 function resolveDefaultAlarmsApi(): AlarmsApiLike | null {
   try {
     const api = browser.alarms;
@@ -736,12 +956,17 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     options.dnrApi === undefined ? resolveDefaultDnrApi() : options.dnrApi;
   const tabsApi =
     options.tabsApi === undefined ? resolveDefaultTabsApi() : options.tabsApi;
+  const windowsApi =
+    options.windowsApi === undefined
+      ? resolveDefaultWindowsApi()
+      : options.windowsApi;
   const alarmsApi =
     options.alarmsApi === undefined
       ? resolveDefaultAlarmsApi()
       : options.alarmsApi;
   const getExtensionUrl = options.getExtensionUrl ?? defaultGetExtensionUrl;
   const now = options.now ?? (() => new Date());
+  const onThreatBlocked = options.onThreatBlocked;
 
   const enqueueSync = createSerialQueue();
   const enqueueUnlockMutation = createSerialQueue();
@@ -805,6 +1030,19 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     if (evaluation.reason === 'blocklist') {
       return getExtensionUrl(buildBlockedPageUrl(evaluation.entry, 'blocklist'));
     }
+    if (evaluation.reason === 'threat') {
+      return getExtensionUrl(
+        buildBlockedPageUrl(
+          {
+            domain: evaluation.domain,
+            threatCategory: evaluation.threatCategory,
+            threatRule: evaluation.threatRule,
+            threatLabel: evaluation.threatLabel,
+          },
+          'threat',
+        ),
+      );
+    }
     if (evaluation.reason === 'adult_content') {
       return getExtensionUrl(
         buildBlockedPageUrl({ domain: evaluation.domain }, 'adult_content'),
@@ -842,6 +1080,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     whitelistOnlyMode?: WhitelistOnlyModeConfig,
     scheduledBlock?: ActiveScheduledBlockContext,
     adultContent?: AdultContentConfig,
+    threatProtection?: ThreatProtectionConfig,
   ): Promise<number> {
     if (isPaused || !tabsApi) return 0;
 
@@ -855,6 +1094,11 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     let redirected = 0;
     for (const tab of tabs) {
       if (typeof tab.id !== 'number' || !tab.url) continue;
+      if (tab.incognito && adultContent?.enabled && adultContent.blockIncognito) {
+        await closeOrBlockIncognitoTab(tab.id);
+        redirected += 1;
+        continue;
+      }
       const evaluation = evaluateCustomBlockForUrl(
         tab.url,
         blocklist,
@@ -865,8 +1109,20 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
         whitelistOnlyMode,
         scheduledBlock,
         adultContent,
+        threatProtection,
       );
-      if (!evaluation.blocked) continue;
+      if (!evaluation.blocked) {
+        const safeUrl = applySafeSearchToUrl(tab.url, adultContent);
+        if (safeUrl && safeUrl !== tab.url) {
+          try {
+            await tabsApi.update(tab.id, { url: safeUrl });
+            redirected += 1;
+          } catch {
+            // Tab may have closed between query and update.
+          }
+        }
+        continue;
+      }
 
       const destination = resolveDestinationUrl(evaluation);
       if (destination === tab.url) continue;
@@ -874,12 +1130,136 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       try {
         await tabsApi.update(tab.id, { url: destination });
         redirected += 1;
+        if (evaluation.reason === 'threat' && onThreatBlocked) {
+          await onThreatBlocked({
+            tabId: tab.id,
+            url: tab.url,
+            domain: evaluation.domain,
+            category: evaluation.threatCategory,
+            severity: evaluation.threatSeverity,
+            rule: evaluation.threatRule,
+            label: evaluation.threatLabel,
+          });
+        }
       } catch {
         // Tab may have closed between query and update.
       }
     }
 
     return redirected;
+  }
+
+  async function closeOrBlockIncognitoTab(tabId: number): Promise<void> {
+    if (tabsApi?.remove) {
+      try {
+        await tabsApi.remove(tabId);
+        return;
+      } catch {
+        // Fallback to redirecting to the blocked page below.
+      }
+    }
+    if (tabsApi) {
+      try {
+        await tabsApi.update(tabId, {
+          url: getExtensionUrl(buildBlockedPageUrl({}, 'incognito_blocked')),
+        });
+      } catch {
+        // Ignore if tab closed before fallback redirect.
+      }
+    }
+  }
+
+  async function enforceIncognitoBlock(
+    adultContent: AdultContentConfig | undefined,
+    isPaused: boolean,
+  ): Promise<number> {
+    if (isPaused || !adultContent?.enabled || !adultContent.blockIncognito) {
+      return 0;
+    }
+
+    let closedCount = 0;
+    if (windowsApi) {
+      try {
+        const windows = await windowsApi.getAll();
+        for (const win of windows) {
+          if (win.incognito && typeof win.id === 'number') {
+            try {
+              await windowsApi.remove(win.id);
+              closedCount += 1;
+            } catch {
+              // Window may have already closed.
+            }
+          }
+        }
+      } catch {
+        // Ignore windows query errors.
+      }
+    }
+
+    if (tabsApi) {
+      try {
+        const tabs = await tabsApi.query({});
+        for (const tab of tabs) {
+          if (tab.incognito && typeof tab.id === 'number') {
+            await closeOrBlockIncognitoTab(tab.id);
+            closedCount += 1;
+          }
+        }
+      } catch {
+        // Ignore tabs query errors.
+      }
+    }
+
+    return closedCount;
+  }
+
+  async function handleIncognitoWindowCreated(
+    win: Browser.windows.Window,
+  ): Promise<boolean> {
+    if (!win.incognito || typeof win.id !== 'number') return false;
+    const settings = await store.getSettings();
+    const adultContent = settings.adultContent;
+    if (
+      settings.isPaused ||
+      !adultContent?.enabled ||
+      !adultContent.blockIncognito
+    ) {
+      return false;
+    }
+    if (windowsApi) {
+      try {
+        await windowsApi.remove(win.id);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async function handleIncognitoTabCreated(
+    tab: Browser.tabs.Tab,
+  ): Promise<boolean> {
+    if (!tab.incognito || typeof tab.id !== 'number') return false;
+    const settings = await store.getSettings();
+    const adultContent = settings.adultContent;
+    if (
+      settings.isPaused ||
+      !adultContent?.enabled ||
+      !adultContent.blockIncognito
+    ) {
+      return false;
+    }
+    if (typeof tab.windowId === 'number' && windowsApi) {
+      try {
+        await windowsApi.remove(tab.windowId);
+        return true;
+      } catch {
+        // Fallback to closing/blocking the individual tab below.
+      }
+    }
+    await closeOrBlockIncognitoTab(tab.id);
+    return true;
   }
 
   async function resolvePomodoroOverlay(
@@ -940,6 +1320,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     const whitelistOnlyMode = settings.whitelistOnlyMode;
     const adultContent = settings.adultContent;
     const trackingMonitor = settings.trackingMonitor;
+    const threatProtection = settings.threatProtection;
     const nextRules = buildDnrRules(
       blocklist,
       exceptions,
@@ -950,9 +1331,38 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       scheduledBlock,
       adultContent,
       trackingMonitor,
+      threatProtection,
     );
 
     if (dnrApi) {
+      let rulesToApply = nextRules;
+      if (typeof dnrApi.isRegexSupported === 'function') {
+        const filtered: DnrRule[] = [];
+        for (const rule of nextRules) {
+          const regex = rule.condition.regexFilter;
+          if (!regex) {
+            filtered.push(rule);
+            continue;
+          }
+          try {
+            const check = await dnrApi.isRegexSupported({
+              regex,
+              isCaseSensitive: rule.condition.isUrlFilterCaseSensitive ?? false,
+            });
+            if (check.isSupported) {
+              filtered.push(rule);
+            } else {
+              console.warn(
+                `[FocusLayer] Skipping unsupported DNR regex rule #${rule.id}: ${check.reason ?? 'unknown'}`,
+              );
+            }
+          } catch {
+            filtered.push(rule);
+          }
+        }
+        rulesToApply = filtered;
+      }
+
       try {
         const existingRules = await dnrApi.getDynamicRules();
         const removeRuleIds = existingRules
@@ -960,14 +1370,36 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
           .filter(isManagedRuleId);
         await dnrApi.updateDynamicRules({
           removeRuleIds,
-          addRules: nextRules,
+          addRules: rulesToApply,
         });
       } catch (err) {
-        console.error('[FocusLayer] Failed to sync declarativeNetRequest rules:', err);
+        console.error(
+          '[FocusLayer] Failed to sync declarativeNetRequest rules, retrying without regexFilter rules:',
+          err,
+        );
+        try {
+          const existingRules = await dnrApi.getDynamicRules();
+          const removeRuleIds = existingRules
+            .map((rule) => rule.id)
+            .filter(isManagedRuleId);
+          const nonRegexRules = rulesToApply.filter(
+            (rule) => !rule.condition.regexFilter,
+          );
+          await dnrApi.updateDynamicRules({
+            removeRuleIds,
+            addRules: nonRegexRules,
+          });
+        } catch (retryErr) {
+          console.error(
+            '[FocusLayer] Retry sync of non-regex declarativeNetRequest rules failed:',
+            retryErr,
+          );
+        }
       }
     }
 
     await scheduleNextExpiryAlarm(tempUnlocks);
+    await enforceIncognitoBlock(adultContent, isPaused);
     await enforceOpenTabs(
       blocklist,
       exceptions,
@@ -977,6 +1409,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       whitelistOnlyMode,
       scheduledBlock,
       adultContent,
+      threatProtection,
     );
   }
 
@@ -1062,6 +1495,18 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     changeInfo: { url?: string; status?: string },
     tab?: Browser.tabs.Tab,
   ): Promise<boolean> {
+    if (tab?.incognito) {
+      const settings = await store.getSettings();
+      if (
+        !settings.isPaused &&
+        settings.adultContent?.enabled &&
+        settings.adultContent.blockIncognito
+      ) {
+        await handleIncognitoTabCreated(tab);
+        return true;
+      }
+    }
+
     const targetUrl =
       changeInfo.url ?? (changeInfo.status === 'loading' ? tab?.url : undefined);
     if (!targetUrl || !/^https?:\/\//i.test(targetUrl) || !tabsApi) {
@@ -1094,14 +1539,39 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       settings.whitelistOnlyMode,
       scheduledBlock,
       settings.adultContent,
+      settings.threatProtection,
     );
-    if (!evaluation.blocked) return false;
+    if (!evaluation.blocked) {
+      if (!isPaused) {
+        const safeUrl = applySafeSearchToUrl(targetUrl, settings.adultContent);
+        if (safeUrl && safeUrl !== targetUrl) {
+          try {
+            await tabsApi.update(tabId, { url: safeUrl });
+            return true;
+          } catch {
+            return false;
+          }
+        }
+      }
+      return false;
+    }
 
     const destination = resolveDestinationUrl(evaluation);
     if (destination === targetUrl) return false;
 
     try {
       await tabsApi.update(tabId, { url: destination });
+      if (evaluation.reason === 'threat' && onThreatBlocked) {
+        await onThreatBlocked({
+          tabId,
+          url: targetUrl,
+          domain: evaluation.domain,
+          category: evaluation.threatCategory,
+          severity: evaluation.threatSeverity,
+          rule: evaluation.threatRule,
+          label: evaluation.threatLabel,
+        });
+      }
       return true;
     } catch {
       return false;
@@ -1111,6 +1581,9 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
   return {
     syncRules,
     enforceOpenTabs,
+    enforceIncognitoBlock,
+    handleIncognitoWindowCreated,
+    handleIncognitoTabCreated,
     handleTabUpdated,
     getActiveTempUnlocks,
     grantTempUnlock,

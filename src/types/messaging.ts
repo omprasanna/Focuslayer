@@ -14,6 +14,7 @@ import {
   PlatformIdSchema,
   PomodoroConfigSchema,
   SiteAccessConfigSchema,
+  ThreatProtectionConfigSchema,
   TrackingMonitorConfigSchema,
   WhitelistEntrySchema,
   ZappedElementSchema,
@@ -31,8 +32,10 @@ import {
   type KeywordFilter,
   type PlatformId,
   type PomodoroRuntimeState,
+  type TabThreatSnapshot,
   type TabTrackerSnapshot,
   type TempSiteUnlock,
+  type ThreatLog,
   type WhitelistEntry,
   type ZappedElement,
 } from './domain.ts';
@@ -189,8 +192,11 @@ export const RequestPayloadSchemas = {
     blockExplicitKeywords: z.boolean().optional(),
     enforceSafeSearch: z.boolean().optional(),
     allowExceptions: z.boolean().optional(),
+    blockIncognito: z.boolean().optional(),
     redirectUrl: z.string().nullable().optional(),
   }),
+  GET_INCOGNITO_STATUS: z.void(),
+  OPEN_EXTENSION_SETTINGS: z.void(),
   UPDATE_POMODORO_CONFIG: PomodoroConfigSchema.partial(),
   POMODORO_CONTROL: z.object({
     action: z.enum(['START', 'PAUSE', 'RESUME', 'SKIP', 'STOP']),
@@ -204,6 +210,15 @@ export const RequestPayloadSchemas = {
     tabId: z.number().int().nonnegative(),
   }),
   CLEAR_TRACKER_LOG: z.void(),
+  UPDATE_THREAT_PROTECTION_CONFIG: ThreatProtectionConfigSchema.partial(),
+  GET_TAB_THREAT_SNAPSHOT: z.object({
+    tabId: z.number().int().nonnegative(),
+  }),
+  DISMISS_THREAT_ALERTS: z.void(),
+  CLEAR_THREAT_LOG: z.void(),
+  ALLOW_THREAT_DOMAIN_EXCEPTION: z.object({
+    domain: z.string().min(1).max(253),
+  }),
   UNLOCK_SITE_TEMPORARILY: z.object({
     domain: z.string().min(1),
     pathPrefix: z.string().optional(),
@@ -330,8 +345,11 @@ export interface RequestPayloadMap {
     blockExplicitKeywords?: boolean;
     enforceSafeSearch?: boolean;
     allowExceptions?: boolean;
+    blockIncognito?: boolean;
     redirectUrl?: string | null;
   };
+  GET_INCOGNITO_STATUS: void;
+  OPEN_EXTENSION_SETTINGS: void;
   UPDATE_POMODORO_CONFIG: {
     workMinutes?: number;
     shortBreakMinutes?: number;
@@ -359,6 +377,24 @@ export interface RequestPayloadMap {
     tabId: number;
   };
   CLEAR_TRACKER_LOG: void;
+  UPDATE_THREAT_PROTECTION_CONFIG: {
+    enabled?: boolean;
+    blockPhishing?: boolean;
+    blockMalware?: boolean;
+    blockCryptominers?: boolean;
+    blockScams?: boolean;
+    enableHeuristics?: boolean;
+    allowExceptions?: boolean;
+    showAlerts?: boolean;
+  };
+  GET_TAB_THREAT_SNAPSHOT: {
+    tabId: number;
+  };
+  DISMISS_THREAT_ALERTS: void;
+  CLEAR_THREAT_LOG: void;
+  ALLOW_THREAT_DOMAIN_EXCEPTION: {
+    domain: string;
+  };
   UNLOCK_SITE_TEMPORARILY: {
     domain: string;
     pathPrefix?: string;
@@ -430,12 +466,21 @@ export interface RequestResponseMap {
   UPDATE_SITE_ACCESS: GlobalSettings;
   UPDATE_WHITELIST_ONLY_MODE: GlobalSettings;
   UPDATE_ADULT_CONTENT_CONFIG: GlobalSettings;
+  GET_INCOGNITO_STATUS: { allowed: boolean; blockIncognitoActive: boolean };
+  OPEN_EXTENSION_SETTINGS: { opened: boolean; manualHint?: string };
   UPDATE_POMODORO_CONFIG: GlobalSettings;
   POMODORO_CONTROL: PomodoroRuntimeState;
   SET_WEB_USAGE_TRACKING: GlobalSettings;
   UPDATE_TRACKING_MONITOR_CONFIG: GlobalSettings;
   GET_TAB_TRACKER_SNAPSHOT: TabTrackerSnapshot | null;
   CLEAR_TRACKER_LOG: void;
+  UPDATE_THREAT_PROTECTION_CONFIG: GlobalSettings;
+  GET_TAB_THREAT_SNAPSHOT: TabThreatSnapshot | null;
+  DISMISS_THREAT_ALERTS: ThreatLog;
+  CLEAR_THREAT_LOG: void;
+  ALLOW_THREAT_DOMAIN_EXCEPTION: {
+    entries: DomainExceptionEntry[];
+  };
   UNLOCK_SITE_TEMPORARILY: {
     unlock: TempSiteUnlock;
     activeUnlocks: TempSiteUnlock[];

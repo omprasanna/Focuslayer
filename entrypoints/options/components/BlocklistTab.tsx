@@ -48,6 +48,7 @@ export interface BlocklistTabProps {
   whitelistOnlyMode: WhitelistOnlyModeConfig;
   adultContent: AdultContentConfig;
   frictionPinConfigured: boolean;
+  incognitoAllowed?: boolean;
   tempSiteUnlocks: readonly TempSiteUnlock[];
   onSaveBlocklist: (next: CustomBlockEntry[]) => Promise<boolean>;
   onSaveDomainExceptions: (next: DomainExceptionEntry[]) => Promise<boolean>;
@@ -69,6 +70,7 @@ export interface BlocklistTabProps {
   onUpdateAdultContentConfig: (
     patch: Partial<AdultContentConfig>,
   ) => Promise<boolean>;
+  onOpenExtensionSettings?: () => Promise<void>;
   onRevokeSiteUnlock: (domain: string, pathPrefix?: string) => Promise<boolean>;
 }
 
@@ -158,6 +160,7 @@ export function BlocklistTab({
   whitelistOnlyMode,
   adultContent,
   frictionPinConfigured,
+  incognitoAllowed = false,
   tempSiteUnlocks,
   onSaveBlocklist,
   onSaveDomainExceptions,
@@ -165,6 +168,7 @@ export function BlocklistTab({
   onUpdateSiteAccess,
   onUpdateWhitelistOnlyMode,
   onUpdateAdultContentConfig,
+  onOpenExtensionSettings,
   onRevokeSiteUnlock,
 }: BlocklistTabProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -828,6 +832,81 @@ export function BlocklistTab({
                 void onUpdateAdultContentConfig({ allowExceptions: next })
               }
             />
+          </div>
+
+          <div
+            className="flex flex-col gap-2 border-t pt-3"
+            style={{ borderColor: 'var(--fl-border)' }}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">
+                  Disable Incognito / Private Mode (auto-close Incognito windows)
+                </span>
+                <span style={{ color: 'var(--fl-text-muted)' }}>
+                  Automatically closes Incognito/Private windows while Adult Content Blocking is active.
+                </span>
+              </div>
+              <Switch
+                checked={adultContent.blockIncognito === true}
+                aria-label="Disable Incognito mode"
+                onChange={(next) =>
+                  void onUpdateAdultContentConfig({ blockIncognito: next })
+                }
+              />
+            </div>
+
+            {adultContent.blockIncognito ? (
+              incognitoAllowed ? (
+                <div
+                  className="inline-flex w-fit items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: 'var(--fl-accent-subtle)',
+                    borderColor: 'var(--fl-accent-border)',
+                    color: 'var(--fl-accent)',
+                  }}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Incognito access: Granted</span>
+                </div>
+              ) : (
+                <div
+                  data-fl-incognito-warning="true"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-[11.5px]"
+                  style={{
+                    backgroundColor: 'var(--fl-warning-subtle)',
+                    borderColor: 'var(--fl-warning-border)',
+                    color: 'var(--fl-warning)',
+                  }}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AlertTriangle
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Enable <strong>&ldquo;Allow in Incognito&rdquo;</strong>{' '}
+                      in your browser&apos;s extension settings so FocusLayer
+                      can detect and close private windows.
+                    </span>
+                  </div>
+                  {onOpenExtensionSettings ? (
+                    <button
+                      type="button"
+                      onClick={() => void onOpenExtensionSettings()}
+                      className="h-7 shrink-0 cursor-pointer rounded border px-2.5 text-[11px] font-semibold"
+                      style={{
+                        backgroundColor: 'var(--fl-surface)',
+                        borderColor: 'var(--fl-warning-border)',
+                        color: 'var(--fl-warning)',
+                      }}
+                    >
+                      Open Extension Settings
+                    </button>
+                  ) : null}
+                </div>
+              )
+            ) : null}
           </div>
 
           <div

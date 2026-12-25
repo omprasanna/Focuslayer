@@ -4,9 +4,16 @@ import type {
   DomainExceptionEntry,
   ScheduledDomainRule,
   TempSiteUnlock,
+  ThreatProtectionConfig,
   WhitelistOnlyModeConfig,
 } from '../types/index.ts';
 import { matchAdultContentUrl } from './adultContentFilter.ts';
+import {
+  analyzeUrlThreat,
+  type ThreatCategory,
+  type ThreatRuleId,
+  type ThreatSeverity,
+} from './threatCatalog.ts';
 
 const FORBIDDEN_SCHEMES = [
   'chrome:',
@@ -37,6 +44,16 @@ export type CustomBlockEvaluation =
       blocked: false;
       exemptedBy?: DomainExceptionEntry;
       tempUnlock?: TempSiteUnlock;
+    }
+  | {
+      blocked: true;
+      reason: 'threat';
+      threatCategory: ThreatCategory;
+      threatSeverity: ThreatSeverity;
+      threatRule: ThreatRuleId;
+      threatLabel: string;
+      domain: string;
+      effectiveRedirectUrl: null;
     }
   | {
       blocked: true;
@@ -380,6 +397,7 @@ export function evaluateCustomBlockForUrl(
     enableWhitelistOnly?: boolean;
   },
   adultContent?: AdultContentConfig,
+  threatProtection?: ThreatProtectionConfig,
 ): CustomBlockEvaluation {
   if (isPaused) {
     return { blocked: false };
@@ -395,12 +413,20 @@ export function evaluateCustomBlockForUrl(
     return { blocked: false, tempUnlock };
   }
 
+  const threatMatch = threatProtection?.enabled
+    ? analyzeUrlThreat(urlStr, threatProtection)
+    : null;
   const adultMatch = matchAdultContentUrl(urlStr, adultContent);
   const exemptedBy = exceptions.find(
     (entry) => entry.enabled && matchesDomainRule(urlStr, entry),
   );
   if (
     exemptedBy &&
+    !(
+      threatMatch &&
+      threatProtection?.enabled &&
+      !threatProtection.allowExceptions
+    ) &&
     !(adultMatch.matched && adultContent?.enabled && !adultContent.allowExceptions)
   ) {
     return { blocked: false, exemptedBy };
@@ -412,12 +438,22 @@ export function evaluateCustomBlockForUrl(
   const effectiveAllowLocalhost = whitelistOnlyMode?.allowLocalhost ?? true;
 
   const isRedirectTargetBlocked = (targetUrl: string): boolean => {
+    const targetThreat = threatProtection?.enabled
+      ? analyzeUrlThreat(targetUrl, threatProtection)
+      : null;
     const targetAdultBlocked = matchAdultContentUrl(targetUrl, adultContent).matched;
     const targetTempUnlocked =
       isHostTemporarilyUnlocked(targetUrl, tempUnlocks, nowMs) !== undefined;
     const targetExempted = exceptions.some(
       (entry) => entry.enabled && matchesDomainRule(targetUrl, entry),
     );
+    if (
+      targetThreat &&
+      !targetTempUnlocked &&
+      !(targetExempted && threatProtection?.allowExceptions !== false)
+    ) {
+      return true;
+    }
     if (
       targetAdultBlocked &&
       !targetTempUnlocked &&
@@ -454,6 +490,19 @@ export function evaluateCustomBlockForUrl(
 
     return false;
   };
+
+  if (threatMatch) {
+    return {
+      blocked: true,
+      reason: 'threat',
+      threatCategory: threatMatch.category,
+      threatSeverity: threatMatch.severity,
+      threatRule: threatMatch.rule,
+      threatLabel: threatMatch.label,
+      domain: threatMatch.domain,
+      effectiveRedirectUrl: null,
+    };
+  }
 
   if (adultMatch.matched) {
     let effectiveRedirectUrl: string | null = null;

@@ -27,6 +27,8 @@ import {
   createDefaultPomodoroConfig,
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
+  createDefaultThreatLog,
+  createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
   createDefaultWhitelistOnlyModeConfig,
 } from '../../src/storage/defaults.ts';
@@ -51,6 +53,8 @@ import type {
   KeywordFilter,
   PlatformId,
   PomodoroConfig,
+  ThreatLog,
+  ThreatProtectionConfig,
   TrackerLogMap,
   TrackingMonitorConfig,
   VisualModifierKey,
@@ -164,6 +168,10 @@ export function OptionsApp({
   const [analytics, setAnalytics] = useState<AnalyticsMap>({});
   const [webUsage, setWebUsage] = useState<WebUsageMap>({});
   const [trackerLog, setTrackerLog] = useState<TrackerLogMap>({});
+  const [threatLog, setThreatLog] = useState<ThreatLog>(() =>
+    createDefaultThreatLog(),
+  );
+  const [incognitoAllowed, setIncognitoAllowed] = useState(false);
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
   );
@@ -205,6 +213,7 @@ export function OptionsApp({
       nextAnalytics,
       nextWebUsage,
       nextTrackerLog,
+      nextThreatLog,
     ] = await Promise.all([
       storageStore.getSettings(),
       storageStore.getProfiles(),
@@ -217,6 +226,7 @@ export function OptionsApp({
       storageStore.getAnalytics(),
       storageStore.getWebUsage(),
       storageStore.getTrackerLog(),
+      storageStore.getThreatLog(),
     ]);
 
     const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
@@ -239,6 +249,7 @@ export function OptionsApp({
     setAnalytics(nextAnalytics);
     setWebUsage(nextWebUsage);
     setTrackerLog(nextTrackerLog);
+    setThreatLog(nextThreatLog);
     setEffectiveState(nextEffective);
 
     const nextActiveId = nextEffective.effectiveProfileId;
@@ -270,6 +281,7 @@ export function OptionsApp({
         nextAnalytics,
         nextWebUsage,
         nextTrackerLog,
+        nextThreatLog,
       });
       setStorageBytes(serialized.length);
     } catch {
@@ -854,6 +866,52 @@ export function OptionsApp({
     return true;
   };
 
+  const handleOpenExtensionSettings = async (): Promise<void> => {
+    const res = await sendRequest('OPEN_EXTENSION_SETTINGS');
+    if (res.ok && !res.data.opened && res.data.manualHint) {
+      showNotice({ kind: 'warning', message: res.data.manualHint });
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'blocklist' && !settings?.adultContent?.blockIncognito) {
+      return;
+    }
+    let cancelled = false;
+    const checkIncognitoAccess = async () => {
+      let allowed = false;
+      try {
+        if (typeof browser.extension?.isAllowedIncognitoAccess === 'function') {
+          allowed = await browser.extension.isAllowedIncognitoAccess();
+        } else {
+          const res = await sendRequest('GET_INCOGNITO_STATUS');
+          allowed = res.ok ? res.data.allowed : false;
+        }
+      } catch {
+        allowed = false;
+      }
+      if (!cancelled) {
+        setIncognitoAllowed(allowed);
+      }
+    };
+    void checkIncognitoAccess();
+    const onFocus = () => {
+      void checkIncognitoAccess();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void checkIncognitoAccess();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeTab, settings?.adultContent?.blockIncognito]);
+
   const handleUpdateAdultContentConfig = async (
     patch: Partial<AdultContentConfig>,
   ): Promise<boolean> => {
@@ -1132,6 +1190,57 @@ export function OptionsApp({
     showNotice({
       kind: 'success',
       message: 'Saved Online Tracking Monitoring settings.',
+    });
+    return true;
+  };
+
+  const handleUpdateThreatProtectionConfig = async (
+    patch: Partial<ThreatProtectionConfig>,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_THREAT_PROTECTION_CONFIG', patch);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify Threat Protection settings',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateThreatProtectionConfig(patch);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Threat Protection settings.',
+    });
+    return true;
+  };
+
+  const handleDismissThreatAlerts = async (): Promise<boolean> => {
+    const res = await sendRequest('DISMISS_THREAT_ALERTS');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleClearThreatLog = async (): Promise<boolean> => {
+    const res = await sendRequest('CLEAR_THREAT_LOG');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Cleared blocked threat log.',
     });
     return true;
   };
@@ -1538,6 +1647,7 @@ export function OptionsApp({
                 settings.adultContent ?? createDefaultAdultContentConfig()
               }
               frictionPinConfigured={settings.frictionLock.pinHash !== null}
+              incognitoAllowed={incognitoAllowed}
               tempSiteUnlocks={effectiveState.tempSiteUnlocks ?? []}
               onSaveBlocklist={handleSaveBlocklist}
               onSaveDomainExceptions={handleSaveDomainExceptions}
@@ -1545,6 +1655,7 @@ export function OptionsApp({
               onUpdateSiteAccess={handleUpdateSiteAccess}
               onUpdateWhitelistOnlyMode={handleUpdateWhitelistOnlyMode}
               onUpdateAdultContentConfig={handleUpdateAdultContentConfig}
+              onOpenExtensionSettings={handleOpenExtensionSettings}
               onRevokeSiteUnlock={handleRevokeSiteUnlock}
             />
           ) : activeTab === 'keywords' ? (
@@ -1601,14 +1712,22 @@ export function OptionsApp({
               analytics={analytics}
               webUsage={webUsage}
               trackerLog={trackerLog}
+              threatLog={threatLog}
               trackBrowserWideUsage={settings.trackBrowserWideUsage !== false}
               trackingMonitor={
                 settings.trackingMonitor ?? createDefaultTrackingMonitorConfig()
+              }
+              threatProtection={
+                settings.threatProtection ??
+                createDefaultThreatProtectionConfig()
               }
               now={now}
               onClearAnalytics={handleClearAnalytics}
               onToggleWebUsageTracking={handleToggleWebUsageTracking}
               onUpdateTrackingMonitorConfig={handleUpdateTrackingMonitorConfig}
+              onUpdateThreatProtectionConfig={handleUpdateThreatProtectionConfig}
+              onDismissThreatAlerts={handleDismissThreatAlerts}
+              onClearThreatLog={handleClearThreatLog}
             />
           ) : (
             <BackupSettingsTab

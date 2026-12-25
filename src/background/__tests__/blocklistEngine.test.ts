@@ -18,6 +18,8 @@ import {
   DNR_PRIORITY_SAFESEARCH,
   DNR_PRIORITY_SCHEDULED_BLOCK,
   DNR_PRIORITY_TEMP_UNLOCK,
+  DNR_PRIORITY_THREAT_BLOCK,
+  DNR_PRIORITY_THREAT_STRICT,
   DNR_PRIORITY_TRACKER_BLOCK,
   DNR_PRIORITY_TRACKER_PARAMS,
   DNR_PRIORITY_WHITELIST_ONLY,
@@ -26,6 +28,13 @@ import {
   DNR_SCHEDULED_BLOCK_ID_END,
   DNR_SCHEDULED_BLOCK_ID_START,
   DNR_TEMP_UNLOCK_ID_START,
+  DNR_THREAT_BLOCK_ID_END,
+  DNR_THREAT_BLOCK_ID_START,
+  DNR_THREAT_CRYPTOMINER_MAIN_RULE_ID,
+  DNR_THREAT_CRYPTOMINER_SUB_RULE_ID,
+  DNR_THREAT_MALWARE_RULE_ID,
+  DNR_THREAT_PHISHING_RULE_ID,
+  DNR_THREAT_SCAM_RULE_ID,
   DNR_TRACKER_DOMAINS_RULE_ID,
   DNR_TRACKER_PARAMS_RULE_ID,
   DNR_WHITELIST_ONLY_ALLOW_END,
@@ -36,6 +45,7 @@ import {
   type AlarmsApiLike,
   type DnrApiLike,
   type TabsApiLike,
+  type WindowsApiLike,
 } from '../blocklistEngine.ts';
 import { ALARM_SITE_UNLOCK_EXPIRY } from '../constants.ts';
 
@@ -842,7 +852,12 @@ describe('blocklistEngine', () => {
       },
     });
     await engine.syncRules();
-    expect(dnrRules).toHaveLength(0);
+    expect(
+      dnrRules.some(
+        (r) =>
+          r.id >= DNR_ADULT_BLOCK_ID_START && r.id <= DNR_ADULT_BLOCK_ID_END,
+      ),
+    ).toBe(false);
   });
 
   it('builds third-party tracker blocking and tracking-param stripping DNR rules in band 35_000', () => {
@@ -887,5 +902,189 @@ describe('blocklistEngine', () => {
         stripTrackingParams: true,
       }),
     ).toEqual([]);
+  });
+
+  it('builds Threat Protection DNR rules in band 36_000..36_999 and invokes onThreatBlocked', async () => {
+    const threatCfg = {
+      enabled: true,
+      blockPhishing: true,
+      blockMalware: true,
+      blockCryptominers: true,
+      blockScams: true,
+      enableHeuristics: true,
+      allowExceptions: true,
+      showAlerts: true,
+    };
+    const rules = buildDnrRules(
+      [],
+      [],
+      false,
+      [],
+      Date.parse(NOW_ISO),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      threatCfg,
+    );
+
+    const phish = rules.find((r) => r.id === DNR_THREAT_PHISHING_RULE_ID)!;
+    const malware = rules.find((r) => r.id === DNR_THREAT_MALWARE_RULE_ID)!;
+    const minerMain = rules.find(
+      (r) => r.id === DNR_THREAT_CRYPTOMINER_MAIN_RULE_ID,
+    )!;
+    const minerSub = rules.find(
+      (r) => r.id === DNR_THREAT_CRYPTOMINER_SUB_RULE_ID,
+    )!;
+    const scam = rules.find((r) => r.id === DNR_THREAT_SCAM_RULE_ID)!;
+
+    expect(phish.priority).toBe(DNR_PRIORITY_THREAT_BLOCK);
+    expect(phish.action.redirect?.extensionPath).toContain('reason=threat');
+    expect(malware.action.redirect?.extensionPath).toContain(
+      'threatCategory=malware',
+    );
+    expect(minerMain.condition.requestDomains).toContain('coinhive.com');
+    expect(minerSub.action.type).toBe('block');
+    expect(scam.action.redirect?.extensionPath).toContain('threatCategory=scam');
+
+    const strictRules = buildDnrRules(
+      [],
+      [],
+      false,
+      [],
+      Date.parse(NOW_ISO),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ...threatCfg, allowExceptions: false },
+    );
+    expect(
+      strictRules.find((r) => r.id === DNR_THREAT_PHISHING_RULE_ID)?.priority,
+    ).toBe(DNR_PRIORITY_THREAT_STRICT);
+    expect(DNR_PRIORITY_THREAT_STRICT).toBeGreaterThan(
+      DNR_PRIORITY_DOMAIN_EXCEPTION,
+    );
+
+    // onThreatBlocked callback fires when redirecting a threat tab
+    const onThreatBlocked = vi.fn();
+    const dnrRules: Browser.declarativeNetRequest.Rule[] = [];
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => [...dnrRules]),
+      updateDynamicRules: vi.fn(async ({ removeRuleIds = [], addRules = [] }) => {
+        const removeSet = new Set(removeRuleIds);
+        const remaining = dnrRules.filter((r) => !removeSet.has(r.id));
+        dnrRules.length = 0;
+        dnrRules.push(...remaining, ...addRules);
+      }),
+    };
+    const tabsApi: TabsApiLike = {
+      query: vi.fn(async () => [
+        { id: 7, url: 'https://phishing.focuslayer.test/login' } as Browser.tabs.Tab,
+      ]),
+      update: vi.fn(async () => undefined),
+    };
+    const engine = createBlocklistEngine({
+      store,
+      dnrApi,
+      tabsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(NOW_ISO),
+      onThreatBlocked,
+    });
+    await engine.syncRules();
+    expect(
+      dnrRules.some(
+        (r) =>
+          r.id >= DNR_THREAT_BLOCK_ID_START && r.id <= DNR_THREAT_BLOCK_ID_END,
+      ),
+    ).toBe(true);
+    expect(onThreatBlocked).toHaveBeenCalledTimes(1);
+    expect(onThreatBlocked).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tabId: 7,
+        domain: 'phishing.focuslayer.test',
+        category: 'phishing',
+      }),
+    );
+  });
+
+  it('rewrites search URLs with SafeSearch fallback, filters unsupported regex rules, and closes Incognito windows/tabs', async () => {
+    const dnrRules: Browser.declarativeNetRequest.Rule[] = [];
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => [...dnrRules]),
+      updateDynamicRules: vi.fn(async ({ removeRuleIds = [], addRules = [] }) => {
+        const removeSet = new Set(removeRuleIds);
+        const remaining = dnrRules.filter((r) => !removeSet.has(r.id));
+        dnrRules.length = 0;
+        dnrRules.push(...remaining, ...addRules);
+      }),
+      isRegexSupported: vi.fn(async ({ regex }) => ({
+        isSupported: !regex.includes('shemale'),
+        reason: regex.includes('shemale') ? 'memoryLimitExceeded' : undefined,
+      })),
+    };
+    const tabsApi: TabsApiLike = {
+      query: vi.fn(async () => [
+        { id: 1, url: 'https://www.google.co.in/search?q=cats' } as Browser.tabs.Tab,
+        { id: 2, incognito: true, windowId: 55, url: 'https://example.com/' } as Browser.tabs.Tab,
+      ]),
+      update: vi.fn(async () => undefined),
+      remove: vi.fn(async () => undefined),
+    };
+    const windowsApi: WindowsApiLike = {
+      getAll: vi.fn(async () => [
+        { id: 55, incognito: true } as Browser.windows.Window,
+        { id: 1, incognito: false } as Browser.windows.Window,
+      ]),
+      remove: vi.fn(async () => undefined),
+    };
+
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      adultContent: {
+        enabled: true,
+        blockAdultDomains: true,
+        blockAdultTlds: true,
+        blockExplicitKeywords: true,
+        enforceSafeSearch: true,
+        allowExceptions: true,
+        blockIncognito: true,
+        redirectUrl: null,
+      },
+    });
+
+    const engine = createBlocklistEngine({
+      store,
+      dnrApi,
+      tabsApi,
+      windowsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(NOW_ISO),
+    });
+
+    await engine.syncRules();
+
+    // Unsupported regex chunk filtered out cleanly while SafeSearch rules still synced
+    expect(
+      dnrRules.some((r) => r.id === DNR_SAFESEARCH_ID_START),
+    ).toBe(true);
+    expect(
+      dnrRules.some((r) => r.condition.regexFilter?.includes('shemale')),
+    ).toBe(false);
+
+    // Incognito window closed immediately and Google India search rewritten with safe=active
+    expect(windowsApi.remove).toHaveBeenCalledWith(55);
+    expect(windowsApi.remove).not.toHaveBeenCalledWith(1);
+    expect(tabsApi.update).toHaveBeenCalledWith(1, {
+      url: 'https://www.google.co.in/search?q=cats&safe=active',
+    });
+
+    // Already-safe URL returns false (no redirect loop)
+    const didRewrite = await engine.handleTabUpdated(1, {
+      url: 'https://www.google.co.in/search?q=cats&safe=active',
+    });
+    expect(didRewrite).toBe(false);
   });
 });

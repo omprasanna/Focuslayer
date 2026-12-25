@@ -302,6 +302,7 @@ export const AdultContentConfigSchema = z.object({
   blockExplicitKeywords: z.boolean(),
   enforceSafeSearch: z.boolean(),
   allowExceptions: z.boolean(),
+  blockIncognito: z.boolean().optional(),
   redirectUrl: ExternalHttpUrlSchema.nullable(),
 });
 export type AdultContentConfig = z.infer<typeof AdultContentConfigSchema>;
@@ -377,6 +378,62 @@ export const TabTrackerSnapshotSchema = z.object({
 });
 export type TabTrackerSnapshot = z.infer<typeof TabTrackerSnapshotSchema>;
 
+export const THREAT_CATEGORIES = [
+  'phishing',
+  'malware',
+  'cryptominer',
+  'scam',
+] as const;
+export const ThreatCategorySchema = z.enum(THREAT_CATEGORIES);
+export type ThreatCategory = z.infer<typeof ThreatCategorySchema>;
+
+export const THREAT_SEVERITIES = ['high', 'medium'] as const;
+export const ThreatSeveritySchema = z.enum(THREAT_SEVERITIES);
+export type ThreatSeverity = z.infer<typeof ThreatSeveritySchema>;
+
+export const ThreatProtectionConfigSchema = z.object({
+  enabled: z.boolean(),
+  blockPhishing: z.boolean(),
+  blockMalware: z.boolean(),
+  blockCryptominers: z.boolean(),
+  blockScams: z.boolean(),
+  enableHeuristics: z.boolean(),
+  allowExceptions: z.boolean(),
+  showAlerts: z.boolean(),
+});
+export type ThreatProtectionConfig = z.infer<typeof ThreatProtectionConfigSchema>;
+
+export const ThreatEventSchema = z.object({
+  id: z.string().min(1),
+  timestamp: IsoDateTimeSchema,
+  dateKey: IsoDateSchema,
+  domain: z.string().min(1),
+  sanitizedUrl: z.string().min(1).max(300),
+  siteDomain: z.string().optional(),
+  category: ThreatCategorySchema,
+  severity: ThreatSeveritySchema,
+  rule: z.string().min(1),
+  label: z.string().min(1),
+  source: z.enum(['navigation', 'subresource']),
+  action: z.enum(['blocked', 'detected']),
+});
+export type ThreatEvent = z.infer<typeof ThreatEventSchema>;
+
+export const ThreatLogSchema = z.object({
+  events: z.array(ThreatEventSchema).max(500),
+  lastAcknowledgedAt: IsoDateTimeSchema.nullable(),
+});
+export type ThreatLog = z.infer<typeof ThreatLogSchema>;
+
+export const TabThreatSnapshotSchema = z.object({
+  tabId: z.number().int(),
+  siteDomain: z.string(),
+  blockedCount: z.number().int().nonnegative(),
+  detectedCount: z.number().int().nonnegative(),
+  recentThreats: z.array(ThreatEventSchema),
+});
+export type TabThreatSnapshot = z.infer<typeof TabThreatSnapshotSchema>;
+
 export const POMODORO_PHASES = [
   'IDLE',
   'WORK',
@@ -426,6 +483,7 @@ export const GlobalSettingsSchema = z.object({
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   adultContent: AdultContentConfigSchema.optional(),
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
+  threatProtection: ThreatProtectionConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -701,6 +759,7 @@ export const EffectiveStateSchema = z.object({
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   adultContent: AdultContentConfigSchema.optional(),
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
+  threatProtection: ThreatProtectionConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
@@ -731,6 +790,7 @@ export const ExportedSettingsSchema = z.strictObject({
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   adultContent: AdultContentConfigSchema.optional(),
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
+  threatProtection: ThreatProtectionConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -765,6 +825,7 @@ export const FocusLayerExportV1Schema = z
       analytics: AnalyticsMapSchema.optional(),
       webUsage: WebUsageMapSchema.optional(),
       trackerLog: TrackerLogMapSchema.optional(),
+      threatLog: ThreatLogSchema.optional(),
     }),
   })
   .superRefine((envelope, ctx) => {

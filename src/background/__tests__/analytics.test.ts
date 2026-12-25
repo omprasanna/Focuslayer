@@ -5,6 +5,7 @@ import { createStorageStore } from '../../storage/store.ts';
 import {
   computeFilteredTwelveWeekReport,
   computeNextMidnightMs,
+  computeThreatReport,
   computeTrackerReport,
   computeWebUsageReport,
   createAnalyticsEngine,
@@ -265,5 +266,62 @@ describe('analyticsEngine', () => {
     const engine = createAnalyticsEngine({ store });
     await engine.runMidnightMaintenance(now);
     expect((await store.getTrackerLog())[expiredKey]).toBeUndefined();
+  });
+
+  it('computes threat reports with unread alerts and prunes expired threat events on midnight maintenance', async () => {
+    const now = new Date(2026, 11, 20, 12, 0, 0);
+    const expiredDay = new Date(2026, 8, 20, 12, 0, 0);
+    await store.recordThreatEventsBatch(
+      [
+        {
+          id: 't-old',
+          timestamp: expiredDay.toISOString(),
+          dateKey: getLocalDateKey(expiredDay),
+          domain: 'old-scam.example',
+          sanitizedUrl: 'https://old-scam.example/',
+          category: 'scam',
+          severity: 'medium',
+          rule: 'catalog_domain',
+          label: 'Old scam',
+          source: 'navigation',
+          action: 'blocked',
+        },
+        {
+          id: 't-new',
+          timestamp: now.toISOString(),
+          dateKey: getLocalDateKey(now),
+          domain: 'phishing.focuslayer.test',
+          sanitizedUrl: 'https://phishing.focuslayer.test/login',
+          category: 'phishing',
+          severity: 'high',
+          rule: 'catalog_domain',
+          label: 'Known phishing domain',
+          source: 'navigation',
+          action: 'blocked',
+        },
+      ],
+      now,
+    );
+
+    const report = computeThreatReport(await store.getThreatLog(), {
+      range: '7d',
+      now,
+    });
+    expect(report.blockedCount).toBe(1);
+    expect(report.highSeverityCount).toBe(1);
+    expect(report.unreadAlerts).toBe(1);
+    expect(report.byCategory.phishing).toBe(1);
+
+    await store.acknowledgeThreatAlerts(now);
+    expect(
+      computeThreatReport(await store.getThreatLog(), { range: '7d', now })
+        .unreadAlerts,
+    ).toBe(0);
+
+    const engine = createAnalyticsEngine({ store });
+    await engine.runMidnightMaintenance(now);
+    expect((await store.getThreatLog()).events.map((e) => e.id)).toEqual([
+      't-new',
+    ]);
   });
 });

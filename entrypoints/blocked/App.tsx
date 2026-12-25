@@ -1,13 +1,23 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, KeyRound, Lock, ShieldBan, Settings, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  KeyRound,
+  Lock,
+  Settings,
+  ShieldAlert,
+  ShieldBan,
+  X,
+} from 'lucide-react';
 import { browser } from 'wxt/browser';
 import { BlockedPageVisual } from '../../src/components/BlockedPageVisual.tsx';
 import { sendRequest } from '../../src/messaging/bus.ts';
 import { createDefaultBlockedPageAppearance } from '../../src/storage/defaults.ts';
 import { storageStore } from '../../src/storage/store.ts';
+import { normalizeDomainInput } from '../../src/utils/domainMatcher.ts';
 import type {
   BlockedPageAppearance,
   EffectiveSiteAccessSummary,
+  ThreatProtectionConfig,
 } from '../../src/types/index.ts';
 
 interface BlockedPageInfo {
@@ -18,6 +28,9 @@ interface BlockedPageInfo {
   reason: string;
   ruleId: string | null;
   scheduleName: string | null;
+  threatCategory: string | null;
+  threatRule: string | null;
+  threatLabel: string | null;
 }
 
 function readBlockedParams(): BlockedPageInfo {
@@ -36,13 +49,20 @@ function readBlockedParams(): BlockedPageInfo {
         ? 'Unlisted website'
         : reason === 'adult_content'
           ? 'Restricted website'
-          : 'This website'),
+          : reason === 'threat'
+            ? 'Flagged website'
+            : reason === 'incognito_blocked'
+              ? 'Incognito / Private Window'
+              : 'This website'),
     hasDomain: rawDomain.length > 0,
     pathPrefix: rawPath || null,
     label: rawLabel || null,
     reason,
     ruleId: params.get('ruleId'),
     scheduleName: rawSchedule || null,
+    threatCategory: params.get('threatCategory')?.trim() || null,
+    threatRule: params.get('threatRule')?.trim() || null,
+    threatLabel: params.get('threatLabel')?.trim() || null,
   };
 }
 
@@ -55,6 +75,17 @@ export function BlockedApp() {
   );
   const [siteAccess, setSiteAccess] =
     useState<EffectiveSiteAccessSummary | null>(null);
+  const [threatProtection, setThreatProtection] =
+    useState<ThreatProtectionConfig | null>(null);
+  const [resolvedThreatDomain, setResolvedThreatDomain] = useState<string | null>(
+    info.hasDomain ? info.domain : null,
+  );
+  const [trustDomainInput, setTrustDomainInput] = useState(
+    info.hasDomain ? info.domain : '',
+  );
+  const [confirmTrust, setConfirmTrust] = useState(false);
+  const [trustError, setTrustError] = useState<string | null>(null);
+  const [trusting, setTrusting] = useState(false);
   const [unlockDuration, setUnlockDuration] = useState<number>(15);
   const [unlockDomainInput, setUnlockDomainInput] = useState(
     info.hasDomain ? info.domain : '',
@@ -77,10 +108,36 @@ export function BlockedApp() {
           setSiteAccess(state.siteAccess);
           setUnlockDuration(state.siteAccess.defaultUnlockMinutes);
         }
+        if (state.threatProtection) {
+          setThreatProtection(state.threatProtection);
+        }
         if (info.ruleId && state.blocklist) {
           const matched = state.blocklist.find((e) => e.id === info.ruleId);
           if (matched?.label) {
             setRuleLabel(matched.label);
+          }
+        }
+        if (info.reason === 'threat' && !info.hasDomain) {
+          try {
+            const currentTab = await browser.tabs?.getCurrent?.();
+            if (!cancelled && typeof currentTab?.id === 'number') {
+              const snapRes = await sendRequest('GET_TAB_THREAT_SNAPSHOT', {
+                tabId: currentTab.id,
+              });
+              if (!cancelled && snapRes.ok && snapRes.data) {
+                const recovered = (
+                  snapRes.data.recentThreats[0]?.domain ||
+                  snapRes.data.siteDomain ||
+                  ''
+                ).trim();
+                if (recovered) {
+                  setResolvedThreatDomain(recovered);
+                  setTrustDomainInput(recovered);
+                }
+              }
+            }
+          } catch {
+            // Keep manual fallback input if tab snapshot lookup fails.
           }
         }
       } catch {
@@ -90,7 +147,7 @@ export function BlockedApp() {
     return () => {
       cancelled = true;
     };
-  }, [info.ruleId]);
+  }, [info.ruleId, info.reason, info.hasDomain]);
 
   const handleCloseTab = async () => {
     try {
@@ -122,7 +179,12 @@ export function BlockedApp() {
   };
 
   const handleManageBlocklist = async () => {
-    const hash = info.reason === 'scheduled_block' ? 'schedules' : 'blocklist';
+    const hash =
+      info.reason === 'threat'
+        ? 'threats'
+        : info.reason === 'scheduled_block'
+          ? 'schedules'
+          : 'blocklist';
     try {
       const base = browser.runtime.getURL('/options.html');
       await browser.tabs.create({ url: `${base}#${hash}` });
@@ -132,6 +194,35 @@ export function BlockedApp() {
       } catch {
         // Ignore in non-browser environments.
       }
+    }
+  };
+
+  const isThreat = info.reason === 'threat';
+  const effectiveDomain =
+    isThreat && resolvedThreatDomain ? resolvedThreatDomain : info.domain;
+  const effectiveHasDomain =
+    info.hasDomain || Boolean(isThreat && resolvedThreatDomain);
+
+  const handleTrustFalsePositive = async () => {
+    const candidate = (effectiveHasDomain ? effectiveDomain : trustDomainInput).trim();
+    const normalized = normalizeDomainInput(candidate);
+    if (!normalized.ok) {
+      setTrustError(normalized.error);
+      return;
+    }
+    setTrustError(null);
+    setTrusting(true);
+    try {
+      const res = await sendRequest('ALLOW_THREAT_DOMAIN_EXCEPTION', {
+        domain: normalized.domain,
+      });
+      if (!res.ok) {
+        setTrustError(res.message);
+        return;
+      }
+      window.location.replace(`https://${normalized.domain}/`);
+    } finally {
+      setTrusting(false);
     }
   };
 
@@ -170,31 +261,42 @@ export function BlockedApp() {
   const isWhitelistOnly = info.reason === 'whitelist_only';
   const isScheduledBlock = info.reason === 'scheduled_block';
   const isAdultContent = info.reason === 'adult_content';
+  const isIncognitoBlocked = info.reason === 'incognito_blocked';
   const displayTarget = info.pathPrefix
-    ? `${info.domain}${info.pathPrefix}`
-    : info.domain;
-  const subtitle = isAdultContent
+    ? `${effectiveDomain}${info.pathPrefix}`
+    : effectiveDomain;
+  const subtitle = isIncognitoBlocked
     ? 'FocusLayer · Adult Content Blocker'
-    : isScheduledBlock
-      ? info.scheduleName
-        ? `FocusLayer · Scheduled Block (${info.scheduleName})`
-        : 'FocusLayer · Scheduled Block'
-      : isWhitelistOnly
-        ? info.scheduleName
-          ? `FocusLayer · Whitelist-Only (${info.scheduleName})`
-          : 'FocusLayer · Whitelist-Only Mode'
-        : 'FocusLayer · Custom Blocklist';
-  const defaultBlockedMessage = isAdultContent
-    ? 'This website was blocked by FocusLayer Adult Content Blocking. Close the tab or head back to stay focused.'
-    : isScheduledBlock
-      ? `This website is blocked by your active Focus Schedule${
-          info.scheduleName ? ` ("${info.scheduleName}")` : ''
-        }. It will automatically unlock when the schedule ends.`
-      : isWhitelistOnly
-        ? `Whitelist-Only Browsing Mode is active${
-            info.scheduleName ? ` under "${info.scheduleName}"` : ''
-          }. Only websites in your Website Exceptions list are allowed right now.`
-        : 'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.';
+    : isThreat
+      ? `FocusLayer · Threat Protection${info.threatCategory ? ` (${info.threatCategory})` : ''}`
+      : isAdultContent
+        ? 'FocusLayer · Adult Content Blocker'
+        : isScheduledBlock
+          ? info.scheduleName
+            ? `FocusLayer · Scheduled Block (${info.scheduleName})`
+            : 'FocusLayer · Scheduled Block'
+          : isWhitelistOnly
+            ? info.scheduleName
+              ? `FocusLayer · Whitelist-Only (${info.scheduleName})`
+              : 'FocusLayer · Whitelist-Only Mode'
+            : 'FocusLayer · Custom Blocklist';
+  const defaultBlockedMessage = isIncognitoBlocked
+    ? 'Incognito / Private Mode is disabled while Adult Content Blocking is active. Use a normal browser window to continue browsing safely.'
+    : isThreat
+      ? info.threatLabel
+        ? `Blocked locally by FocusLayer Threat Protection: ${info.threatLabel}. Close this tab to stay safe.`
+        : 'This website was flagged by FocusLayer Threat Protection as potentially malicious or deceptive. Close this tab to stay safe.'
+      : isAdultContent
+        ? 'This website was blocked by FocusLayer Adult Content Blocking. Close the tab or head back to stay focused.'
+        : isScheduledBlock
+          ? `This website is blocked by your active Focus Schedule${
+              info.scheduleName ? ` ("${info.scheduleName}")` : ''
+            }. It will automatically unlock when the schedule ends.`
+          : isWhitelistOnly
+            ? `Whitelist-Only Browsing Mode is active${
+                info.scheduleName ? ` under "${info.scheduleName}"` : ''
+              }. Only websites in your Website Exceptions list are allowed right now.`
+            : 'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.';
 
   return (
     <main
@@ -221,14 +323,22 @@ export function BlockedApp() {
               color: 'var(--fl-danger)',
             }}
           >
-            <ShieldBan className="h-5 w-5" aria-hidden="true" />
+            {isThreat ? (
+              <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <ShieldBan className="h-5 w-5" aria-hidden="true" />
+            )}
           </div>
           <div className="min-w-0">
             <h1
               id="fl-blocked-heading"
               className="text-lg font-semibold tracking-tight"
             >
-              {appearance.customHeadline.trim() || 'Website Blocked'}
+              {isIncognitoBlocked
+                ? 'Incognito Mode Disabled'
+                : isThreat
+                  ? 'Malicious Website Blocked'
+                  : appearance.customHeadline.trim() || 'Website Blocked'}
             </h1>
             <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
               {subtitle}
@@ -273,7 +383,34 @@ export function BlockedApp() {
           </div>
         </div>
 
-        {siteAccess?.enabled && siteAccess.hasPassword ? (
+        {isThreat && info.threatCategory ? (
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px]">
+            <span
+              className="rounded border px-2 py-0.5 font-mono font-semibold uppercase"
+              style={{
+                backgroundColor: 'var(--fl-danger-subtle)',
+                borderColor: 'var(--fl-danger-border)',
+                color: 'var(--fl-danger)',
+              }}
+            >
+              {info.threatCategory}
+            </span>
+            {info.threatRule ? (
+              <span
+                className="rounded border px-2 py-0.5 font-mono"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text-muted)',
+                }}
+              >
+                Rule: {info.threatRule}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!isThreat && !isIncognitoBlocked && siteAccess?.enabled && siteAccess.hasPassword ? (
           <form
             onSubmit={(e) => void handleUnlockSite(e)}
             data-fl-site-unlock-form="true"
@@ -428,9 +565,94 @@ export function BlockedApp() {
             }}
           >
             <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-            {isScheduledBlock ? 'Manage Schedules' : 'Manage Blocklist'}
+            {isThreat
+              ? 'Manage Threat Protection'
+              : isScheduledBlock
+                ? 'Manage Schedules'
+                : 'Manage Blocklist'}
           </button>
         </div>
+
+        {isThreat && threatProtection?.allowExceptions !== false ? (
+          <div
+            className="mt-4 border-t pt-3"
+            style={{ borderColor: 'var(--fl-border)' }}
+          >
+            {!confirmTrust ? (
+              <button
+                type="button"
+                onClick={() => setConfirmTrust(true)}
+                className="cursor-pointer text-[11.5px] underline underline-offset-2"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Trust this site (false positive)
+              </button>
+            ) : (
+              <div className="flex flex-col gap-2 text-xs">
+                {effectiveHasDomain ? (
+                  <p style={{ color: 'var(--fl-text-muted)' }}>
+                    Only proceed if you are certain{' '}
+                    <strong className="font-mono">{effectiveDomain}</strong> is
+                    safe.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    <p style={{ color: 'var(--fl-text-muted)' }}>
+                      Enter the domain to trust only if you are certain it is
+                      safe.
+                    </p>
+                    <input
+                      type="text"
+                      name="trustThreatDomain"
+                      value={trustDomainInput}
+                      onChange={(e) => setTrustDomainInput(e.target.value)}
+                      placeholder="Domain to trust (e.g. example.com)"
+                      aria-label="Domain to trust"
+                      className="h-8 w-full rounded-md border px-2.5 font-mono text-xs"
+                      style={{
+                        backgroundColor: 'var(--fl-surface)',
+                        borderColor: 'var(--fl-border)',
+                        color: 'var(--fl-text)',
+                      }}
+                    />
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={trusting}
+                    onClick={() => void handleTrustFalsePositive()}
+                    className="h-7 cursor-pointer rounded border px-2.5 text-[11.5px] font-medium disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--fl-danger-subtle)',
+                      borderColor: 'var(--fl-danger-border)',
+                      color: 'var(--fl-danger)',
+                    }}
+                  >
+                    {trusting ? 'Trusting…' : 'Confirm Trust & Open'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmTrust(false)}
+                    className="h-7 cursor-pointer rounded border px-2.5 text-[11.5px]"
+                    style={{
+                      backgroundColor: 'var(--fl-surface-elevated)',
+                      borderColor: 'var(--fl-border)',
+                      color: 'var(--fl-text-muted)',
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+                {trustError ? (
+                  <p role="alert" style={{ color: 'var(--fl-danger)' }}>
+                    {trustError}
+                  </p>
+                ) : null}
+              </div>
+            )}
+          </div>
+        ) : null}
       </section>
     </main>
   );

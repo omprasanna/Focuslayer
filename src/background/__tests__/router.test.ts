@@ -1727,4 +1727,159 @@ describe('background message router', () => {
     expect(cleared.ok).toBe(true);
     expect(await store.getTrackerLog()).toEqual({});
   });
+
+  it('gates threat protection loosening and false-positive exceptions behind Friction Lock and round-trips threatLog', async () => {
+    mountRouter();
+
+    const pinHash = await sha256Hex('2468');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    const lockedDisable = await sendRequest('UPDATE_THREAT_PROTECTION_CONFIG', {
+      enabled: false,
+    });
+    expect(lockedDisable.ok).toBe(false);
+    if (!lockedDisable.ok) {
+      expect(lockedDisable.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    const lockedTrust = await sendRequest('ALLOW_THREAT_DOMAIN_EXCEPTION', {
+      domain: 'phishing.focuslayer.test',
+    });
+    expect(lockedTrust.ok).toBe(false);
+    if (!lockedTrust.ok) {
+      expect(lockedTrust.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Unlock and allow false-positive exception
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    const trustRes = await sendRequest('ALLOW_THREAT_DOMAIN_EXCEPTION', {
+      domain: 'phishing.focuslayer.test',
+    });
+    expect(trustRes.ok).toBe(true);
+    expect(
+      (await store.getDomainExceptions()).some(
+        (e) => e.domain === 'phishing.focuslayer.test',
+      ),
+    ).toBe(true);
+
+    await store.recordThreatEventsBatch(
+      [
+        {
+          id: 't-export',
+          timestamp: fixedNow.toISOString(),
+          dateKey: '2026-12-20',
+          domain: 'malware.focuslayer.test',
+          sanitizedUrl: 'https://malware.focuslayer.test/',
+          category: 'malware',
+          severity: 'high',
+          rule: 'catalog_domain',
+          label: 'Known malware domain',
+          source: 'navigation',
+          action: 'blocked',
+        },
+      ],
+      fixedNow,
+    );
+
+    const exported = await store.exportConfig({
+      includeAnalytics: true,
+      now: fixedNow,
+    });
+    expect(exported.data.threatLog?.events).toHaveLength(1);
+
+    const ackRes = await sendRequest('DISMISS_THREAT_ALERTS');
+    expect(ackRes.ok).toBe(true);
+    if (ackRes.ok) {
+      expect(ackRes.data.lastAcknowledgedAt).not.toBeNull();
+    }
+
+    const clearRes = await sendRequest('CLEAR_THREAT_LOG');
+    expect(clearRes.ok).toBe(true);
+    expect((await store.getThreatLog()).events).toHaveLength(0);
+  });
+
+  it('gates disabling blockIncognito behind Friction Lock and reports GET_INCOGNITO_STATUS', async () => {
+    mountRouter();
+
+    const pinHash = await sha256Hex('2468');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      adultContent: {
+        enabled: true,
+        blockAdultDomains: true,
+        blockAdultTlds: true,
+        blockExplicitKeywords: true,
+        enforceSafeSearch: true,
+        allowExceptions: true,
+        blockIncognito: true,
+        redirectUrl: null,
+      },
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    const lockedOff = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      blockIncognito: false,
+    });
+    expect(lockedOff.ok).toBe(false);
+    if (!lockedOff.ok) {
+      expect(lockedOff.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    const status = await sendRequest('GET_INCOGNITO_STATUS');
+    expect(status.ok).toBe(true);
+    if (status.ok) {
+      expect(status.data.blockIncognitoActive).toBe(true);
+      expect(typeof status.data.allowed).toBe('boolean');
+    }
+
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    const unlockedOff = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      blockIncognito: false,
+    });
+    expect(unlockedOff.ok).toBe(true);
+    if (unlockedOff.ok) {
+      expect(unlockedOff.data.adultContent?.blockIncognito).toBe(false);
+    }
+  });
+
+  it('reports whether OPEN_EXTENSION_SETTINGS succeeded or returns a manualHint on failure', async () => {
+    mountRouter();
+
+    const createSpy = vi
+      .spyOn(fakeBrowser.tabs, 'create')
+      .mockResolvedValueOnce(undefined);
+    const okRes = await sendRequest('OPEN_EXTENSION_SETTINGS');
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.data).toEqual({ opened: true });
+    }
+
+    createSpy.mockRejectedValueOnce(new Error('Disallowed URL'));
+    const fallbackRes = await sendRequest('OPEN_EXTENSION_SETTINGS');
+    expect(fallbackRes.ok).toBe(true);
+    if (fallbackRes.ok) {
+      expect(fallbackRes.data.opened).toBe(false);
+      expect(fallbackRes.data.manualHint).toBeTruthy();
+    }
+    createSpy.mockRestore();
+  });
 });

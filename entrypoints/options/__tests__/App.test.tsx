@@ -1287,6 +1287,14 @@ describe('OptionsApp', () => {
         'button[aria-label="Allow Website Exceptions to override adult filter"]',
       ) as HTMLButtonElement,
     );
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Disable Incognito mode"]',
+      ) as HTMLButtonElement,
+    );
+    expect(
+      container.querySelector('[data-fl-incognito-warning="true"]'),
+    ).not.toBeNull();
 
     const adultRedirectInput = container.querySelector(
       'input[name="adultRedirectUrl"]',
@@ -1299,6 +1307,7 @@ describe('OptionsApp', () => {
       enabled: true,
       allowExceptions: false,
       enforceSafeSearch: true,
+      blockIncognito: true,
       redirectUrl: 'https://en.wikipedia.org/',
     });
   });
@@ -1355,5 +1364,55 @@ describe('OptionsApp', () => {
       blockDetectedTrackers: true,
       stripTrackingParams: true,
     });
+  });
+
+  it('displays Blocked Threat Monitoring KPIs, recent threats, dismisses alerts, and toggles protection in #threats', async () => {
+    await store.recordThreatEventsBatch(
+      [
+        {
+          id: 'thr-1',
+          timestamp: fixedNow.toISOString(),
+          dateKey: '2026-12-20',
+          domain: 'phishing.focuslayer.test',
+          sanitizedUrl: 'https://phishing.focuslayer.test/login',
+          category: 'phishing',
+          severity: 'high',
+          rule: 'catalog_domain',
+          label: 'Known phishing domain',
+          source: 'navigation',
+          action: 'blocked',
+        },
+      ],
+      fixedNow,
+    );
+
+    await renderOptions('#threats');
+
+    expect(
+      container.querySelector('[data-fl-threat-section="true"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-fl-threat-kpi="blocked"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-threat-kpi="unread"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-threat-events="true"]')?.textContent,
+    ).toContain('phishing.focuslayer.test');
+
+    await clickEl(findButton('Dismiss alerts (1)'));
+    expect(
+      container.querySelector('[data-fl-threat-kpi="unread"]')?.textContent,
+    ).toContain('0');
+
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Allow domain exceptions for threats"]',
+      ) as HTMLButtonElement,
+    );
+    expect((await store.getSettings()).threatProtection?.allowExceptions).toBe(
+      false,
+    );
   });
 });

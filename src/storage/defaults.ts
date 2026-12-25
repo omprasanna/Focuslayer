@@ -15,6 +15,8 @@ import {
   type PomodoroRuntimeState,
   type SiteAccessConfig,
   type StorageSchemaMap,
+  type ThreatLog,
+  type ThreatProtectionConfig,
   type TrackingMonitorConfig,
   type VisualModifiers,
   type WhitelistOnlyModeConfig,
@@ -333,6 +335,7 @@ export function createDefaultAdultContentConfig(): AdultContentConfig {
     blockExplicitKeywords: true,
     enforceSafeSearch: true,
     allowExceptions: true,
+    blockIncognito: false,
     redirectUrl: null,
   };
 }
@@ -342,6 +345,26 @@ export function createDefaultTrackingMonitorConfig(): TrackingMonitorConfig {
     enabled: true,
     blockDetectedTrackers: false,
     stripTrackingParams: false,
+  };
+}
+
+export function createDefaultThreatProtectionConfig(): ThreatProtectionConfig {
+  return {
+    enabled: true,
+    blockPhishing: true,
+    blockMalware: true,
+    blockCryptominers: true,
+    blockScams: true,
+    enableHeuristics: true,
+    allowExceptions: true,
+    showAlerts: true,
+  };
+}
+
+export function createDefaultThreatLog(): ThreatLog {
+  return {
+    events: [],
+    lastAcknowledgedAt: null,
   };
 }
 
@@ -410,6 +433,7 @@ export function createDefaultGlobalSettings(
     whitelistOnlyMode: createDefaultWhitelistOnlyModeConfig(),
     adultContent: createDefaultAdultContentConfig(),
     trackingMonitor: createDefaultTrackingMonitorConfig(),
+    threatProtection: createDefaultThreatProtectionConfig(),
     pomodoro: createDefaultPomodoroConfig(),
     trackBrowserWideUsage: true,
     updatedAt: timestamp,
@@ -491,5 +515,6 @@ export function createDefaultStorageState(
     [STORAGE_KEYS.ANALYTICS]: {},
     [STORAGE_KEYS.WEB_USAGE]: {},
     [STORAGE_KEYS.TRACKER_LOG]: {},
+    [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
   };
 }

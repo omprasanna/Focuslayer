@@ -22,7 +22,7 @@ FocusLayer stores your preferences and local-only statistics solely on your devi
   - Blocked-Page appearance settings (including optional locally uploaded images stored as base64 data URLs)
   - Optional Friction Lock settings, including a locally hashed (SHA-256) PIN if you choose to set one
   - Optional Password-Protected Website Access settings, including a locally hashed (SHA-256) password and temporary unlock expiry timestamps
-  - Rolling 12-week (84-day) local counts of hidden items and redirects, optional per-domain active tab time and visit statistics, and optional third-party tracker / tracking-parameter detection logs (all strictly on-device, toggleable and clearable anytime in **Options → Reports**)
+  - Rolling 12-week (84-day) local counts of hidden items and redirects, optional per-domain active tab time and visit statistics, optional third-party tracker / tracking-parameter detection logs, and local sanitized blocked-threat logs (`fl:threat_log` — domain, category, and query/hash/credential-stripped URL only, capped at 500 events; all strictly on-device, toggleable and clearable anytime in **Options → Reports**)
 - **`sessionStorage` (per tab, cleared when the tab closes):**
   - Cached CSS rule keys used to prevent flash of unstyled content (FOUC) at page load
   - Temporary Intentionality Prompt acknowledgment and break timer state
@@ -37,7 +37,7 @@ FocusLayer requests only the minimum Manifest V3 permissions required for its fe
 - **`tabs`:** Identifies the active tab for the popup controls (including quick-blocking websites), optional local-only browser-wide active tab time tracking, local daily time limits, and live settings updates across open tabs.
 - **`alarms`:** Runs local Focus Schedules and periodic daily limit resets in the background service worker.
 - **`declarativeNetRequest`:** Compiles your local Custom Website Blocklist and domain exception rules into on-device MV3 network redirect/allow rules with zero remote servers.
-- **`webRequest`:** Performs read-only, strictly on-device observation of network requests to detect and count third-party trackers and URL tracking parameters locally in **Options → Reports** and the Popup. FocusLayer never modifies request payloads or transmits browsing or tracker data off your device.
+- **`webRequest`:** Performs read-only, strictly on-device observation of network requests to detect and count third-party trackers and URL tracking parameters, and to inspect URLs locally for phishing, malware, browser cryptominer, and scam protection in **Options → Reports** and the Popup. FocusLayer never modifies request payloads or transmits browsing, tracker, or threat data off your device.
 - **Host permissions (`youtube.com`, `facebook.com`, `instagram.com`, `x.com`, `twitter.com`, `reddit.com`, `linkedin.com`, `tiktok.com` and `<all_urls>`):**
   - Content scripts (CSS/DOM hiding, media muting, Element Zapper, and Intentionality/Limit overlays) run **exclusively** on the 7 supported social media platforms listed above.
   - `<all_urls>` is used strictly so your optional Custom Website Blocklist can enforce local MV3 `declarativeNetRequest` redirects (to the local FocusLayer Blocked Page or a URL you choose) on websites you explicitly add. FocusLayer never collects or transmits browsing activity from any website.
@@ -47,7 +47,7 @@ FocusLayer requests only the minimum Manifest V3 permissions required for its fe
 You have full control over all data stored locally by FocusLayer:
 
 - **Export / Import:** Back up or restore your settings as a local JSON file in **Options → Backup & Settings**. (Friction Lock PIN hashes are never included in exported files.)
-- **Clear History:** Delete local 12-week hidden-item, redirect, browser-wide usage, and tracker detection statistics anytime in **Options → Reports**.
+- **Clear History:** Delete local 12-week hidden-item, redirect, browser-wide usage, tracker detection logs, and blocked threat logs anytime in **Options → Reports**.
 - **Reset All Data:** Erase all stored settings and rules in **Options → Backup & Settings**.
 - **Uninstall:** Removing FocusLayer from your browser automatically deletes all extension data stored in `browser.storage.local`.
 

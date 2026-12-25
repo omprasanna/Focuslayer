@@ -11,6 +11,7 @@ import {
   createBlocklistEngine,
   createFocusScheduler,
   createPomodoroEngine,
+  createThreatMonitor,
   createTimeTracker,
   createTrackerMonitor,
   registerBackgroundMessageRouter,
@@ -26,7 +27,13 @@ function runSafely(label: string, task: () => Promise<unknown>): void {
 
 export default defineBackground(() => {
   const analytics = createAnalyticsEngine({ store: storageStore });
-  const blocklistEngine = createBlocklistEngine({ store: storageStore });
+  const threatMonitor = createThreatMonitor({ store: storageStore });
+  const blocklistEngine = createBlocklistEngine({
+    store: storageStore,
+    onThreatBlocked: (payload) => {
+      threatMonitor.recordNavigationThreatBlock(payload);
+    },
+  });
   const timeTracker = createTimeTracker({ store: storageStore });
   const trackerMonitor = createTrackerMonitor({ store: storageStore });
   const scheduler = createFocusScheduler({
@@ -49,6 +56,7 @@ export default defineBackground(() => {
     await storageStore.initializeStorage(now);
     const results = await Promise.allSettled([
       trackerMonitor.refreshConfig(),
+      threatMonitor.refreshConfig(),
       blocklistEngine.syncRules(),
       timeTracker.ensureAlarm(),
       timeTracker.syncFromBrowserState(now),
@@ -72,17 +80,20 @@ export default defineBackground(() => {
     blocklistEngine,
     pomodoro,
     trackerMonitor,
+    threatMonitor,
   });
 
   browser.webRequest?.onBeforeRequest?.addListener(
     (details) => {
       trackerMonitor.handleBeforeRequest(details);
+      threatMonitor.handleBeforeRequest(details);
       return undefined;
     },
     { urls: ['<all_urls>'] },
   );
 
   runSafely('trackerMonitor init', () => trackerMonitor.refreshConfig());
+  runSafely('threatMonitor init', () => threatMonitor.refreshConfig());
 
   browser.runtime.onInstalled.addListener(() => {
     runSafely('onInstalled bootstrap', bootstrap);
@@ -157,9 +168,24 @@ export default defineBackground(() => {
     );
   });
 
+  browser.tabs.onCreated?.addListener((tab) => {
+    if (!tab.incognito) return;
+    runSafely('blocklist.onTabCreated', () =>
+      blocklistEngine.handleIncognitoTabCreated(tab),
+    );
+  });
+
   browser.tabs.onRemoved.addListener((tabId) => {
     trackerMonitor.handleTabRemoved(tabId);
+    threatMonitor.handleTabRemoved(tabId);
     runSafely('tabs.onRemoved', () => timeTracker.handleTabRemoved(tabId));
+  });
+
+  browser.windows.onCreated?.addListener((win) => {
+    if (!win.incognito) return;
+    runSafely('blocklist.onWindowCreated', () =>
+      blocklistEngine.handleIncognitoWindowCreated(win),
+    );
   });
 
   browser.windows.onFocusChanged.addListener((windowId) => {

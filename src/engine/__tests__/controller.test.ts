@@ -252,6 +252,24 @@ describe('contentEngine live toggling integration', () => {
     ]);
     await wait(40);
     expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
+
+    await store.recordThreatEventsBatch([
+      {
+        id: 'thr-ignore-1',
+        timestamp: '2026-12-20T12:00:00.000Z',
+        dateKey: '2026-12-20',
+        domain: 'phishing.focuslayer.test',
+        sanitizedUrl: 'https://phishing.focuslayer.test/login',
+        category: 'phishing',
+        severity: 'high',
+        rule: 'catalog_domain',
+        label: 'Known phishing domain',
+        source: 'navigation',
+        action: 'blocked',
+      },
+    ]);
+    await wait(40);
+    expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
   });
 
   it('releases muted zapped media and avoids whitelist re-apply loops during Master Pause', async () => {
