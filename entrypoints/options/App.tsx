@@ -16,7 +16,10 @@ import {
 import { browser, type Browser } from 'wxt/browser';
 import { FrictionUnlockModal } from '../../src/components/FrictionUnlockModal.tsx';
 import { onBroadcastEvent, sendRequest } from '../../src/messaging/bus.ts';
-import { BUILT_IN_PROFILE_IDS } from '../../src/storage/defaults.ts';
+import {
+  BUILT_IN_PROFILE_IDS,
+  createDefaultBlockedPageAppearance,
+} from '../../src/storage/defaults.ts';
 import {
   storageStore as defaultStorageStore,
   type StorageStore,
@@ -25,6 +28,7 @@ import { createAllOffPlatformRules } from '../../src/storage/switchRegistry.ts';
 import type {
   AnalyticsMap,
   AppMode,
+  BlockedPageAppearance,
   ContextProfile,
   CustomBlockEntry,
   DomainExceptionEntry,
@@ -741,6 +745,25 @@ export function OptionsApp({
     return true;
   };
 
+  const handleUpdateBlockedPageAppearance = async (
+    next: BlockedPageAppearance,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_BLOCKED_PAGE_APPEARANCE', {
+      appearance: next,
+    });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved blocked-page appearance.',
+    });
+    return true;
+  };
+
   const handleUpsertSchedule = async (
     schedule: FocusSchedule,
   ): Promise<boolean> => {
@@ -1272,8 +1295,13 @@ export function OptionsApp({
             <BlocklistTab
               blocklist={blocklist}
               domainExceptions={domainExceptions}
+              blockedPageAppearance={
+                settings.blockedPageAppearance ??
+                createDefaultBlockedPageAppearance()
+              }
               onSaveBlocklist={handleSaveBlocklist}
               onSaveDomainExceptions={handleSaveDomainExceptions}
+              onUpdateBlockedPageAppearance={handleUpdateBlockedPageAppearance}
             />
           ) : activeTab === 'keywords' ? (
             <RulesZapperTab

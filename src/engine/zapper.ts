@@ -14,6 +14,7 @@ import type { MediaGuard } from './mediaGuard.ts';
 import {
   INTENTIONALITY_HOST_NAME,
   LIMIT_OVERLAY_HOST_NAME,
+  SITE_BLOCKED_OVERLAY_HOST_NAME,
   mountShadowElementUi,
   type MountedShadowUi,
 } from './overlays/shadowMount.ts';
@@ -26,6 +27,7 @@ const OWN_OVERLAY_HOSTS = new Set<string>([
   ZAPPER_HOST_NAME,
   INTENTIONALITY_HOST_NAME,
   LIMIT_OVERLAY_HOST_NAME,
+  SITE_BLOCKED_OVERLAY_HOST_NAME,
 ]);
 
 const STABLE_ATTRS = [

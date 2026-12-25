@@ -28,7 +28,7 @@ html[data-fl-block-entire-site="true"] body {
   overflow: hidden !important;
 }
 
-html[data-fl-block-entire-site="true"] body > :not(focuslayer-limit-overlay) {
+html[data-fl-block-entire-site="true"] body > :not(focuslayer-limit-overlay):not(focuslayer-site-blocked-overlay) {
   display: none !important;
   visibility: hidden !important;
 }

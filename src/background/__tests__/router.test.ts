@@ -1108,4 +1108,60 @@ describe('background message router', () => {
     expect(unblockPathRes.ok).toBe(true);
     expect(await store.getBlocklist()).toHaveLength(0);
   });
+
+  it('saves blocked-page appearance friction-free while rejecting unsafe image URLs and SVG data URLs', async () => {
+    mountRouter();
+    const pinHash = await sha256Hex('1122');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    const validRes = await sendRequest('UPDATE_BLOCKED_PAGE_APPEARANCE', {
+      appearance: {
+        mode: 'preset',
+        presetId: 'rabbit-hole',
+        customImageDataUrl: null,
+        customImageUrl: 'https://example.com/focus.png',
+        customHeadline: 'Stay Focused',
+        customMessage: 'You got this.',
+        showOnDailyLimit: true,
+        showOnFullSiteBlock: true,
+      },
+    });
+    expect(validRes.ok).toBe(true);
+    const updated = await store.getSettings();
+    expect(updated.blockedPageAppearance).toMatchObject({
+      mode: 'preset',
+      presetId: 'rabbit-hole',
+      customHeadline: 'Stay Focused',
+      showOnFullSiteBlock: true,
+    });
+
+    // Reject javascript: URL
+    const badJsUrl = await sendRequest('UPDATE_BLOCKED_PAGE_APPEARANCE', {
+      appearance: {
+        ...updated.blockedPageAppearance!,
+        mode: 'custom_url',
+        customImageUrl: 'javascript:alert(1)',
+      },
+    });
+    expect(badJsUrl.ok).toBe(false);
+
+    // Reject SVG data URL (XSS risk)
+    const badSvgDataUrl = await sendRequest('UPDATE_BLOCKED_PAGE_APPEARANCE', {
+      appearance: {
+        ...updated.blockedPageAppearance!,
+        mode: 'custom_upload',
+        customImageDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      },
+    });
+    expect(badSvgDataUrl.ok).toBe(false);
+  });
 });

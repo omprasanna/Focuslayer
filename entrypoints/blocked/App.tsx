@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Lock, ShieldBan, Settings, X } from 'lucide-react';
 import { browser } from 'wxt/browser';
+import { BlockedPageVisual } from '../../src/components/BlockedPageVisual.tsx';
+import { createDefaultBlockedPageAppearance } from '../../src/storage/defaults.ts';
 import { storageStore } from '../../src/storage/store.ts';
+import type { BlockedPageAppearance } from '../../src/types/index.ts';
 
 interface BlockedPageInfo {
   domain: string;
@@ -31,6 +34,9 @@ export function BlockedApp() {
   const [info] = useState<BlockedPageInfo>(() => readBlockedParams());
   const [isFrictionLocked, setIsFrictionLocked] = useState(false);
   const [ruleLabel, setRuleLabel] = useState<string | null>(info.label);
+  const [appearance, setAppearance] = useState<BlockedPageAppearance>(() =>
+    createDefaultBlockedPageAppearance(),
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -39,6 +45,9 @@ export function BlockedApp() {
         const state = await storageStore.getEffectiveState();
         if (cancelled) return;
         setIsFrictionLocked(state.isFrictionLocked);
+        setAppearance(
+          state.blockedPageAppearance ?? createDefaultBlockedPageAppearance(),
+        );
         if (info.ruleId && state.blocklist) {
           const matched = state.blocklist.find((e) => e.id === info.ruleId);
           if (matched?.label) {
@@ -132,7 +141,7 @@ export function BlockedApp() {
               id="fl-blocked-heading"
               className="text-lg font-semibold tracking-tight"
             >
-              Website Blocked
+              {appearance.customHeadline.trim() || 'Website Blocked'}
             </h1>
             <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
               FocusLayer · Custom Blocklist
@@ -140,37 +149,42 @@ export function BlockedApp() {
           </div>
         </div>
 
-        {/* Dedicated slot reserved for Feature 2 (Blocked-Page Images) */}
+        {/* Blocked-Page Image / Artwork slot */}
         <div
           data-fl-blocked-media-slot="true"
-          className="mb-4 rounded-lg border px-4 py-3"
-          style={{
-            backgroundColor: 'var(--fl-surface-elevated)',
-            borderColor: 'var(--fl-border)',
-          }}
+          className="mb-4"
         >
-          <span
-            className="inline-block rounded border px-2 py-0.5 font-mono text-xs font-medium"
+          <BlockedPageVisual appearance={appearance} showCustomCaption={false} />
+          <div
+            className="rounded-lg border px-4 py-3"
             style={{
-              backgroundColor: 'var(--fl-surface)',
+              backgroundColor: 'var(--fl-surface-elevated)',
               borderColor: 'var(--fl-border)',
-              color: 'var(--fl-text)',
             }}
           >
-            {displayTarget}
-          </span>
-          {ruleLabel ? (
-            <p
-              className="mt-2 text-xs font-medium"
-              style={{ color: 'var(--fl-text-secondary)' }}
+            <span
+              className="inline-block rounded border px-2 py-0.5 font-mono text-xs font-medium"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
             >
-              Rule: {ruleLabel}
+              {displayTarget}
+            </span>
+            {ruleLabel ? (
+              <p
+                className="mt-2 text-xs font-medium"
+                style={{ color: 'var(--fl-text-secondary)' }}
+              >
+                Rule: {ruleLabel}
+              </p>
+            ) : null}
+            <p className="mt-2 text-sm" style={{ color: 'var(--fl-text-muted)' }}>
+              {appearance.customMessage.trim() ||
+                'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.'}
             </p>
-          ) : null}
-          <p className="mt-2 text-sm" style={{ color: 'var(--fl-text-muted)' }}>
-            This website is on your FocusLayer Custom Blocklist. Close the tab
-            or head back to stay focused.
-          </p>
+          </div>
         </div>
 
         {isFrictionLocked ? (

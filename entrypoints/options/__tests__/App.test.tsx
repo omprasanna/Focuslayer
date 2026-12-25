@@ -984,4 +984,57 @@ describe('OptionsApp', () => {
     });
     expect(container.textContent).toContain('espn.com/scores');
   });
+
+  it('configures Blocked-Page Images preset, custom headline, and full-site block overlay toggle', async () => {
+    await renderOptions('#blocklist');
+
+    expect(container.textContent).toContain('Blocked-Page Images');
+
+    // Select "Go Touch Grass" preset card
+    const presetCard = container.querySelector(
+      'button[data-fl-preset-card="touch-grass"]',
+    ) as HTMLButtonElement;
+    expect(presetCard).not.toBeNull();
+    await clickEl(presetCard);
+
+    // Set custom headline and save text
+    const headlineInput = container.querySelector(
+      'input[name="blockedHeadline"]',
+    ) as HTMLInputElement;
+    await setInputValue(headlineInput, 'Eyes on your goals');
+    await clickEl(findButton('Save Text'));
+
+    // Toggle "Show artwork on Block Entire Website"
+    const fullSiteSwitch = container.querySelector(
+      'button[aria-label="Show artwork on Block Entire Website"]',
+    ) as HTMLButtonElement;
+    await clickEl(fullSiteSwitch);
+
+    const saved = (await store.getSettings()).blockedPageAppearance;
+    expect(saved).toMatchObject({
+      mode: 'preset',
+      presetId: 'touch-grass',
+      customHeadline: 'Eyes on your goals',
+      showOnFullSiteBlock: true,
+    });
+
+    // Apply an external https:// image URL, then clear it with Remove URL
+    const imageUrlInput = container.querySelector(
+      'input[name="blockedImageUrl"]',
+    ) as HTMLInputElement;
+    await setInputValue(imageUrlInput, 'https://example.com/focus.png');
+    await clickEl(findButton('Apply URL'));
+
+    expect((await store.getSettings()).blockedPageAppearance).toMatchObject({
+      mode: 'custom_url',
+      customImageUrl: 'https://example.com/focus.png',
+    });
+
+    await clickEl(findButton('Remove URL'));
+
+    expect((await store.getSettings()).blockedPageAppearance).toMatchObject({
+      mode: 'preset',
+      customImageUrl: null,
+    });
+  });
 });

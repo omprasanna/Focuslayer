@@ -168,6 +168,56 @@ export const FrictionLockConfigSchema = z.object({
 });
 export type FrictionLockConfig = z.infer<typeof FrictionLockConfigSchema>;
 
+export const BLOCKED_PAGE_IMAGE_MODES = [
+  'preset',
+  'random',
+  'custom_upload',
+  'custom_url',
+  'none',
+] as const;
+export const BlockedPageImageModeSchema = z.enum(BLOCKED_PAGE_IMAGE_MODES);
+export type BlockedPageImageMode = z.infer<typeof BlockedPageImageModeSchema>;
+
+export const BLOCKED_PAGE_PRESET_IDS = [
+  'cat-guard',
+  'rabbit-hole',
+  'touch-grass',
+  'dog-bonk',
+  'zen-mountain',
+  'coffee-break',
+] as const;
+export const BlockedPagePresetIdSchema = z.enum(BLOCKED_PAGE_PRESET_IDS);
+export type BlockedPagePresetId = z.infer<typeof BlockedPagePresetIdSchema>;
+
+export const SafeImageDataUrlSchema = z
+  .string()
+  .max(700_000, 'Image data URL must be under 512 KB')
+  .refine(
+    (v) => /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=]+$/i.test(v),
+    'Expected a base64 PNG, JPEG, WebP, or GIF image under 512 KB',
+  );
+
+export const SafeHttpsImageUrlSchema = z
+  .string()
+  .url()
+  .max(2048)
+  .refine(
+    (v) => /^https:\/\//i.test(v),
+    'Expected an https:// image URL',
+  );
+
+export const BlockedPageAppearanceSchema = z.object({
+  mode: BlockedPageImageModeSchema,
+  presetId: BlockedPagePresetIdSchema,
+  customImageDataUrl: SafeImageDataUrlSchema.nullable(),
+  customImageUrl: SafeHttpsImageUrlSchema.nullable(),
+  customHeadline: z.string().max(120),
+  customMessage: z.string().max(240),
+  showOnDailyLimit: z.boolean(),
+  showOnFullSiteBlock: z.boolean(),
+});
+export type BlockedPageAppearance = z.infer<typeof BlockedPageAppearanceSchema>;
+
 export const GlobalSettingsSchema = z.object({
   schemaVersion: z.number().int().min(1),
   activeMode: AppModeSchema,
@@ -175,6 +225,7 @@ export const GlobalSettingsSchema = z.object({
   isPaused: z.boolean().optional(),
   intentionality: IntentionalityConfigSchema,
   frictionLock: FrictionLockConfigSchema,
+  blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   updatedAt: IsoDateTimeSchema,
 });
 export type GlobalSettings = z.infer<typeof GlobalSettingsSchema>;
@@ -419,6 +470,7 @@ export const EffectiveStateSchema = z.object({
   domainExceptions: z.array(DomainExceptionEntrySchema).optional(),
   limits: DailySiteLimitsMapSchema,
   intentionality: IntentionalityConfigSchema,
+  blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   isFrictionLocked: z.boolean(),
   unlockedUntil: z.number().int().nonnegative().nullable(),
 });
@@ -440,6 +492,7 @@ export const ExportedSettingsSchema = z.strictObject({
   isPaused: z.boolean().optional(),
   intentionality: IntentionalityConfigSchema,
   frictionLock: ExportedFrictionLockSchema,
+  blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   updatedAt: IsoDateTimeSchema,
 });
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AppModeSchema,
+  BlockedPageAppearanceSchema,
   ContentTypeSchema,
   ContextProfileSchema,
   CustomBlockEntrySchema,
@@ -14,6 +15,7 @@ import {
   WhitelistEntrySchema,
   ZappedElementSchema,
   type AppMode,
+  type BlockedPageAppearance,
   type ContextProfile,
   type CustomBlockEntry,
   type DailySiteLimit,
@@ -159,6 +161,9 @@ export const RequestPayloadSchemas = {
   UPDATE_INTENTIONALITY: z.object({
     intentionality: IntentionalityConfigSchema,
   }),
+  UPDATE_BLOCKED_PAGE_APPEARANCE: z.object({
+    appearance: BlockedPageAppearanceSchema,
+  }),
   RESET_ALL_SETTINGS: z.void(),
   CLEAR_ANALYTICS: z.void(),
   RECORD_ANALYTICS_BATCH: z.object({
@@ -255,6 +260,7 @@ export interface RequestPayloadMap {
     cssSelector: string;
   };
   UPDATE_INTENTIONALITY: { intentionality: IntentionalityConfig };
+  UPDATE_BLOCKED_PAGE_APPEARANCE: { appearance: BlockedPageAppearance };
   RESET_ALL_SETTINGS: void;
   CLEAR_ANALYTICS: void;
   RECORD_ANALYTICS_BATCH: {
@@ -312,6 +318,7 @@ export interface RequestResponseMap {
     error?: string;
   };
   UPDATE_INTENTIONALITY: GlobalSettings;
+  UPDATE_BLOCKED_PAGE_APPEARANCE: GlobalSettings;
   RESET_ALL_SETTINGS: GlobalSettings;
   CLEAR_ANALYTICS: void;
   RECORD_ANALYTICS_BATCH: void;

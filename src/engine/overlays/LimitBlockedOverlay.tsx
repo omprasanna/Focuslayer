@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Clock, Lock, Settings, ShieldAlert, X } from 'lucide-react';
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
-import type { PlatformId } from '../../types/index.ts';
+import { BlockedPageVisual } from '../../components/BlockedPageVisual.tsx';
+import type {
+  BlockedPageAppearance,
+  PlatformId,
+} from '../../types/index.ts';
 import { PLATFORM_INTENT_ROUTES } from './intentRoutes.ts';
 import {
   LIMIT_OVERLAY_HOST_NAME,
@@ -15,6 +19,7 @@ export interface LimitBlockedOverlayProps {
   usedSecondsToday: number;
   dailyLimitMinutes: number;
   isFrictionLocked: boolean;
+  blockedPageAppearance?: BlockedPageAppearance;
   onCloseTab: () => void;
   onOpenOptions: () => void;
 }
@@ -60,6 +65,7 @@ export function LimitBlockedOverlay({
   usedSecondsToday,
   dailyLimitMinutes,
   isFrictionLocked,
+  blockedPageAppearance,
   onCloseTab,
   onOpenOptions,
 }: LimitBlockedOverlayProps) {
@@ -102,6 +108,13 @@ export function LimitBlockedOverlay({
             <span>DAILY LIMIT REACHED · {displayHost}</span>
           </div>
         </div>
+
+        {/* Optional Blocked-Page Visual */}
+        {blockedPageAppearance &&
+        blockedPageAppearance.showOnDailyLimit &&
+        blockedPageAppearance.mode !== 'none' ? (
+          <BlockedPageVisual appearance={blockedPageAppearance} compact />
+        ) : null}
 
         {/* Large tabular readout */}
         <div className="text-center">

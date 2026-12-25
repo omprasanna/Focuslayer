@@ -37,6 +37,10 @@ import {
   mountLimitBlockedOverlay,
   type MountedLimitOverlay,
 } from './overlays/LimitBlockedOverlay.tsx';
+import {
+  mountSiteBlockedOverlay,
+  type MountedSiteBlockedOverlay,
+} from './overlays/SiteBlockedOverlay.tsx';
 import type { MountedShadowUi } from './overlays/shadowMount.ts';
 import {
   PLACEHOLDER_HOST_ATTR,
@@ -146,6 +150,7 @@ export function createContentEngine(options: ContentEngineOptions) {
   let destroyed = false;
   let limitForcedMinutes: number | null = null;
   let limitOverlay: MountedLimitOverlay | null = null;
+  let siteBlockedOverlay: MountedSiteBlockedOverlay | null = null;
   let intentionalityOverlay: MountedShadowUi | null = null;
   let unsubBroadcast: (() => void) | null = null;
   let unsubZapperBroadcast: (() => void) | null = null;
@@ -250,12 +255,12 @@ export function createContentEngine(options: ContentEngineOptions) {
     }
   }
 
-  function openOptionsPage(): void {
+  function openOptionsPage(hash: string = 'limits'): void {
     if (options.openOptions) {
       options.openOptions();
       return;
     }
-    void sendRequest('OPEN_OPTIONS_PAGE', { hash: 'limits' });
+    void sendRequest('OPEN_OPTIONS_PAGE', { hash });
   }
 
   function leaveSite(): void {
@@ -288,6 +293,13 @@ export function createContentEngine(options: ContentEngineOptions) {
     }
   }
 
+  function unmountSiteBlockedOverlay(): void {
+    if (siteBlockedOverlay) {
+      siteBlockedOverlay.remove();
+      siteBlockedOverlay = null;
+    }
+  }
+
   function isSiteBlocked(state: EffectiveState): boolean {
     return resolveRuleValue(state.rules, adapter.platform, 'block_entire_site');
   }
@@ -304,6 +316,7 @@ export function createContentEngine(options: ContentEngineOptions) {
 
     if (isDailyLimitExceeded(state)) {
       unmountIntentionality();
+      unmountSiteBlockedOverlay();
       mediaGuard.silenceMediaInContainer(doc);
       const entry = state.limits[adapter.platform];
       const limitMinutes = limitForcedMinutes ?? entry.dailyLimitMinutes;
@@ -313,8 +326,9 @@ export function createContentEngine(options: ContentEngineOptions) {
         usedSecondsToday: entry.usedSecondsToday,
         dailyLimitMinutes: limitMinutes,
         isFrictionLocked: state.isFrictionLocked,
+        blockedPageAppearance: state.blockedPageAppearance,
         onCloseTab: leaveSite,
-        onOpenOptions: openOptionsPage,
+        onOpenOptions: () => openOptionsPage('limits'),
       };
       if (limitOverlay) {
         limitOverlay.update(limitProps);
@@ -332,8 +346,31 @@ export function createContentEngine(options: ContentEngineOptions) {
 
     if (isSiteBlocked(currentState ?? state)) {
       unmountIntentionality();
+      if (state.blockedPageAppearance?.showOnFullSiteBlock) {
+        const siteBlockedProps = {
+          platform: adapter.platform,
+          hostname: win.location.hostname,
+          appearance: state.blockedPageAppearance,
+          isFrictionLocked: state.isFrictionLocked,
+          onLeaveSite: leaveSite,
+          onOpenOptions: () => openOptionsPage('controls'),
+        };
+        if (siteBlockedOverlay) {
+          siteBlockedOverlay.update(siteBlockedProps);
+        } else {
+          siteBlockedOverlay = mountSiteBlockedOverlay({
+            ...siteBlockedProps,
+            doc,
+            ctx: options.ctx,
+          });
+        }
+      } else {
+        unmountSiteBlockedOverlay();
+      }
       return;
     }
+
+    unmountSiteBlockedOverlay();
 
     const sessionState = getIntentSessionState();
     const shouldRestoreBreak = sessionState.mode === 'break';
@@ -599,6 +636,7 @@ export function createContentEngine(options: ContentEngineOptions) {
     if (nextRawState.isPaused === true) {
       unmountIntentionality();
       unmountLimitOverlay();
+      unmountSiteBlockedOverlay();
       clearKeywordMuter(doc, mediaGuard);
       clearZappedStyles(doc);
       restoreAllPlaceholders(doc, mediaGuard);
@@ -941,6 +979,7 @@ export function createContentEngine(options: ContentEngineOptions) {
     zapper.destroy();
     unmountIntentionality();
     unmountLimitOverlay();
+    unmountSiteBlockedOverlay();
     observer.stop();
     spaRouter.stop();
     visualModifiers.destroy();

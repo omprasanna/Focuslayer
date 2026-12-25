@@ -69,6 +69,7 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'TOGGLE_QUICK_DOMAIN_EXCEPTION',
   'TEST_ZAPPED_SELECTOR',
   'UPDATE_INTENTIONALITY',
+  'UPDATE_BLOCKED_PAGE_APPEARANCE',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
   'UPDATE_FRICTION_LOCK',
@@ -1730,6 +1731,21 @@ export function registerBackgroundMessageRouter(
         const updated = await deps.store.saveSettings({
           ...settings,
           intentionality,
+          updatedAt: currentTime.toISOString(),
+        });
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    UPDATE_BLOCKED_PAGE_APPEARANCE: guard(
+      'UPDATE_BLOCKED_PAGE_APPEARANCE',
+      async ({ appearance }) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          blockedPageAppearance: appearance,
           updatedAt: currentTime.toISOString(),
         });
         await publishCurrentState();

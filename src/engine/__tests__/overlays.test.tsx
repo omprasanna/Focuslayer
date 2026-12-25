@@ -6,10 +6,13 @@ import { mountIntentionalityOverlay } from '../overlays/IntentionalityOverlay.ts
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 import { mountLimitBlockedOverlay } from '../overlays/LimitBlockedOverlay.tsx';
+import { mountSiteBlockedOverlay } from '../overlays/SiteBlockedOverlay.tsx';
 import {
   INTENTIONALITY_HOST_NAME,
   LIMIT_OVERLAY_HOST_NAME,
+  SITE_BLOCKED_OVERLAY_HOST_NAME,
 } from '../overlays/shadowMount.ts';
+import { createDefaultBlockedPageAppearance } from '../../storage/defaults.ts';
 
 async function flushReact(ms = 0): Promise<void> {
   await act(async () => {
@@ -253,5 +256,112 @@ describe('Shadow DOM overlays', () => {
     await act(async () => {
       ui.remove();
     });
+  });
+
+  it('renders BlockedPageVisual in LimitBlockedOverlay when enabled and hides it when disabled or minimal', async () => {
+    const appearance = {
+      ...createDefaultBlockedPageAppearance(),
+      mode: 'preset' as const,
+      presetId: 'touch-grass' as const,
+      showOnDailyLimit: true,
+    };
+
+    let ui!: ReturnType<typeof mountLimitBlockedOverlay>;
+    await act(async () => {
+      ui = mountLimitBlockedOverlay({
+        platform: 'youtube',
+        hostname: 'www.youtube.com',
+        usedSecondsToday: 1800,
+        dailyLimitMinutes: 30,
+        isFrictionLocked: false,
+        blockedPageAppearance: appearance,
+        doc: document,
+        onCloseTab: vi.fn(),
+        onOpenOptions: vi.fn(),
+      });
+    });
+
+    const shadow = document.querySelector(LIMIT_OVERLAY_HOST_NAME)!.shadowRoot!;
+    expect(shadow.querySelector('[data-fl-blocked-visual="true"]')).not.toBeNull();
+    expect(shadow.textContent).toContain('Go Touch Grass');
+
+    // Disable showOnDailyLimit -> visual disappears
+    await act(async () => {
+      ui.update({
+        platform: 'youtube',
+        hostname: 'www.youtube.com',
+        usedSecondsToday: 1800,
+        dailyLimitMinutes: 30,
+        isFrictionLocked: false,
+        blockedPageAppearance: { ...appearance, showOnDailyLimit: false },
+        onCloseTab: vi.fn(),
+        onOpenOptions: vi.fn(),
+      });
+    });
+    expect(shadow.querySelector('[data-fl-blocked-visual="true"]')).toBeNull();
+
+    // Minimal mode ('none') -> visual stays hidden even if showOnDailyLimit is true
+    await act(async () => {
+      ui.update({
+        platform: 'youtube',
+        hostname: 'www.youtube.com',
+        usedSecondsToday: 1800,
+        dailyLimitMinutes: 30,
+        isFrictionLocked: false,
+        blockedPageAppearance: { ...appearance, mode: 'none' },
+        onCloseTab: vi.fn(),
+        onOpenOptions: vi.fn(),
+      });
+    });
+    expect(shadow.querySelector('[data-fl-blocked-visual="true"]')).toBeNull();
+
+    await act(async () => {
+      ui.remove();
+    });
+  });
+
+  it('mounts SiteBlockedOverlay in Shadow DOM with custom artwork, headline, message, and actions', async () => {
+    const onLeaveSite = vi.fn();
+    const onOpenOptions = vi.fn();
+
+    let ui!: ReturnType<typeof mountSiteBlockedOverlay>;
+    await act(async () => {
+      ui = mountSiteBlockedOverlay({
+        platform: 'facebook',
+        hostname: 'www.facebook.com',
+        appearance: {
+          ...createDefaultBlockedPageAppearance(),
+          mode: 'preset',
+          presetId: 'dog-bonk',
+          customHeadline: 'No Scrolling Today',
+          customMessage: 'Finish your project milestone first.',
+          showOnFullSiteBlock: true,
+        },
+        isFrictionLocked: true,
+        doc: document,
+        onLeaveSite,
+        onOpenOptions,
+      });
+    });
+
+    const shadow = document.querySelector(SITE_BLOCKED_OVERLAY_HOST_NAME)!.shadowRoot!;
+    expect(shadow.querySelector('dialog[data-fl-site-blocked-dialog="true"]')).not.toBeNull();
+    expect(shadow.querySelector('[data-fl-blocked-visual="true"]')).not.toBeNull();
+    expect(shadow.textContent).toContain('No Scrolling Today');
+    expect(shadow.textContent).toContain('Finish your project milestone first.');
+    expect(shadow.textContent).toContain('Distraction Police');
+    expect(shadow.textContent?.split('No Scrolling Today')).toHaveLength(2);
+    expect(shadow.textContent?.split('Finish your project milestone first.')).toHaveLength(2);
+    expect(shadow.querySelector('[data-fl-friction-notice="true"]')).not.toBeNull();
+
+    (shadow.querySelector('[data-fl-site-blocked-leave="true"]') as HTMLButtonElement).click();
+    (shadow.querySelector('[data-fl-site-blocked-options="true"]') as HTMLButtonElement).click();
+    expect(onLeaveSite).toHaveBeenCalledTimes(1);
+    expect(onOpenOptions).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      ui.remove();
+    });
+    expect(document.querySelector(SITE_BLOCKED_OVERLAY_HOST_NAME)).toBeNull();
   });
 });

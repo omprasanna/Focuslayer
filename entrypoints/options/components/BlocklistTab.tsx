@@ -1,18 +1,30 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowRight,
   Globe,
+  Image as ImageIcon,
   Pencil,
   Plus,
   ShieldBan,
   ShieldCheck,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import { BLOCKED_PAGE_PRESETS } from '../../../src/assets/blockedPagePresets.ts';
+import {
+  BlockedPageVisual,
+  PresetArtworkSvg,
+} from '../../../src/components/BlockedPageVisual.tsx';
 import { Switch } from '../../../src/components/Switch.tsx';
-import type {
-  CustomBlockEntry,
-  DomainExceptionEntry,
+import {
+  SafeHttpsImageUrlSchema,
+  SafeImageDataUrlSchema,
+  type BlockedPageAppearance,
+  type BlockedPageImageMode,
+  type BlockedPagePresetId,
+  type CustomBlockEntry,
+  type DomainExceptionEntry,
 } from '../../../src/types/index.ts';
 import {
   normalizeDomainInput,
@@ -22,8 +34,83 @@ import {
 export interface BlocklistTabProps {
   blocklist: readonly CustomBlockEntry[];
   domainExceptions: readonly DomainExceptionEntry[];
+  blockedPageAppearance: BlockedPageAppearance;
   onSaveBlocklist: (next: CustomBlockEntry[]) => Promise<boolean>;
   onSaveDomainExceptions: (next: DomainExceptionEntry[]) => Promise<boolean>;
+  onUpdateBlockedPageAppearance: (
+    next: BlockedPageAppearance,
+  ) => Promise<boolean>;
+}
+
+const IMAGE_MODE_OPTIONS: ReadonlyArray<{
+  id: BlockedPageImageMode;
+  label: string;
+}> = [
+  { id: 'preset', label: 'Built-In Artwork' },
+  { id: 'random', label: 'Random Rotate' },
+  { id: 'custom_upload', label: 'Upload Image' },
+  { id: 'custom_url', label: 'Image URL' },
+  { id: 'none', label: 'Minimal' },
+];
+
+const ALLOWED_UPLOAD_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_UPLOAD_DATA_URL_LENGTH = 700_000;
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () =>
+      reject(reader.error ?? new Error('Failed to read image file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressImageIfPossible(
+  dataUrl: string,
+  mimeType: string,
+): Promise<string> {
+  // Keep GIFs untouched to preserve animation; skip canvas when unavailable (e.g. happy-dom)
+  if (
+    mimeType === 'image/gif' ||
+    typeof Image === 'undefined' ||
+    typeof document === 'undefined'
+  ) {
+    return dataUrl;
+  }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = dataUrl;
+    });
+    const maxWidth = 800;
+    const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const out = canvas.toDataURL('image/webp', 0.82);
+    if (
+      out.startsWith('data:image/') &&
+      out.length < dataUrl.length &&
+      SafeImageDataUrlSchema.safeParse(out).success
+    ) {
+      return out;
+    }
+    return dataUrl;
+  } catch {
+    return dataUrl;
+  }
 }
 
 function splitBatchEntries(raw: string): string[] {
@@ -36,9 +123,32 @@ function splitBatchEntries(raw: string): string[] {
 export function BlocklistTab({
   blocklist,
   domainExceptions,
+  blockedPageAppearance,
   onSaveBlocklist,
   onSaveDomainExceptions,
+  onUpdateBlockedPageAppearance,
 }: BlocklistTabProps) {
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const [imageUrlInput, setImageUrlInput] = useState(
+    blockedPageAppearance.customImageUrl ?? '',
+  );
+  const [headlineInput, setHeadlineInput] = useState(
+    blockedPageAppearance.customHeadline,
+  );
+  const [messageInput, setMessageInput] = useState(
+    blockedPageAppearance.customMessage,
+  );
+  const [appearanceError, setAppearanceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setImageUrlInput(blockedPageAppearance.customImageUrl ?? '');
+    setHeadlineInput(blockedPageAppearance.customHeadline);
+    setMessageInput(blockedPageAppearance.customMessage);
+  }, [
+    blockedPageAppearance.customImageUrl,
+    blockedPageAppearance.customHeadline,
+    blockedPageAppearance.customMessage,
+  ]);
   // Blocklist form state
   const [domainInput, setDomainInput] = useState('');
   const [redirectInput, setRedirectInput] = useState('');
@@ -212,6 +322,90 @@ export function BlocklistTab({
   const handleDeleteException = async (id: string) => {
     const next = domainExceptions.filter((entry) => entry.id !== id);
     await onSaveDomainExceptions(next);
+  };
+
+  const handleModeChange = async (mode: BlockedPageImageMode) => {
+    setAppearanceError(null);
+    await onUpdateBlockedPageAppearance({ ...blockedPageAppearance, mode });
+  };
+
+  const handleSelectPreset = async (presetId: BlockedPagePresetId) => {
+    setAppearanceError(null);
+    await onUpdateBlockedPageAppearance({
+      ...blockedPageAppearance,
+      mode: 'preset',
+      presetId,
+    });
+  };
+
+  const handleImageFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAppearanceError(null);
+
+    const mime = file.type.toLowerCase();
+    if (!ALLOWED_UPLOAD_TYPES.has(mime)) {
+      setAppearanceError(
+        'Only PNG, JPEG, WebP, and GIF images are supported (SVG is blocked for security).',
+      );
+      return;
+    }
+
+    try {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      const dataUrl = await compressImageIfPossible(rawDataUrl, mime);
+      if (dataUrl.length > MAX_UPLOAD_DATA_URL_LENGTH) {
+        setAppearanceError('Image is too large. Please choose an image under 512 KB.');
+        return;
+      }
+      const checked = SafeImageDataUrlSchema.safeParse(dataUrl);
+      if (!checked.success) {
+        setAppearanceError(
+          checked.error.issues[0]?.message ?? 'Invalid image data.',
+        );
+        return;
+      }
+      await onUpdateBlockedPageAppearance({
+        ...blockedPageAppearance,
+        mode: 'custom_upload',
+        customImageDataUrl: checked.data,
+      });
+    } catch (err) {
+      setAppearanceError(
+        err instanceof Error ? err.message : 'Failed to load image file.',
+      );
+    }
+  };
+
+  const handleApplyImageUrl = async () => {
+    setAppearanceError(null);
+    const trimmed = imageUrlInput.trim();
+    if (!trimmed) {
+      setAppearanceError('Enter an https:// image URL.');
+      return;
+    }
+    const checked = SafeHttpsImageUrlSchema.safeParse(trimmed);
+    if (!checked.success) {
+      setAppearanceError(
+        checked.error.issues[0]?.message ?? 'Expected an https:// image URL.',
+      );
+      return;
+    }
+    await onUpdateBlockedPageAppearance({
+      ...blockedPageAppearance,
+      mode: 'custom_url',
+      customImageUrl: checked.data,
+    });
+  };
+
+  const handleSaveCustomText = async () => {
+    setAppearanceError(null);
+    await onUpdateBlockedPageAppearance({
+      ...blockedPageAppearance,
+      customHeadline: headlineInput.trim().slice(0, 120),
+      customMessage: messageInput.trim().slice(0, 240),
+    });
   };
 
   return (
@@ -723,6 +917,380 @@ export function BlocklistTab({
             })}
           </ul>
         )}
+      </section>
+
+      {/* Section 3: Blocked-Page Images & Appearance */}
+      <section
+        aria-labelledby="fl-blocked-appearance-heading"
+        className="overflow-hidden rounded-lg border"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div
+          className="flex items-center justify-between border-b px-4 py-3"
+          style={{
+            backgroundColor: 'var(--fl-surface-low)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <ImageIcon
+              className="h-4 w-4"
+              style={{ color: 'var(--fl-accent)' }}
+              aria-hidden="true"
+            />
+            <h2
+              id="fl-blocked-appearance-heading"
+              className="text-sm font-semibold"
+            >
+              Blocked-Page Images &amp; Appearance
+            </h2>
+          </div>
+          <span
+            className="rounded border px-1.5 py-0.5 font-mono text-[11px]"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-muted)',
+            }}
+          >
+            {blockedPageAppearance.mode}
+          </span>
+        </div>
+
+        <div className="grid gap-5 p-4 lg:grid-cols-[1fr_280px]">
+          <div className="flex flex-col gap-4">
+            {/* Mode selector */}
+            <div
+              role="group"
+              aria-label="Blocked-page image mode"
+              className="flex flex-wrap gap-1.5"
+            >
+              {IMAGE_MODE_OPTIONS.map((opt) => {
+                const selected = blockedPageAppearance.mode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => void handleModeChange(opt.id)}
+                    className="h-8 cursor-pointer rounded-md border px-2.5 text-xs font-medium transition-colors"
+                    style={
+                      selected
+                        ? {
+                            backgroundColor: 'var(--fl-segment-active-bg)',
+                            borderColor: 'var(--fl-segment-active-bg)',
+                            color: 'var(--fl-segment-active-text)',
+                          }
+                        : {
+                            backgroundColor: 'var(--fl-surface-elevated)',
+                            borderColor: 'var(--fl-border)',
+                            color: 'var(--fl-text-muted)',
+                          }
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Built-in artwork gallery */}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+              {BLOCKED_PAGE_PRESETS.map((preset) => {
+                const active =
+                  blockedPageAppearance.presetId === preset.id &&
+                  blockedPageAppearance.mode === 'preset';
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-fl-preset-card={preset.id}
+                    onClick={() => void handleSelectPreset(preset.id)}
+                    className="flex cursor-pointer flex-col overflow-hidden rounded-lg border text-left transition-colors"
+                    style={{
+                      backgroundColor: 'var(--fl-surface-elevated)',
+                      borderColor: active
+                        ? 'var(--fl-accent)'
+                        : 'var(--fl-border)',
+                    }}
+                  >
+                    <div className="aspect-[16/8] w-full overflow-hidden">
+                      <PresetArtworkSvg
+                        presetId={preset.id}
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                    <div className="px-2 py-1.5">
+                      <span className="block truncate text-[11px] font-semibold">
+                        {preset.title}
+                      </span>
+                      <span
+                        className="block truncate text-[10px]"
+                        style={{ color: 'var(--fl-text-muted)' }}
+                      >
+                        {preset.tagline}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Upload custom image */}
+            <div
+              className="flex flex-wrap items-center gap-2 border-t pt-3"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="hidden"
+                aria-label="Upload custom blocked-page image"
+                onChange={(e) => void handleImageFileChange(e)}
+              />
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-medium"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text-secondary)',
+                }}
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                Upload Image (PNG/JPG/WebP/GIF, max 512 KB)
+              </button>
+              {blockedPageAppearance.customImageDataUrl ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onUpdateBlockedPageAppearance({
+                      ...blockedPageAppearance,
+                      customImageDataUrl: null,
+                      mode:
+                        blockedPageAppearance.mode === 'custom_upload'
+                          ? 'preset'
+                          : blockedPageAppearance.mode,
+                    })
+                  }
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-xs"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-muted)',
+                  }}
+                >
+                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  Remove upload
+                </button>
+              ) : null}
+            </div>
+
+            {/* External https:// image URL */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  name="blockedImageUrl"
+                  value={imageUrlInput}
+                  onChange={(e) => setImageUrlInput(e.target.value)}
+                  placeholder="https://example.com/focus-reminder.jpg"
+                  aria-label="Custom blocked-page image URL"
+                  className="h-8 min-w-[220px] flex-1 rounded-md border px-2.5 text-xs"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text)',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleApplyImageUrl()}
+                  className="h-8 cursor-pointer rounded-md border px-3 text-xs font-medium"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-secondary)',
+                  }}
+                >
+                  Apply URL
+                </button>
+                {blockedPageAppearance.customImageUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAppearanceError(null);
+                      setImageUrlInput('');
+                      void onUpdateBlockedPageAppearance({
+                        ...blockedPageAppearance,
+                        customImageUrl: null,
+                        mode:
+                          blockedPageAppearance.mode === 'custom_url'
+                            ? 'preset'
+                            : blockedPageAppearance.mode,
+                      });
+                    }}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-xs"
+                    style={{
+                      backgroundColor: 'var(--fl-surface-elevated)',
+                      borderColor: 'var(--fl-border)',
+                      color: 'var(--fl-text-muted)',
+                    }}
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    Remove URL
+                  </button>
+                ) : null}
+              </div>
+              <p className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+                External https:// image URLs are fetched directly by your browser
+                from the host you enter and automatically fall back to built-in
+                artwork if blocked by a site&apos;s CSP.
+              </p>
+            </div>
+
+            {/* Custom headline & message */}
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                name="blockedHeadline"
+                maxLength={120}
+                value={headlineInput}
+                onChange={(e) => setHeadlineInput(e.target.value)}
+                placeholder="Custom headline (optional)"
+                aria-label="Custom blocked-page headline"
+                className="h-8 rounded-md border px-2.5 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+              <input
+                type="text"
+                name="blockedMessage"
+                maxLength={240}
+                value={messageInput}
+                onChange={(e) => setMessageInput(e.target.value)}
+                placeholder="Custom message (optional)"
+                aria-label="Custom blocked-page message"
+                className="h-8 rounded-md border px-2.5 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+            </div>
+            <div>
+              <button
+                type="button"
+                onClick={() => void handleSaveCustomText()}
+                className="h-8 cursor-pointer rounded-md px-3 text-xs font-semibold"
+                style={{
+                  backgroundColor: 'var(--fl-segment-active-bg)',
+                  color: 'var(--fl-segment-active-text)',
+                }}
+              >
+                Save Text
+              </button>
+            </div>
+
+            {/* Surface toggles */}
+            <div
+              className="flex flex-col gap-2.5 border-t pt-3"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span>Show artwork on Daily Site Limit screen</span>
+                <Switch
+                  checked={blockedPageAppearance.showOnDailyLimit}
+                  aria-label="Show artwork on Daily Site Limit screen"
+                  onChange={(next) =>
+                    void onUpdateBlockedPageAppearance({
+                      ...blockedPageAppearance,
+                      showOnDailyLimit: next,
+                    })
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span>
+                  Show artwork on &ldquo;Block Entire Website&rdquo; (instead of
+                  blank white screen)
+                </span>
+                <Switch
+                  checked={blockedPageAppearance.showOnFullSiteBlock}
+                  aria-label="Show artwork on Block Entire Website"
+                  onChange={(next) =>
+                    void onUpdateBlockedPageAppearance({
+                      ...blockedPageAppearance,
+                      showOnFullSiteBlock: next,
+                    })
+                  }
+                />
+              </div>
+            </div>
+
+            {appearanceError ? (
+              <p
+                role="alert"
+                className="rounded-md border px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-danger-subtle)',
+                  borderColor: 'var(--fl-danger-border)',
+                  color: 'var(--fl-danger)',
+                }}
+              >
+                {appearanceError}
+              </p>
+            ) : null}
+          </div>
+
+          {/* Live preview pane */}
+          <div className="flex flex-col gap-2">
+            <span
+              className="text-xs font-medium"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Live Preview
+            </span>
+            <div
+              className="rounded-lg border p-3"
+              style={{
+                backgroundColor: 'var(--fl-surface-low)',
+                borderColor: 'var(--fl-border)',
+              }}
+            >
+              <p className="mb-2 truncate text-sm font-semibold">
+                {headlineInput.trim() || 'Website Blocked'}
+              </p>
+              <BlockedPageVisual
+                appearance={{
+                  ...blockedPageAppearance,
+                  customHeadline: headlineInput,
+                  customMessage: messageInput,
+                }}
+                compact
+                seed={0}
+              />
+              {blockedPageAppearance.mode === 'none' ? (
+                <p
+                  className="py-4 text-center text-xs"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Minimal mode — text only, no artwork.
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
       </section>
     </div>
   );

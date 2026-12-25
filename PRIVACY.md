@@ -8,6 +8,7 @@ FocusLayer is a free, open-source, local-first browser extension designed to rem
 
 - FocusLayer **does not** collect, transmit, sell, rent, or share any personal or browsing data.
 - FocusLayer makes **zero external network requests** to developer-controlled servers or third-party services.
+- **Optional custom image URLs:** Built-in blocked-page artwork and uploaded images remain 100% local on your device. If you choose to configure an external `https://` image URL for your Blocked-Page artwork, your browser loads that image directly from the URL you specify.
 - FocusLayer **does not** include analytics SDKs, telemetry, crash reporters, advertising networks, or tracking scripts.
 
 ## 2. Data Stored Locally on Your Device
@@ -18,6 +19,7 @@ FocusLayer stores your preferences and local-only statistics solely on your devi
   - Filter switch states, visual modifiers, redirect targets, and Context Profiles
   - Focus Schedules and daily site time limits / usage counters
   - Keyword muter filters, channel/account whitelist entries, Element Zapper CSS selectors, Custom Website Blocklist rules, external redirect URLs, and domain exceptions
+  - Blocked-Page appearance settings (including optional locally uploaded images stored as base64 data URLs)
   - Optional Friction Lock settings, including a locally hashed (SHA-256) PIN if you choose to set one
   - Rolling 12-week (84-day) local counts of hidden items and redirects displayed in your Reports tab
 - **`sessionStorage` (per tab, cleared when the tab closes):**

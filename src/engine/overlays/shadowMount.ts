@@ -5,6 +5,7 @@ import { createShadowRootUi } from 'wxt/utils/content-script-ui/shadow-root';
 
 export const INTENTIONALITY_HOST_NAME = 'focuslayer-intentionality-overlay';
 export const LIMIT_OVERLAY_HOST_NAME = 'focuslayer-limit-overlay';
+export const SITE_BLOCKED_OVERLAY_HOST_NAME = 'focuslayer-site-blocked-overlay';
 
 export interface MountedShadowUi {
   remove: () => void;

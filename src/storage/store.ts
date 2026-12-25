@@ -4,6 +4,7 @@ import {
   ANALYTICS_RETENTION_DAYS,
   AnalyticsBatchEventSchema,
   AnalyticsMapSchema,
+  BlockedPageAppearanceSchema,
   CURRENT_SCHEMA_VERSION,
   ContextProfileSchema,
   CustomBlockEntrySchema,
@@ -49,6 +50,7 @@ import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 import {
   BUILT_IN_PROFILE_IDS,
   createBuiltInProfiles,
+  createDefaultBlockedPageAppearance,
   createDefaultDailyLimits,
   createDefaultGlobalSettings,
   createDefaultStorageState,
@@ -347,6 +349,9 @@ export function migrateRawStorage(
       const parsedFrictionLock = FrictionLockConfigSchema.safeParse(
         legacy['frictionLock'],
       );
+      const parsedAppearance = BlockedPageAppearanceSchema.safeParse(
+        legacy['blockedPageAppearance'],
+      );
 
       settings = {
         ...defaults[STORAGE_KEYS.SETTINGS],
@@ -360,6 +365,9 @@ export function migrateRawStorage(
         frictionLock: parsedFrictionLock.success
           ? parsedFrictionLock.data
           : defaults[STORAGE_KEYS.SETTINGS].frictionLock,
+        blockedPageAppearance: parsedAppearance.success
+          ? parsedAppearance.data
+          : createDefaultBlockedPageAppearance(),
         updatedAt: timestamp,
       };
     } else {
@@ -1169,6 +1177,8 @@ export function createStorageStore(
         effectiveProfile.id === BUILT_IN_PROFILE_IDS.USER_MODE
           ? { ...settings.intentionality, enabled: true }
           : settings.intentionality,
+      blockedPageAppearance:
+        settings.blockedPageAppearance ?? createDefaultBlockedPageAppearance(),
       isFrictionLocked: isFrictionCurrentlyLocked(settings, now.getTime()),
       unlockedUntil: settings.frictionLock.unlockedUntil,
     };
@@ -1256,6 +1266,9 @@ export function createStorageStore(
             cooldownSeconds: frictionLock.cooldownSeconds,
             phraseLockEnabled: frictionLock.phraseLockEnabled,
           },
+          blockedPageAppearance:
+            settingsWithoutLock.blockedPageAppearance ??
+            createDefaultBlockedPageAppearance(),
         },
         profiles,
         schedules,
@@ -1305,6 +1318,9 @@ export function createStorageStore(
           phraseLockEnabled: data.settings.frictionLock.phraseLockEnabled,
           unlockedUntil: null,
         },
+        blockedPageAppearance:
+          data.settings.blockedPageAppearance ??
+          createDefaultBlockedPageAppearance(),
         updatedAt: importedAt,
       };
 

@@ -3,6 +3,7 @@ import {
   PLATFORM_IDS,
   STORAGE_KEYS,
   type AppMode,
+  type BlockedPageAppearance,
   type ContextProfile,
   type DailySiteLimitsMap,
   type DefaultRedirects,
@@ -287,6 +288,19 @@ export function applyPresetOverlay(
   };
 }
 
+export function createDefaultBlockedPageAppearance(): BlockedPageAppearance {
+  return {
+    mode: 'preset',
+    presetId: 'cat-guard',
+    customImageDataUrl: null,
+    customImageUrl: null,
+    customHeadline: '',
+    customMessage: '',
+    showOnDailyLimit: true,
+    showOnFullSiteBlock: false,
+  };
+}
+
 export function createDefaultGlobalSettings(
   timestamp: string = new Date().toISOString(),
 ): GlobalSettings {
@@ -317,6 +331,7 @@ export function createDefaultGlobalSettings(
       phraseLockEnabled: false,
       unlockedUntil: null,
     },
+    blockedPageAppearance: createDefaultBlockedPageAppearance(),
     updatedAt: timestamp,
   };
 }
