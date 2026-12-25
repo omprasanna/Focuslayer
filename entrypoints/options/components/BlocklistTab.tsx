@@ -8,6 +8,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  ShieldAlert,
   ShieldBan,
   ShieldCheck,
   Trash2,
@@ -24,6 +25,7 @@ import { sha256Hex } from '../../../src/utils/crypto.ts';
 import {
   SafeHttpsImageUrlSchema,
   SafeImageDataUrlSchema,
+  type AdultContentConfig,
   type BlockedPageAppearance,
   type BlockedPageImageMode,
   type BlockedPagePresetId,
@@ -44,6 +46,7 @@ export interface BlocklistTabProps {
   blockedPageAppearance: BlockedPageAppearance;
   siteAccess: SiteAccessConfig;
   whitelistOnlyMode: WhitelistOnlyModeConfig;
+  adultContent: AdultContentConfig;
   frictionPinConfigured: boolean;
   tempSiteUnlocks: readonly TempSiteUnlock[];
   onSaveBlocklist: (next: CustomBlockEntry[]) => Promise<boolean>;
@@ -63,6 +66,9 @@ export interface BlocklistTabProps {
     allowLocalhost?: boolean;
     redirectUrl?: string | null;
   }) => Promise<boolean>;
+  onUpdateAdultContentConfig: (
+    patch: Partial<AdultContentConfig>,
+  ) => Promise<boolean>;
   onRevokeSiteUnlock: (domain: string, pathPrefix?: string) => Promise<boolean>;
 }
 
@@ -150,6 +156,7 @@ export function BlocklistTab({
   blockedPageAppearance,
   siteAccess,
   whitelistOnlyMode,
+  adultContent,
   frictionPinConfigured,
   tempSiteUnlocks,
   onSaveBlocklist,
@@ -157,6 +164,7 @@ export function BlocklistTab({
   onUpdateBlockedPageAppearance,
   onUpdateSiteAccess,
   onUpdateWhitelistOnlyMode,
+  onUpdateAdultContentConfig,
   onRevokeSiteUnlock,
 }: BlocklistTabProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -164,6 +172,10 @@ export function BlocklistTab({
     whitelistOnlyMode.redirectUrl ?? '',
   );
   const [wlError, setWlError] = useState<string | null>(null);
+  const [adultRedirectInput, setAdultRedirectInput] = useState(
+    adultContent.redirectUrl ?? '',
+  );
+  const [adultError, setAdultError] = useState<string | null>(null);
   const [imageUrlInput, setImageUrlInput] = useState(
     blockedPageAppearance.customImageUrl ?? '',
   );
@@ -181,6 +193,10 @@ export function BlocklistTab({
   useEffect(() => {
     setWlRedirectInput(whitelistOnlyMode.redirectUrl ?? '');
   }, [whitelistOnlyMode.redirectUrl]);
+
+  useEffect(() => {
+    setAdultRedirectInput(adultContent.redirectUrl ?? '');
+  }, [adultContent.redirectUrl]);
 
   useEffect(() => {
     setImageUrlInput(blockedPageAppearance.customImageUrl ?? '');
@@ -484,6 +500,21 @@ export function BlocklistTab({
     await onUpdateWhitelistOnlyMode({ redirectUrl: checked.url });
   };
 
+  const handleSaveAdultRedirect = async () => {
+    setAdultError(null);
+    const trimmed = adultRedirectInput.trim();
+    if (!trimmed) {
+      await onUpdateAdultContentConfig({ redirectUrl: null });
+      return;
+    }
+    const checked = validateExternalRedirectUrl(trimmed);
+    if (!checked.ok) {
+      setAdultError(checked.error);
+      return;
+    }
+    await onUpdateAdultContentConfig({ redirectUrl: checked.url });
+  };
+
   const activeExceptionCount = domainExceptions.filter((e) => e.enabled).length;
 
   return (
@@ -674,6 +705,199 @@ export function BlocklistTab({
                 }}
               >
                 {wlError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      </section>
+
+      {/* Section 0b: Adult Content Blocking */}
+      <section
+        aria-labelledby="fl-adult-content-heading"
+        data-fl-adult-content-section="true"
+        className="overflow-hidden rounded-lg border"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: adultContent.enabled
+            ? 'var(--fl-danger-border)'
+            : 'var(--fl-border)',
+        }}
+      >
+        <div
+          className="flex items-center justify-between border-b px-4 py-3"
+          style={{
+            backgroundColor: adultContent.enabled
+              ? 'var(--fl-danger-subtle)'
+              : 'var(--fl-surface-low)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <ShieldAlert
+              className="h-4 w-4"
+              style={{
+                color: adultContent.enabled
+                  ? 'var(--fl-danger)'
+                  : 'var(--fl-text-muted)',
+              }}
+              aria-hidden="true"
+            />
+            <h2
+              id="fl-adult-content-heading"
+              className="text-sm font-semibold"
+            >
+              Adult Content Blocking
+            </h2>
+            <span
+              className="rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-medium"
+              style={
+                adultContent.enabled
+                  ? {
+                      backgroundColor: 'var(--fl-surface)',
+                      borderColor: 'var(--fl-danger-border)',
+                      color: 'var(--fl-danger)',
+                    }
+                  : {
+                      backgroundColor: 'var(--fl-surface-elevated)',
+                      borderColor: 'var(--fl-border)',
+                      color: 'var(--fl-text-muted)',
+                    }
+              }
+            >
+              {adultContent.enabled ? 'ON · 100+ domains' : 'OFF'}
+            </span>
+          </div>
+          <Switch
+            checked={adultContent.enabled}
+            aria-label="Enable Adult Content Blocking"
+            onChange={(next) =>
+              void onUpdateAdultContentConfig({ enabled: next })
+            }
+          />
+        </div>
+
+        <div className="flex flex-col gap-3 p-4 text-xs">
+          <div className="flex items-center justify-between gap-3">
+            <span>Block built-in adult/NSFW domain list</span>
+            <Switch
+              checked={adultContent.blockAdultDomains}
+              aria-label="Block built-in adult domain list"
+              onChange={(next) =>
+                void onUpdateAdultContentConfig({ blockAdultDomains: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span>Block dedicated adult TLDs (.xxx, .porn, .sex, .adult)</span>
+            <Switch
+              checked={adultContent.blockAdultTlds}
+              aria-label="Block dedicated adult TLDs"
+              onChange={(next) =>
+                void onUpdateAdultContentConfig({ blockAdultTlds: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span>Block explicit NSFW URL keywords</span>
+            <Switch
+              checked={adultContent.blockExplicitKeywords}
+              aria-label="Block explicit URL keywords"
+              onChange={(next) =>
+                void onUpdateAdultContentConfig({ blockExplicitKeywords: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span>
+              Enforce SafeSearch (Google, Bing, DuckDuckGo, Yahoo, Yandex)
+            </span>
+            <Switch
+              checked={adultContent.enforceSafeSearch}
+              aria-label="Enforce SafeSearch on search engines"
+              onChange={(next) =>
+                void onUpdateAdultContentConfig({ enforceSafeSearch: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span>Allow Website Exceptions to override adult filter</span>
+            <Switch
+              checked={adultContent.allowExceptions}
+              aria-label="Allow Website Exceptions to override adult filter"
+              onChange={(next) =>
+                void onUpdateAdultContentConfig({ allowExceptions: next })
+              }
+            />
+          </div>
+
+          <div
+            className="flex flex-col gap-1.5 border-t pt-3"
+            style={{ borderColor: 'var(--fl-border)' }}
+          >
+            <label
+              htmlFor="fl-adult-redirect-url"
+              className="text-xs font-medium"
+            >
+              Redirect blocked adult sites to URL (optional)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id="fl-adult-redirect-url"
+                type="text"
+                name="adultRedirectUrl"
+                value={adultRedirectInput}
+                onChange={(e) => setAdultRedirectInput(e.target.value)}
+                placeholder="Leave blank for FocusLayer Blocked Page, or https://..."
+                aria-label="Adult content redirect URL"
+                className="h-8 min-w-[220px] flex-1 rounded-md border px-2.5 font-mono text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveAdultRedirect()}
+                className="h-8 cursor-pointer rounded-md px-3 text-xs font-semibold"
+                style={{
+                  backgroundColor: 'var(--fl-segment-active-bg)',
+                  color: 'var(--fl-segment-active-text)',
+                }}
+              >
+                Save Adult Redirect
+              </button>
+              {adultContent.redirectUrl ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdultError(null);
+                    setAdultRedirectInput('');
+                    void onUpdateAdultContentConfig({ redirectUrl: null });
+                  }}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-xs"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-muted)',
+                  }}
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                  Clear
+                </button>
+              ) : null}
+            </div>
+            {adultError ? (
+              <p
+                role="alert"
+                className="rounded-md border px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-danger-subtle)',
+                  borderColor: 'var(--fl-danger-border)',
+                  color: 'var(--fl-danger)',
+                }}
+              >
+                {adultError}
               </p>
             ) : null}
           </div>

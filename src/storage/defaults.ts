@@ -2,6 +2,7 @@ import {
   CURRENT_SCHEMA_VERSION,
   PLATFORM_IDS,
   STORAGE_KEYS,
+  type AdultContentConfig,
   type AppMode,
   type BlockedPageAppearance,
   type ContextProfile,
@@ -323,6 +324,18 @@ export function createDefaultWhitelistOnlyModeConfig(): WhitelistOnlyModeConfig 
   };
 }
 
+export function createDefaultAdultContentConfig(): AdultContentConfig {
+  return {
+    enabled: false,
+    blockAdultDomains: true,
+    blockAdultTlds: true,
+    blockExplicitKeywords: true,
+    enforceSafeSearch: true,
+    allowExceptions: true,
+    redirectUrl: null,
+  };
+}
+
 export function createDefaultPomodoroConfig(): PomodoroConfig {
   return {
     workMinutes: 25,
@@ -386,6 +399,7 @@ export function createDefaultGlobalSettings(
     blockedPageAppearance: createDefaultBlockedPageAppearance(),
     siteAccess: createDefaultSiteAccessConfig(),
     whitelistOnlyMode: createDefaultWhitelistOnlyModeConfig(),
+    adultContent: createDefaultAdultContentConfig(),
     pomodoro: createDefaultPomodoroConfig(),
     trackBrowserWideUsage: true,
     updatedAt: timestamp,

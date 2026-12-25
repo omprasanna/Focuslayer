@@ -389,4 +389,95 @@ describe('domainMatcher', () => {
       evaluateCustomBlockForUrl('http://localhost:3000/', [], exceptions, false, [], nowMs, undefined, scheduledWl),
     ).toEqual({ blocked: false });
   });
+
+  it('evaluates adult content blocking with allowExceptions toggle, temp unlocks, and redirect loop guards', () => {
+    const nowMs = Date.parse(NOW_ISO);
+    const exceptions: DomainExceptionEntry[] = [
+      makeException({ id: 'e-adult', domain: 'rule34.xxx' }),
+    ];
+    const activeUnlock = {
+      domain: 'pornhub.com',
+      unlockedAt: NOW_ISO,
+      expiresAt: nowMs + 60_000,
+    };
+    const adultCfg = {
+      enabled: true,
+      blockAdultDomains: true,
+      blockAdultTlds: true,
+      blockExplicitKeywords: true,
+      enforceSafeSearch: true,
+      allowExceptions: true,
+      redirectUrl: 'https://en.wikipedia.org/',
+    };
+
+    // Matched adult domain redirects cleanly
+    expect(
+      evaluateCustomBlockForUrl('https://www.xvideos.com/', [], exceptions, false, [], nowMs, undefined, undefined, adultCfg),
+    ).toEqual({
+      blocked: true,
+      reason: 'adult_content',
+      matchType: 'domain',
+      domain: 'xvideos.com',
+      effectiveRedirectUrl: 'https://en.wikipedia.org/',
+    });
+
+    // Website Exception overrides when allowExceptions=true
+    expect(
+      evaluateCustomBlockForUrl('https://rule34.xxx/', [], exceptions, false, [], nowMs, undefined, undefined, adultCfg),
+    ).toMatchObject({ blocked: false, exemptedBy: { id: 'e-adult' } });
+
+    // Website Exception is ignored when allowExceptions=false
+    expect(
+      evaluateCustomBlockForUrl(
+        'https://rule34.xxx/',
+        [],
+        exceptions,
+        false,
+        [],
+        nowMs,
+        undefined,
+        undefined,
+        { ...adultCfg, allowExceptions: false },
+      ),
+    ).toMatchObject({ blocked: true, reason: 'adult_content', matchType: 'domain' });
+
+    // Active temporary unlock bypasses adult filter
+    expect(
+      evaluateCustomBlockForUrl('https://www.pornhub.com/', [], exceptions, false, [activeUnlock], nowMs, undefined, undefined, adultCfg),
+    ).toMatchObject({ blocked: false, tempUnlock: { domain: 'pornhub.com' } });
+
+    // Redirect target pointing to an adult site is loop-guarded to null
+    expect(
+      evaluateCustomBlockForUrl(
+        'https://www.xvideos.com/',
+        [],
+        exceptions,
+        false,
+        [],
+        nowMs,
+        undefined,
+        undefined,
+        { ...adultCfg, redirectUrl: 'https://pornhub.com/' },
+      ),
+    ).toMatchObject({ blocked: true, reason: 'adult_content', effectiveRedirectUrl: null });
+
+    // Whitelist-Only redirectUrl pointing to an adult site is also loop-guarded to null
+    expect(
+      evaluateCustomBlockForUrl(
+        'https://news.example.com/',
+        [],
+        exceptions,
+        false,
+        [],
+        nowMs,
+        {
+          enabled: true,
+          allowLocalhost: true,
+          redirectUrl: 'https://pornhub.com/',
+        },
+        undefined,
+        adultCfg,
+      ),
+    ).toMatchObject({ blocked: true, reason: 'whitelist_only', effectiveRedirectUrl: null });
+  });
 });

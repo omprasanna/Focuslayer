@@ -6,6 +6,7 @@ import {
 } from '../background/constants.ts';
 import {
   ANALYTICS_RETENTION_DAYS,
+  AdultContentConfigSchema,
   AnalyticsBatchEventSchema,
   AnalyticsMapSchema,
   BlockedPageAppearanceSchema,
@@ -62,6 +63,7 @@ import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 import {
   BUILT_IN_PROFILE_IDS,
   createBuiltInProfiles,
+  createDefaultAdultContentConfig,
   createDefaultBlockedPageAppearance,
   createDefaultDailyLimits,
   createDefaultGlobalSettings,
@@ -391,6 +393,9 @@ export function migrateRawStorage(
       const parsedWhitelistOnlyMode = WhitelistOnlyModeConfigSchema.safeParse(
         legacy['whitelistOnlyMode'],
       );
+      const parsedAdultContent = AdultContentConfigSchema.safeParse(
+        legacy['adultContent'],
+      );
       const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
@@ -414,6 +419,9 @@ export function migrateRawStorage(
         whitelistOnlyMode: parsedWhitelistOnlyMode.success
           ? parsedWhitelistOnlyMode.data
           : createDefaultWhitelistOnlyModeConfig(),
+        adultContent: parsedAdultContent.success
+          ? parsedAdultContent.data
+          : createDefaultAdultContentConfig(),
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
@@ -1420,6 +1428,7 @@ export function createStorageStore(
       },
       whitelistOnlyMode:
         settings.whitelistOnlyMode ?? createDefaultWhitelistOnlyModeConfig(),
+      adultContent: settings.adultContent ?? createDefaultAdultContentConfig(),
       pomodoroConfig,
       pomodoro,
       trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
@@ -1523,6 +1532,9 @@ export function createStorageStore(
           whitelistOnlyMode:
             settingsWithoutLock.whitelistOnlyMode ??
             createDefaultWhitelistOnlyModeConfig(),
+          adultContent:
+            settingsWithoutLock.adultContent ??
+            createDefaultAdultContentConfig(),
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
           trackBrowserWideUsage:
@@ -1615,6 +1627,8 @@ export function createStorageStore(
         whitelistOnlyMode:
           data.settings.whitelistOnlyMode ??
           createDefaultWhitelistOnlyModeConfig(),
+        adultContent:
+          data.settings.adultContent ?? createDefaultAdultContentConfig(),
         pomodoro: sanitizedPomodoro,
         trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,

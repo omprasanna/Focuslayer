@@ -1602,4 +1602,77 @@ describe('background message router', () => {
     expect((await store.getSettings()).trackBrowserWideUsage).toBe(false);
     expect((await store.getWebUsage())['2026-12-20:github.com']?.seconds).toBe(180);
   });
+
+  it('enforces Friction Lock on Adult Content Blocking loosening, validates redirectUrl, and round-trips export/import', async () => {
+    mountRouter();
+
+    const pinHash = await sha256Hex('2468');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    // Rejects invalid redirectUrl
+    const badRedirect = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      redirectUrl: 'javascript:alert(1)',
+    });
+    expect(badRedirect.ok).toBe(false);
+    if (!badRedirect.ok) expect(badRedirect.error).toBe('INVALID_PAYLOAD');
+
+    // Enabling & tightening while locked is allowed
+    const enableRes = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      enabled: true,
+      allowExceptions: false,
+    });
+    expect(enableRes.ok).toBe(true);
+
+    // Disabling or loosening sub-toggles while locked is blocked
+    const disableLocked = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      enabled: false,
+    });
+    expect(disableLocked.ok).toBe(false);
+    if (!disableLocked.ok) expect(disableLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    const safeSearchOffLocked = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      enforceSafeSearch: false,
+    });
+    expect(safeSearchOffLocked.ok).toBe(false);
+    if (!safeSearchOffLocked.ok) {
+      expect(safeSearchOffLocked.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    const allowExLocked = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      allowExceptions: true,
+    });
+    expect(allowExLocked.ok).toBe(false);
+    if (!allowExLocked.ok) expect(allowExLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    // Export/import preserves adultContent config
+    const exported = await store.exportConfig({ now: fixedNow });
+    expect(exported.data.settings.adultContent).toMatchObject({
+      enabled: true,
+      allowExceptions: false,
+      enforceSafeSearch: true,
+    });
+
+    // Unlock -> disabling and setting redirectUrl succeed
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    const updated = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      enabled: false,
+      redirectUrl: 'https://en.wikipedia.org/',
+    });
+    expect(updated.ok).toBe(true);
+    if (updated.ok) {
+      expect(updated.data.adultContent?.enabled).toBe(false);
+      expect(updated.data.adultContent?.redirectUrl).toBe('https://en.wikipedia.org/');
+    }
+  });
 });

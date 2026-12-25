@@ -32,7 +32,11 @@ function readBlockedParams(): BlockedPageInfo {
   return {
     domain:
       rawDomain ||
-      (reason === 'whitelist_only' ? 'Unlisted website' : 'This website'),
+      (reason === 'whitelist_only'
+        ? 'Unlisted website'
+        : reason === 'adult_content'
+          ? 'Restricted website'
+          : 'This website'),
     hasDomain: rawDomain.length > 0,
     pathPrefix: rawPath || null,
     label: rawLabel || null,
@@ -165,27 +169,32 @@ export function BlockedApp() {
 
   const isWhitelistOnly = info.reason === 'whitelist_only';
   const isScheduledBlock = info.reason === 'scheduled_block';
+  const isAdultContent = info.reason === 'adult_content';
   const displayTarget = info.pathPrefix
     ? `${info.domain}${info.pathPrefix}`
     : info.domain;
-  const subtitle = isScheduledBlock
-    ? info.scheduleName
-      ? `FocusLayer · Scheduled Block (${info.scheduleName})`
-      : 'FocusLayer · Scheduled Block'
-    : isWhitelistOnly
+  const subtitle = isAdultContent
+    ? 'FocusLayer · Adult Content Blocker'
+    : isScheduledBlock
       ? info.scheduleName
-        ? `FocusLayer · Whitelist-Only (${info.scheduleName})`
-        : 'FocusLayer · Whitelist-Only Mode'
-      : 'FocusLayer · Custom Blocklist';
-  const defaultBlockedMessage = isScheduledBlock
-    ? `This website is blocked by your active Focus Schedule${
-        info.scheduleName ? ` ("${info.scheduleName}")` : ''
-      }. It will automatically unlock when the schedule ends.`
-    : isWhitelistOnly
-      ? `Whitelist-Only Browsing Mode is active${
-          info.scheduleName ? ` under "${info.scheduleName}"` : ''
-        }. Only websites in your Website Exceptions list are allowed right now.`
-      : 'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.';
+        ? `FocusLayer · Scheduled Block (${info.scheduleName})`
+        : 'FocusLayer · Scheduled Block'
+      : isWhitelistOnly
+        ? info.scheduleName
+          ? `FocusLayer · Whitelist-Only (${info.scheduleName})`
+          : 'FocusLayer · Whitelist-Only Mode'
+        : 'FocusLayer · Custom Blocklist';
+  const defaultBlockedMessage = isAdultContent
+    ? 'This website was blocked by FocusLayer Adult Content Blocking. Close the tab or head back to stay focused.'
+    : isScheduledBlock
+      ? `This website is blocked by your active Focus Schedule${
+          info.scheduleName ? ` ("${info.scheduleName}")` : ''
+        }. It will automatically unlock when the schedule ends.`
+      : isWhitelistOnly
+        ? `Whitelist-Only Browsing Mode is active${
+            info.scheduleName ? ` under "${info.scheduleName}"` : ''
+          }. Only websites in your Website Exceptions list are allowed right now.`
+        : 'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.';
 
   return (
     <main

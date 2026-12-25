@@ -7,6 +7,7 @@ import {
 } from '../messaging/bus.ts';
 import {
   BUILT_IN_PROFILE_IDS,
+  createDefaultAdultContentConfig,
   createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
   createDefaultWhitelistOnlyModeConfig,
@@ -83,6 +84,7 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPDATE_BLOCKED_PAGE_APPEARANCE',
   'UPDATE_SITE_ACCESS',
   'UPDATE_WHITELIST_ONLY_MODE',
+  'UPDATE_ADULT_CONTENT_CONFIG',
   'UPDATE_POMODORO_CONFIG',
   'POMODORO_CONTROL',
   'SET_WEB_USAGE_TRACKING',
@@ -1963,6 +1965,76 @@ export function registerBackgroundMessageRouter(
         const updated = await deps.store.saveSettings({
           ...settings,
           whitelistOnlyMode: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    UPDATE_ADULT_CONTENT_CONFIG: guard(
+      'UPDATE_ADULT_CONTENT_CONFIG',
+      async (payload) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev = settings.adultContent ?? createDefaultAdultContentConfig();
+
+        let nextRedirectUrl: string | null = prev.redirectUrl;
+        if (payload.redirectUrl !== undefined) {
+          if (
+            payload.redirectUrl === null ||
+            payload.redirectUrl.trim() === ''
+          ) {
+            nextRedirectUrl = null;
+          } else {
+            const checked = validateExternalRedirectUrl(payload.redirectUrl);
+            if (!checked.ok) {
+              return {
+                ok: false,
+                error: 'INVALID_PAYLOAD',
+                message: checked.error,
+              };
+            }
+            nextRedirectUrl = checked.url;
+          }
+        }
+
+        const next = {
+          enabled: payload.enabled ?? prev.enabled,
+          blockAdultDomains:
+            payload.blockAdultDomains ?? prev.blockAdultDomains,
+          blockAdultTlds: payload.blockAdultTlds ?? prev.blockAdultTlds,
+          blockExplicitKeywords:
+            payload.blockExplicitKeywords ?? prev.blockExplicitKeywords,
+          enforceSafeSearch:
+            payload.enforceSafeSearch ?? prev.enforceSafeSearch,
+          allowExceptions: payload.allowExceptions ?? prev.allowExceptions,
+          redirectUrl: nextRedirectUrl,
+        };
+
+        const isLoosening =
+          (prev.enabled && !next.enabled) ||
+          (prev.enabled &&
+            ((prev.blockAdultDomains && !next.blockAdultDomains) ||
+              (prev.blockAdultTlds && !next.blockAdultTlds) ||
+              (prev.blockExplicitKeywords && !next.blockExplicitKeywords) ||
+              (prev.enforceSafeSearch && !next.enforceSafeSearch) ||
+              (!prev.allowExceptions && next.allowExceptions) ||
+              (prev.redirectUrl ?? null) !== (next.redirectUrl ?? null)));
+
+        if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before disabling or loosening Adult Content Blocking.',
+          };
+        }
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          adultContent: next,
           updatedAt: currentTime.toISOString(),
         });
         await deps.blocklistEngine?.syncRules();

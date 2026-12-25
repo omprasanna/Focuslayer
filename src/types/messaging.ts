@@ -180,6 +180,15 @@ export const RequestPayloadSchemas = {
     allowLocalhost: z.boolean().optional(),
     redirectUrl: z.string().nullable().optional(),
   }),
+  UPDATE_ADULT_CONTENT_CONFIG: z.object({
+    enabled: z.boolean().optional(),
+    blockAdultDomains: z.boolean().optional(),
+    blockAdultTlds: z.boolean().optional(),
+    blockExplicitKeywords: z.boolean().optional(),
+    enforceSafeSearch: z.boolean().optional(),
+    allowExceptions: z.boolean().optional(),
+    redirectUrl: z.string().nullable().optional(),
+  }),
   UPDATE_POMODORO_CONFIG: PomodoroConfigSchema.partial(),
   POMODORO_CONTROL: z.object({
     action: z.enum(['START', 'PAUSE', 'RESUME', 'SKIP', 'STOP']),
@@ -307,6 +316,15 @@ export interface RequestPayloadMap {
     allowLocalhost?: boolean;
     redirectUrl?: string | null;
   };
+  UPDATE_ADULT_CONTENT_CONFIG: {
+    enabled?: boolean;
+    blockAdultDomains?: boolean;
+    blockAdultTlds?: boolean;
+    blockExplicitKeywords?: boolean;
+    enforceSafeSearch?: boolean;
+    allowExceptions?: boolean;
+    redirectUrl?: string | null;
+  };
   UPDATE_POMODORO_CONFIG: {
     workMinutes?: number;
     shortBreakMinutes?: number;
@@ -395,6 +413,7 @@ export interface RequestResponseMap {
   UPDATE_BLOCKED_PAGE_APPEARANCE: GlobalSettings;
   UPDATE_SITE_ACCESS: GlobalSettings;
   UPDATE_WHITELIST_ONLY_MODE: GlobalSettings;
+  UPDATE_ADULT_CONTENT_CONFIG: GlobalSettings;
   UPDATE_POMODORO_CONFIG: GlobalSettings;
   POMODORO_CONTROL: PomodoroRuntimeState;
   SET_WEB_USAGE_TRACKING: GlobalSettings;

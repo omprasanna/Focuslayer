@@ -1,10 +1,12 @@
 import type {
+  AdultContentConfig,
   CustomBlockEntry,
   DomainExceptionEntry,
   ScheduledDomainRule,
   TempSiteUnlock,
   WhitelistOnlyModeConfig,
 } from '../types/index.ts';
+import { matchAdultContentUrl } from './adultContentFilter.ts';
 
 const FORBIDDEN_SCHEMES = [
   'chrome:',
@@ -35,6 +37,13 @@ export type CustomBlockEvaluation =
       blocked: false;
       exemptedBy?: DomainExceptionEntry;
       tempUnlock?: TempSiteUnlock;
+    }
+  | {
+      blocked: true;
+      reason: 'adult_content';
+      matchType: 'domain' | 'tld' | 'keyword';
+      domain: string;
+      effectiveRedirectUrl: string | null;
     }
   | {
       blocked: true;
@@ -370,6 +379,7 @@ export function evaluateCustomBlockForUrl(
     blockedDomains?: readonly ScheduledDomainRule[];
     enableWhitelistOnly?: boolean;
   },
+  adultContent?: AdultContentConfig,
 ): CustomBlockEvaluation {
   if (isPaused) {
     return { blocked: false };
@@ -385,10 +395,14 @@ export function evaluateCustomBlockForUrl(
     return { blocked: false, tempUnlock };
   }
 
+  const adultMatch = matchAdultContentUrl(urlStr, adultContent);
   const exemptedBy = exceptions.find(
     (entry) => entry.enabled && matchesDomainRule(urlStr, entry),
   );
-  if (exemptedBy) {
+  if (
+    exemptedBy &&
+    !(adultMatch.matched && adultContent?.enabled && !adultContent.allowExceptions)
+  ) {
     return { blocked: false, exemptedBy };
   }
 
@@ -398,11 +412,19 @@ export function evaluateCustomBlockForUrl(
   const effectiveAllowLocalhost = whitelistOnlyMode?.allowLocalhost ?? true;
 
   const isRedirectTargetBlocked = (targetUrl: string): boolean => {
+    const targetAdultBlocked = matchAdultContentUrl(targetUrl, adultContent).matched;
     const targetTempUnlocked =
       isHostTemporarilyUnlocked(targetUrl, tempUnlocks, nowMs) !== undefined;
     const targetExempted = exceptions.some(
       (entry) => entry.enabled && matchesDomainRule(targetUrl, entry),
     );
+    if (
+      targetAdultBlocked &&
+      !targetTempUnlocked &&
+      !(targetExempted && adultContent?.allowExceptions !== false)
+    ) {
+      return true;
+    }
     if (targetExempted || targetTempUnlocked) return false;
 
     const targetBlockedByList =
@@ -432,6 +454,24 @@ export function evaluateCustomBlockForUrl(
 
     return false;
   };
+
+  if (adultMatch.matched) {
+    let effectiveRedirectUrl: string | null = null;
+    if (adultContent?.redirectUrl) {
+      const validated = validateExternalRedirectUrl(adultContent.redirectUrl);
+      if (validated.ok && !isRedirectTargetBlocked(validated.url)) {
+        effectiveRedirectUrl = validated.url;
+      }
+    }
+
+    return {
+      blocked: true,
+      reason: 'adult_content',
+      matchType: adultMatch.matchType,
+      domain: host,
+      effectiveRedirectUrl,
+    };
+  }
 
   const matched = findMatchingBlockEntry(urlStr, blocklist);
   if (matched) {
@@ -497,13 +537,17 @@ export function evaluateCustomBlockForUrl(
         const targetExempted = exceptions.some(
           (entry) => entry.enabled && matchesDomainRule(validated.url, entry),
         );
+        const targetAdultBlocked =
+          matchAdultContentUrl(validated.url, adultContent).matched &&
+          !(targetExempted && adultContent?.allowExceptions !== false);
         const targetBlocked =
-          !targetExempted &&
-          (findMatchingBlockEntry(validated.url, blocklist) !== undefined ||
-            findMatchingScheduledEntry(
-              validated.url,
-              scheduledBlock?.blockedDomains,
-            ) !== undefined);
+          targetAdultBlocked ||
+          (!targetExempted &&
+            (findMatchingBlockEntry(validated.url, blocklist) !== undefined ||
+              findMatchingScheduledEntry(
+                validated.url,
+                scheduledBlock?.blockedDomains,
+              ) !== undefined));
         if (!targetBlocked) {
           effectiveRedirectUrl = validated.url;
         }

@@ -800,6 +800,7 @@ export function PopupApp({
             blockedDomains: effectiveState?.activeScheduleBlockedDomains,
             enableWhitelistOnly: effectiveState?.activeScheduleWhitelistOnly,
           },
+          effectiveState?.adultContent,
         )
       : null;
   const activeTempUnlock =
@@ -1150,12 +1151,15 @@ export function PopupApp({
                 >
                   {isCurrentWebBlocked
                     ? currentBlockStatus?.blocked &&
-                      currentBlockStatus.reason === 'whitelist_only'
-                      ? 'Whitelist-Only'
+                      currentBlockStatus.reason === 'adult_content'
+                      ? 'Adult Filter'
                       : currentBlockStatus?.blocked &&
-                          currentBlockStatus.reason === 'scheduled_block'
-                        ? 'Scheduled Block'
-                        : 'Blocked'
+                          currentBlockStatus.reason === 'whitelist_only'
+                        ? 'Whitelist-Only'
+                        : currentBlockStatus?.blocked &&
+                            currentBlockStatus.reason === 'scheduled_block'
+                          ? 'Scheduled Block'
+                          : 'Blocked'
                     : activeTempUnlock
                       ? `Unlocked · ${Math.max(1, Math.ceil((activeTempUnlock.expiresAt - now().getTime()) / 60_000))}m left`
                       : isCurrentWebExempt
@@ -1221,6 +1225,22 @@ export function PopupApp({
               >
                 <Lock className="h-3 w-3" aria-hidden="true" />
                 Re-lock
+              </button>
+            ) : isCurrentWebBlocked &&
+              currentBlockStatus?.blocked &&
+              currentBlockStatus.reason === 'adult_content' ? (
+              <button
+                type="button"
+                onClick={() => void openOptions('blocklist')}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text-secondary)',
+                }}
+              >
+                <Settings className="h-3 w-3" aria-hidden="true" />
+                Manage
               </button>
             ) : isCurrentWebBlocked &&
               currentBlockStatus?.blocked &&
@@ -1953,6 +1973,38 @@ export function PopupApp({
                       : 'blocklist',
                   )
                 }
+                className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Manage
+              </button>
+            </div>
+          ) : null}
+
+          {/* Adult Content Filter (when active) */}
+          {effectiveState?.adultContent?.enabled ? (
+            <div
+              className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldBan
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: 'var(--fl-danger)' }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="truncate text-[11.5px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Adult Filter:{' '}
+                  <span style={{ color: 'var(--fl-text)' }}>ON</span>
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Manage Adult Content Blocking"
+                onClick={() => void openOptions('blocklist')}
                 className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
                 style={{ color: 'var(--fl-text-muted)' }}
               >

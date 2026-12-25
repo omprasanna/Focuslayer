@@ -22,6 +22,7 @@ import { FrictionUnlockModal } from '../../src/components/FrictionUnlockModal.ts
 import { onBroadcastEvent, sendRequest } from '../../src/messaging/bus.ts';
 import {
   BUILT_IN_PROFILE_IDS,
+  createDefaultAdultContentConfig,
   createDefaultBlockedPageAppearance,
   createDefaultPomodoroConfig,
   createDefaultPomodoroRuntimeState,
@@ -34,6 +35,7 @@ import {
 } from '../../src/storage/store.ts';
 import { createAllOffPlatformRules } from '../../src/storage/switchRegistry.ts';
 import type {
+  AdultContentConfig,
   AnalyticsMap,
   AppMode,
   BlockedPageAppearance,
@@ -844,6 +846,33 @@ export function OptionsApp({
     return true;
   };
 
+  const handleUpdateAdultContentConfig = async (
+    patch: Partial<AdultContentConfig>,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', patch);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify Adult Content Blocking',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateAdultContentConfig(patch);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Adult Content Blocking settings.',
+    });
+    return true;
+  };
+
   const handleUpdatePomodoroConfig = async (
     patch: Partial<PomodoroConfig>,
   ): Promise<boolean> => {
@@ -1480,6 +1509,9 @@ export function OptionsApp({
                 settings.whitelistOnlyMode ??
                 createDefaultWhitelistOnlyModeConfig()
               }
+              adultContent={
+                settings.adultContent ?? createDefaultAdultContentConfig()
+              }
               frictionPinConfigured={settings.frictionLock.pinHash !== null}
               tempSiteUnlocks={effectiveState.tempSiteUnlocks ?? []}
               onSaveBlocklist={handleSaveBlocklist}
@@ -1487,6 +1519,7 @@ export function OptionsApp({
               onUpdateBlockedPageAppearance={handleUpdateBlockedPageAppearance}
               onUpdateSiteAccess={handleUpdateSiteAccess}
               onUpdateWhitelistOnlyMode={handleUpdateWhitelistOnlyMode}
+              onUpdateAdultContentConfig={handleUpdateAdultContentConfig}
               onRevokeSiteUnlock={handleRevokeSiteUnlock}
             />
           ) : activeTab === 'keywords' ? (

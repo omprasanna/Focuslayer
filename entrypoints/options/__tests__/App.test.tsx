@@ -1269,4 +1269,37 @@ describe('OptionsApp', () => {
     await clickEl(findButton('Confirm Clear'));
     expect(Object.keys(await store.getWebUsage())).toHaveLength(0);
   });
+
+  it('enables Adult Content Blocking, toggles strict exceptions and SafeSearch, and saves redirect URL in #blocklist', async () => {
+    await renderOptions('#blocklist');
+
+    expect(
+      container.querySelector('[data-fl-adult-content-section="true"]'),
+    ).not.toBeNull();
+
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable Adult Content Blocking"]',
+      ) as HTMLButtonElement,
+    );
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Allow Website Exceptions to override adult filter"]',
+      ) as HTMLButtonElement,
+    );
+
+    const adultRedirectInput = container.querySelector(
+      'input[name="adultRedirectUrl"]',
+    ) as HTMLInputElement;
+    await setInputValue(adultRedirectInput, 'https://en.wikipedia.org/');
+    await clickEl(findButton('Save Adult Redirect'));
+
+    const saved = (await store.getSettings()).adultContent;
+    expect(saved).toMatchObject({
+      enabled: true,
+      allowExceptions: false,
+      enforceSafeSearch: true,
+      redirectUrl: 'https://en.wikipedia.org/',
+    });
+  });
 });

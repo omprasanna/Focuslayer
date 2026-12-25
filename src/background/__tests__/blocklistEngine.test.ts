@@ -4,14 +4,23 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { createStorageStore } from '../../storage/store.ts';
 import type { CustomBlockEntry, DomainExceptionEntry } from '../../types/index.ts';
 import {
+  DNR_ADULT_BLOCK_ID_END,
+  DNR_ADULT_BLOCK_ID_START,
+  DNR_ADULT_DOMAINS_RULE_ID,
+  DNR_ADULT_KEYWORD_RULE_ID,
+  DNR_ADULT_TLD_RULE_ID,
   DNR_CUSTOM_BLOCK_ID_START,
   DNR_DOMAIN_EXCEPTION_ID_START,
+  DNR_PRIORITY_ADULT_BLOCK,
+  DNR_PRIORITY_ADULT_STRICT,
   DNR_PRIORITY_CUSTOM_BLOCK,
   DNR_PRIORITY_DOMAIN_EXCEPTION,
+  DNR_PRIORITY_SAFESEARCH,
   DNR_PRIORITY_SCHEDULED_BLOCK,
   DNR_PRIORITY_TEMP_UNLOCK,
   DNR_PRIORITY_WHITELIST_ONLY,
   DNR_PRIORITY_WHITELIST_ONLY_ALLOW,
+  DNR_SAFESEARCH_ID_START,
   DNR_SCHEDULED_BLOCK_ID_END,
   DNR_SCHEDULED_BLOCK_ID_START,
   DNR_TEMP_UNLOCK_ID_START,
@@ -701,6 +710,131 @@ describe('blocklistEngine', () => {
         completedCycles: 1,
         totalFocusSecondsToday: 25 * 60,
         lastResetDate: '2026-12-25',
+      },
+    });
+    await engine.syncRules();
+    expect(dnrRules).toHaveLength(0);
+  });
+
+  it('builds Adult Content Blocking DNR domain, TLD, keyword, and SafeSearch rules with strict priority mode', async () => {
+    const standardRules = buildDnrRules(
+      [],
+      [],
+      false,
+      [],
+      Date.parse(NOW_ISO),
+      undefined,
+      undefined,
+      {
+        enabled: true,
+        blockAdultDomains: true,
+        blockAdultTlds: true,
+        blockExplicitKeywords: true,
+        enforceSafeSearch: true,
+        allowExceptions: true,
+        redirectUrl: null,
+      },
+    );
+
+    const domRule = standardRules.find((r) => r.id === DNR_ADULT_DOMAINS_RULE_ID)!;
+    const tldRule = standardRules.find((r) => r.id === DNR_ADULT_TLD_RULE_ID)!;
+    const kwRule = standardRules.find((r) => r.id === DNR_ADULT_KEYWORD_RULE_ID)!;
+    expect(domRule.priority).toBe(DNR_PRIORITY_ADULT_BLOCK);
+    expect(domRule.condition.requestDomains?.length).toBeGreaterThanOrEqual(100);
+    expect(tldRule.condition.regexFilter).toContain('xxx');
+    expect(tldRule.condition.excludedRequestDomains).toEqual(['localhost', '127.0.0.1']);
+    expect(kwRule.condition.regexFilter).toContain('hentai');
+    expect(kwRule.condition.excludedRequestDomains).toEqual(['localhost', '127.0.0.1']);
+    expect(domRule.action.redirect?.extensionPath).toContain('reason=adult_content');
+
+    const safeSearchRules = standardRules.filter(
+      (r) =>
+        r.id >= DNR_SAFESEARCH_ID_START &&
+        r.id < DNR_SAFESEARCH_ID_START + 5,
+    );
+    expect(safeSearchRules).toHaveLength(5);
+    expect(safeSearchRules.every((r) => r.priority === DNR_PRIORITY_SAFESEARCH)).toBe(true);
+    expect(DNR_PRIORITY_SAFESEARCH).toBeLessThan(DNR_PRIORITY_ADULT_BLOCK);
+    expect(safeSearchRules[2]?.condition.urlFilter).toBe('||duckduckgo.com/?');
+    expect(
+      safeSearchRules[0]?.action.redirect?.transform?.queryTransform
+        ?.addOrReplaceParams,
+    ).toEqual([{ key: 'safe', value: 'active' }]);
+
+    // Strict mode (allowExceptions: false) raises priority above exceptions (100)
+    const strictRules = buildDnrRules(
+      [],
+      [],
+      false,
+      [],
+      Date.parse(NOW_ISO),
+      undefined,
+      undefined,
+      {
+        enabled: true,
+        blockAdultDomains: true,
+        blockAdultTlds: false,
+        blockExplicitKeywords: false,
+        enforceSafeSearch: false,
+        allowExceptions: false,
+        redirectUrl: 'https://en.wikipedia.org/',
+      },
+    );
+    const strictDom = strictRules.find((r) => r.id === DNR_ADULT_DOMAINS_RULE_ID)!;
+    expect(strictDom.priority).toBe(DNR_PRIORITY_ADULT_STRICT);
+    expect(strictDom.priority).toBeGreaterThan(DNR_PRIORITY_DOMAIN_EXCEPTION);
+    expect(strictDom.action.redirect?.url).toBe('https://en.wikipedia.org/');
+
+    // Syncing then disabling removes all 31_000..34_999 rules
+    const dnrRules: Browser.declarativeNetRequest.Rule[] = [];
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => [...dnrRules]),
+      updateDynamicRules: vi.fn(async ({ removeRuleIds = [], addRules = [] }) => {
+        const removeSet = new Set(removeRuleIds);
+        const remaining = dnrRules.filter((r) => !removeSet.has(r.id));
+        dnrRules.length = 0;
+        dnrRules.push(...remaining, ...addRules);
+      }),
+    };
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      adultContent: {
+        enabled: true,
+        blockAdultDomains: true,
+        blockAdultTlds: true,
+        blockExplicitKeywords: true,
+        enforceSafeSearch: true,
+        allowExceptions: true,
+        redirectUrl: null,
+      },
+    });
+    const engine = createBlocklistEngine({
+      store,
+      storageArea: fakeBrowser.storage.local,
+      dnrApi,
+      tabsApi: null,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(NOW_ISO),
+    });
+    await engine.syncRules();
+    expect(
+      dnrRules.some(
+        (r) =>
+          r.id >= DNR_ADULT_BLOCK_ID_START && r.id <= DNR_ADULT_BLOCK_ID_END,
+      ),
+    ).toBe(true);
+
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      adultContent: {
+        enabled: false,
+        blockAdultDomains: true,
+        blockAdultTlds: true,
+        blockExplicitKeywords: true,
+        enforceSafeSearch: true,
+        allowExceptions: true,
+        redirectUrl: null,
       },
     });
     await engine.syncRules();

@@ -4,6 +4,7 @@ import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
 import {
   PomodoroRuntimeStateSchema,
   TempSiteUnlockSchema,
+  type AdultContentConfig,
   type CustomBlockEntry,
   type DomainExceptionEntry,
   type GlobalSettings,
@@ -11,6 +12,12 @@ import {
   type TempSiteUnlock,
   type WhitelistOnlyModeConfig,
 } from '../types/index.ts';
+import {
+  ADULT_BLOCK_DOMAINS,
+  ADULT_KEYWORD_REGEX_FILTER,
+  ADULT_TLD_REGEX_FILTER,
+  SAFESEARCH_DNR_SPECS,
+} from '../utils/adultContentFilter.ts';
 import {
   evaluateCustomBlockForUrl,
   extractRegistrableHost,
@@ -36,6 +43,12 @@ export const DNR_TEMP_UNLOCK_ID_END = 29_999 as const;
 export const DNR_WHITELIST_ONLY_CATCHALL_ID = 30_000 as const;
 export const DNR_WHITELIST_ONLY_ALLOW_START = 30_001 as const;
 export const DNR_WHITELIST_ONLY_ALLOW_END = 30_010 as const;
+export const DNR_ADULT_BLOCK_ID_START = 31_000 as const;
+export const DNR_ADULT_BLOCK_ID_END = 34_999 as const;
+export const DNR_ADULT_DOMAINS_RULE_ID = 31_000 as const;
+export const DNR_ADULT_TLD_RULE_ID = 31_001 as const;
+export const DNR_ADULT_KEYWORD_RULE_ID = 31_002 as const;
+export const DNR_SAFESEARCH_ID_START = 31_100 as const;
 export const DNR_MAX_RULES_PER_BAND = 5_000 as const;
 export const DNR_MAX_TOTAL_RULES = 5_000 as const;
 export const DNR_MAX_REGEX_RULES = 1_000 as const;
@@ -44,7 +57,10 @@ export const DNR_PRIORITY_WHITELIST_ONLY = 1 as const;
 export const DNR_PRIORITY_WHITELIST_ONLY_ALLOW = 5 as const;
 export const DNR_PRIORITY_CUSTOM_BLOCK = 10 as const;
 export const DNR_PRIORITY_SCHEDULED_BLOCK = 9 as const;
+export const DNR_PRIORITY_ADULT_BLOCK = 25 as const;
+export const DNR_PRIORITY_SAFESEARCH = 22 as const;
 export const DNR_PRIORITY_DOMAIN_EXCEPTION = 100 as const;
+export const DNR_PRIORITY_ADULT_STRICT = 120 as const;
 export const DNR_PRIORITY_TEMP_UNLOCK = 150 as const;
 
 export interface ActiveScheduledBlockContext {
@@ -114,7 +130,8 @@ function isManagedRuleId(id: number): boolean {
     (id >= DNR_DOMAIN_EXCEPTION_ID_START && id <= DNR_DOMAIN_EXCEPTION_ID_END) ||
     (id >= DNR_TEMP_UNLOCK_ID_START && id <= DNR_TEMP_UNLOCK_ID_END) ||
     id === DNR_WHITELIST_ONLY_CATCHALL_ID ||
-    (id >= DNR_WHITELIST_ONLY_ALLOW_START && id <= DNR_WHITELIST_ONLY_ALLOW_END)
+    (id >= DNR_WHITELIST_ONLY_ALLOW_START && id <= DNR_WHITELIST_ONLY_ALLOW_END) ||
+    (id >= DNR_ADULT_BLOCK_ID_START && id <= DNR_ADULT_BLOCK_ID_END)
   );
 }
 
@@ -131,7 +148,11 @@ export function buildBlockedPageUrl(
         pathPrefix?: string;
         scheduleName?: string;
       },
-  reason: 'blocklist' | 'scheduled_block' | 'whitelist_only' = 'blocklist',
+  reason:
+    | 'blocklist'
+    | 'scheduled_block'
+    | 'whitelist_only'
+    | 'adult_content' = 'blocklist',
 ): string {
   const params = new URLSearchParams();
   if (entry.domain) {
@@ -192,6 +213,7 @@ function resolveSafeRedirectUrl(
   nowMs?: number,
   whitelistOnlyMode?: WhitelistOnlyModeConfig,
   scheduledBlock?: ActiveScheduledBlockContext,
+  adultContent?: AdultContentConfig,
 ): string | null {
   if (!redirectUrl) return null;
   const validated = validateExternalRedirectUrl(redirectUrl);
@@ -206,14 +228,16 @@ function resolveSafeRedirectUrl(
     nowMs,
     whitelistOnlyMode,
     scheduledBlock,
+    adultContent,
   );
   return evalResult.blocked ? null : validated.url;
 }
 
 /**
  * Compiles enabled custom blocklist entries, domain exceptions, temporary site
- * unlocks, active scheduled browser-wide blocks, and Whitelist-Only Mode rules
- * into MV3 `declarativeNetRequest` dynamic rules with loop protection.
+ * unlocks, active scheduled browser-wide blocks, adult content rules, and
+ * Whitelist-Only Mode rules into MV3 `declarativeNetRequest` dynamic rules
+ * with loop protection.
  */
 export function buildDnrRules(
   blocklist: readonly CustomBlockEntry[],
@@ -223,6 +247,7 @@ export function buildDnrRules(
   nowMs: number = Date.now(),
   whitelistOnlyMode?: WhitelistOnlyModeConfig,
   scheduledBlock?: ActiveScheduledBlockContext,
+  adultContent?: AdultContentConfig,
 ): DnrRule[] {
   if (isPaused) return [];
 
@@ -333,6 +358,7 @@ export function buildDnrRules(
           scheduledBlock?.blockedDomains?.length
             ? { blockedDomains: scheduledBlock.blockedDomains }
             : undefined,
+          adultContent,
         );
         if (!evalTarget.blocked) {
           safeWlRedirectUrl = validated.url;
@@ -390,6 +416,109 @@ export function buildDnrRules(
     }
   }
 
+  // Reserve and emit Adult Content Blocking rules before large custom blocklists
+  if (adultContent?.enabled) {
+    const adultPriority = adultContent.allowExceptions
+      ? DNR_PRIORITY_ADULT_BLOCK
+      : DNR_PRIORITY_ADULT_STRICT;
+    const safeAdultRedirect = resolveSafeRedirectUrl(
+      adultContent.redirectUrl,
+      blocklist,
+      exceptions,
+      tempUnlocks,
+      nowMs,
+      whitelistOnlyMode,
+      scheduledBlock,
+      adultContent,
+    );
+    const adultRedirectAction: DnrRule['action'] = {
+      type: 'redirect',
+      redirect: safeAdultRedirect
+        ? { url: safeAdultRedirect }
+        : { extensionPath: buildBlockedPageUrl({}, 'adult_content') },
+    };
+
+    if (
+      adultContent.blockAdultDomains &&
+      rules.length < DNR_MAX_TOTAL_RULES
+    ) {
+      rules.push({
+        id: DNR_ADULT_DOMAINS_RULE_ID,
+        priority: adultPriority,
+        action: adultRedirectAction,
+        condition: {
+          requestDomains: [...ADULT_BLOCK_DOMAINS],
+          resourceTypes: ['main_frame'],
+        },
+      });
+    }
+
+    if (
+      adultContent.blockAdultTlds &&
+      rules.length < DNR_MAX_TOTAL_RULES &&
+      regexCount < DNR_MAX_REGEX_RULES
+    ) {
+      regexCount += 1;
+      rules.push({
+        id: DNR_ADULT_TLD_RULE_ID,
+        priority: adultPriority,
+        action: adultRedirectAction,
+        condition: {
+          regexFilter: ADULT_TLD_REGEX_FILTER,
+          excludedRequestDomains: ['localhost', '127.0.0.1'],
+          resourceTypes: ['main_frame'],
+          isUrlFilterCaseSensitive: false,
+        },
+      });
+    }
+
+    if (
+      adultContent.blockExplicitKeywords &&
+      rules.length < DNR_MAX_TOTAL_RULES &&
+      regexCount < DNR_MAX_REGEX_RULES
+    ) {
+      regexCount += 1;
+      rules.push({
+        id: DNR_ADULT_KEYWORD_RULE_ID,
+        priority: adultPriority,
+        action: adultRedirectAction,
+        condition: {
+          regexFilter: ADULT_KEYWORD_REGEX_FILTER,
+          excludedRequestDomains: ['localhost', '127.0.0.1'],
+          resourceTypes: ['main_frame'],
+          isUrlFilterCaseSensitive: false,
+        },
+      });
+    }
+
+    if (adultContent.enforceSafeSearch) {
+      SAFESEARCH_DNR_SPECS.forEach((spec, idx) => {
+        if (rules.length >= DNR_MAX_TOTAL_RULES) return;
+        rules.push({
+          id: DNR_SAFESEARCH_ID_START + idx,
+          priority: DNR_PRIORITY_SAFESEARCH,
+          action: {
+            type: 'redirect',
+            redirect: {
+              transform: {
+                queryTransform: {
+                  addOrReplaceParams: [
+                    { key: spec.paramKey, value: spec.paramValue },
+                  ],
+                },
+              },
+            },
+          },
+          condition: {
+            urlFilter: spec.urlFilter,
+            resourceTypes: ['main_frame'],
+            isUrlFilterCaseSensitive: false,
+          },
+        });
+      });
+    }
+  }
+
   const scheduledDomains = scheduledBlock?.blockedDomains ?? [];
   let scheduledIndex = 0;
   for (const entry of scheduledDomains) {
@@ -411,6 +540,7 @@ export function buildDnrRules(
       nowMs,
       whitelistOnlyMode,
       scheduledBlock,
+      adultContent,
     );
     rules.push({
       id: DNR_SCHEDULED_BLOCK_ID_START + scheduledIndex,
@@ -453,6 +583,7 @@ export function buildDnrRules(
       nowMs,
       whitelistOnlyMode,
       scheduledBlock,
+      adultContent,
     );
     rules.push({
       id: DNR_CUSTOM_BLOCK_ID_START + blockIndex,
@@ -612,6 +743,11 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     if (evaluation.reason === 'blocklist') {
       return getExtensionUrl(buildBlockedPageUrl(evaluation.entry, 'blocklist'));
     }
+    if (evaluation.reason === 'adult_content') {
+      return getExtensionUrl(
+        buildBlockedPageUrl({ domain: evaluation.domain }, 'adult_content'),
+      );
+    }
     if (evaluation.reason === 'scheduled_block') {
       return getExtensionUrl(
         buildBlockedPageUrl(
@@ -643,6 +779,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     nowMs: number = now().getTime(),
     whitelistOnlyMode?: WhitelistOnlyModeConfig,
     scheduledBlock?: ActiveScheduledBlockContext,
+    adultContent?: AdultContentConfig,
   ): Promise<number> {
     if (isPaused || !tabsApi) return 0;
 
@@ -665,6 +802,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
         nowMs,
         whitelistOnlyMode,
         scheduledBlock,
+        adultContent,
       );
       if (!evaluation.blocked) continue;
 
@@ -738,6 +876,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       baseScheduledBlock,
     );
     const whitelistOnlyMode = settings.whitelistOnlyMode;
+    const adultContent = settings.adultContent;
     const nextRules = buildDnrRules(
       blocklist,
       exceptions,
@@ -746,6 +885,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       nowMs,
       whitelistOnlyMode,
       scheduledBlock,
+      adultContent,
     );
 
     if (dnrApi) {
@@ -772,6 +912,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       nowMs,
       whitelistOnlyMode,
       scheduledBlock,
+      adultContent,
     );
   }
 
@@ -888,6 +1029,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       nowMs,
       settings.whitelistOnlyMode,
       scheduledBlock,
+      settings.adultContent,
     );
     if (!evaluation.blocked) return false;
 

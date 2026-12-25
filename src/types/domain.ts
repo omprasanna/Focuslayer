@@ -295,6 +295,17 @@ export type WhitelistOnlyModeConfig = z.infer<
   typeof WhitelistOnlyModeConfigSchema
 >;
 
+export const AdultContentConfigSchema = z.object({
+  enabled: z.boolean(),
+  blockAdultDomains: z.boolean(),
+  blockAdultTlds: z.boolean(),
+  blockExplicitKeywords: z.boolean(),
+  enforceSafeSearch: z.boolean(),
+  allowExceptions: z.boolean(),
+  redirectUrl: ExternalHttpUrlSchema.nullable(),
+});
+export type AdultContentConfig = z.infer<typeof AdultContentConfigSchema>;
+
 export const POMODORO_PHASES = [
   'IDLE',
   'WORK',
@@ -342,6 +353,7 @@ export const GlobalSettingsSchema = z.object({
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: SiteAccessConfigSchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
+  adultContent: AdultContentConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -615,6 +627,7 @@ export const EffectiveStateSchema = z.object({
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: EffectiveSiteAccessSummarySchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
+  adultContent: AdultContentConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
@@ -643,6 +656,7 @@ export const ExportedSettingsSchema = z.strictObject({
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: ExportedSiteAccessConfigSchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
+  adultContent: AdultContentConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
