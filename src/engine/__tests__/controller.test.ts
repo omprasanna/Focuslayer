@@ -227,6 +227,11 @@ describe('contentEngine live toggling integration', () => {
     await store.incrementSiteUsage('youtube', 60);
     await wait(40);
     expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
+
+    // fl:web_usage tick must NOT trigger store.getEffectiveState()
+    await store.recordDomainUsage('github.com', 60, true);
+    await wait(40);
+    expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
   });
 
   it('releases muted zapped media and avoids whitelist re-apply loops during Master Pause', async () => {

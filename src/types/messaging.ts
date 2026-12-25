@@ -185,6 +185,9 @@ export const RequestPayloadSchemas = {
     action: z.enum(['START', 'PAUSE', 'RESUME', 'SKIP', 'STOP']),
     workMinutes: z.number().int().min(1).max(180).optional(),
   }),
+  SET_WEB_USAGE_TRACKING: z.object({
+    enabled: z.boolean(),
+  }),
   UNLOCK_SITE_TEMPORARILY: z.object({
     domain: z.string().min(1),
     pathPrefix: z.string().optional(),
@@ -319,6 +322,9 @@ export interface RequestPayloadMap {
     action: 'START' | 'PAUSE' | 'RESUME' | 'SKIP' | 'STOP';
     workMinutes?: number;
   };
+  SET_WEB_USAGE_TRACKING: {
+    enabled: boolean;
+  };
   UNLOCK_SITE_TEMPORARILY: {
     domain: string;
     pathPrefix?: string;
@@ -391,6 +397,7 @@ export interface RequestResponseMap {
   UPDATE_WHITELIST_ONLY_MODE: GlobalSettings;
   UPDATE_POMODORO_CONFIG: GlobalSettings;
   POMODORO_CONTROL: PomodoroRuntimeState;
+  SET_WEB_USAGE_TRACKING: GlobalSettings;
   UNLOCK_SITE_TEMPORARILY: {
     unlock: TempSiteUnlock;
     activeUnlocks: TempSiteUnlock[];

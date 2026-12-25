@@ -49,6 +49,7 @@ import type {
   PlatformId,
   PomodoroConfig,
   VisualModifierKey,
+  WebUsageMap,
   WhitelistEntry,
   ZappedElement,
 } from '../../src/types/index.ts';
@@ -156,6 +157,7 @@ export function OptionsApp({
     DomainExceptionEntry[]
   >([]);
   const [analytics, setAnalytics] = useState<AnalyticsMap>({});
+  const [webUsage, setWebUsage] = useState<WebUsageMap>({});
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
   );
@@ -195,6 +197,7 @@ export function OptionsApp({
       nextBlocklist,
       nextDomainExceptions,
       nextAnalytics,
+      nextWebUsage,
     ] = await Promise.all([
       storageStore.getSettings(),
       storageStore.getProfiles(),
@@ -205,6 +208,7 @@ export function OptionsApp({
       storageStore.getBlocklist(),
       storageStore.getDomainExceptions(),
       storageStore.getAnalytics(),
+      storageStore.getWebUsage(),
     ]);
 
     const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
@@ -225,6 +229,7 @@ export function OptionsApp({
     setBlocklist(nextBlocklist);
     setDomainExceptions(nextDomainExceptions);
     setAnalytics(nextAnalytics);
+    setWebUsage(nextWebUsage);
     setEffectiveState(nextEffective);
 
     const nextActiveId = nextEffective.effectiveProfileId;
@@ -254,6 +259,7 @@ export function OptionsApp({
         nextBlocklist,
         nextDomainExceptions,
         nextAnalytics,
+        nextWebUsage,
       });
       setStorageBytes(serialized.length);
     } catch {
@@ -1052,7 +1058,26 @@ export function OptionsApp({
     await loadSnapshot();
     showNotice({
       kind: 'success',
-      message: 'Local 12-week analytics history cleared.',
+      message: 'Local 12-week analytics & usage history cleared.',
+    });
+    return true;
+  };
+
+  const handleToggleWebUsageTracking = async (
+    enabled: boolean,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('SET_WEB_USAGE_TRACKING', { enabled });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: enabled
+        ? 'Browser-wide usage tracking enabled.'
+        : 'Browser-wide usage tracking paused.',
     });
     return true;
   };
@@ -1516,8 +1541,11 @@ export function OptionsApp({
           ) : activeTab === 'reports' ? (
             <ReportsTab
               analytics={analytics}
+              webUsage={webUsage}
+              trackBrowserWideUsage={settings.trackBrowserWideUsage !== false}
               now={now}
               onClearAnalytics={handleClearAnalytics}
+              onToggleWebUsageTracking={handleToggleWebUsageTracking}
             />
           ) : (
             <BackupSettingsTab

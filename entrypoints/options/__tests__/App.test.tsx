@@ -1229,4 +1229,44 @@ describe('OptionsApp', () => {
       container.querySelector('[data-fl-pomodoro-phase="true"]')?.textContent,
     ).toContain('Idle');
   });
+
+  it('displays Browser-Wide Usage Statistics, switches ranges, toggles tracking, and clears usage on Clear History', async () => {
+    const yesterday = new Date(fixedNow.getFullYear(), fixedNow.getMonth(), fixedNow.getDate() - 10, 12, 0, 0);
+    await store.recordDomainUsage('github.com', 600, true, fixedNow);
+    await store.recordDomainUsage('docs.rs', 1200, true, yesterday);
+
+    await renderOptions('#reports');
+
+    expect(
+      container.querySelector('[data-fl-web-usage-section="true"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-fl-usage-kpi="total-time"]')?.textContent,
+    ).toContain('10m');
+    expect(
+      container.querySelector('[data-fl-top-domains="true"]')?.textContent,
+    ).toContain('github.com');
+
+    // Switch range to 12 Weeks -> includes docs.rs (30m total)
+    await clickEl(findButton('12 Weeks'));
+    expect(
+      container.querySelector('[data-fl-usage-kpi="total-time"]')?.textContent,
+    ).toContain('30m');
+    expect(
+      container.querySelector('[data-fl-top-domains="true"]')?.textContent,
+    ).toContain('docs.rs');
+
+    // Toggle tracking off
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Track browser-wide website usage"]',
+      ) as HTMLButtonElement,
+    );
+    expect((await store.getSettings()).trackBrowserWideUsage).toBe(false);
+
+    // Clear History also clears browser-wide usage
+    await clickEl(findButton('Clear History'));
+    await clickEl(findButton('Confirm Clear'));
+    expect(Object.keys(await store.getWebUsage())).toHaveLength(0);
+  });
 });

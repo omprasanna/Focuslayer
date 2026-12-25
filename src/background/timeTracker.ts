@@ -2,6 +2,7 @@ import { browser, type Browser } from 'wxt/browser';
 import { broadcastEvent } from '../messaging/bus.ts';
 import { getLocalDateKey } from '../storage/defaults.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
+import { extractRegistrableHost } from '../utils/domainMatcher.ts';
 import {
   storageStore as defaultStorageStore,
   type StorageAreaLike,
@@ -19,6 +20,7 @@ export interface TrackerCheckpoint {
   activeTabId: number | null;
   activeWindowId: number | null;
   platform: PlatformId | null;
+  domain: string | null;
   startedAtMs: number | null;
   windowFocused: boolean;
   limitNotifiedDateByPlatform: Partial<Record<PlatformId, string>>;
@@ -39,6 +41,7 @@ const DEFAULT_CHECKPOINT: TrackerCheckpoint = {
   activeTabId: null,
   activeWindowId: null,
   platform: null,
+  domain: null,
   startedAtMs: null,
   windowFocused: false,
   limitNotifiedDateByPlatform: {},
@@ -82,6 +85,7 @@ function parseCheckpoint(raw: unknown): TrackerCheckpoint {
     activeWindowId:
       typeof obj['activeWindowId'] === 'number' ? obj['activeWindowId'] : null,
     platform: typeof obj['platform'] === 'string' ? (obj['platform'] as PlatformId) : null,
+    domain: typeof obj['domain'] === 'string' ? obj['domain'] : null,
     startedAtMs: typeof obj['startedAtMs'] === 'number' ? obj['startedAtMs'] : null,
     windowFocused: obj['windowFocused'] === true,
     limitNotifiedDateByPlatform,
@@ -131,6 +135,18 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
     await storageArea.set({ [BG_TRACKER_STATE_KEY]: checkpoint });
   }
 
+  async function recordVisitIfEnabled(
+    domain: string | null,
+    prevDomain: string | null,
+    focused: boolean,
+    now: Date,
+  ): Promise<void> {
+    if (!focused || domain === null || domain === prevDomain) return;
+    const settings = await store.getSettings();
+    if (settings.trackBrowserWideUsage === false) return;
+    await store.recordDomainUsage(domain, 0, true, now);
+  }
+
   async function flushElapsed(
     now: Date = new Date(),
   ): Promise<{ checkpoint: TrackerCheckpoint; deltaSeconds: number }> {
@@ -141,9 +157,11 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
     await store.resetStaleDailyLimits(now);
 
     let deltaSeconds = 0;
+    const isTrackingAnything =
+      checkpoint.platform !== null || checkpoint.domain !== null;
     if (
       checkpoint.windowFocused &&
-      checkpoint.platform !== null &&
+      isTrackingAnything &&
       checkpoint.startedAtMs !== null
     ) {
       const effectiveStartMs = Math.max(
@@ -154,27 +172,43 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
       deltaSeconds = Math.max(0, Math.min(rawDelta, maxElapsedPerTickSeconds));
 
       if (deltaSeconds > 0) {
-        const updatedLimit = await store.incrementSiteUsage(
-          checkpoint.platform,
-          deltaSeconds,
-          now,
-        );
-        checkpoint.startedAtMs = now.getTime();
-
-        if (isLimitReached(updatedLimit)) {
-          const alreadyNotified =
-            checkpoint.limitNotifiedDateByPlatform[updatedLimit.platform] ===
-            dateKey;
-          if (!alreadyNotified) {
-            checkpoint.limitNotifiedDateByPlatform[updatedLimit.platform] =
-              dateKey;
-            await writeCheckpoint(checkpoint);
-            await notifyDailyLimit(
-              updatedLimit.platform,
-              updatedLimit.dailyLimitMinutes,
-              checkpoint.activeTabId,
+        if (checkpoint.domain !== null) {
+          const settings = await store.getSettings();
+          if (settings.trackBrowserWideUsage !== false) {
+            await store.recordDomainUsage(
+              checkpoint.domain,
+              deltaSeconds,
+              false,
+              now,
             );
           }
+        }
+
+        if (checkpoint.platform !== null) {
+          const updatedLimit = await store.incrementSiteUsage(
+            checkpoint.platform,
+            deltaSeconds,
+            now,
+          );
+          checkpoint.startedAtMs = now.getTime();
+
+          if (isLimitReached(updatedLimit)) {
+            const alreadyNotified =
+              checkpoint.limitNotifiedDateByPlatform[updatedLimit.platform] ===
+              dateKey;
+            if (!alreadyNotified) {
+              checkpoint.limitNotifiedDateByPlatform[updatedLimit.platform] =
+                dateKey;
+              await writeCheckpoint(checkpoint);
+              await notifyDailyLimit(
+                updatedLimit.platform,
+                updatedLimit.dailyLimitMinutes,
+                checkpoint.activeTabId,
+              );
+            }
+          }
+        } else {
+          checkpoint.startedAtMs = now.getTime();
         }
       } else if (checkpoint.startedAtMs < startOfLocalDayMs(now)) {
         checkpoint.startedAtMs = now.getTime();
@@ -238,15 +272,21 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
     }
 
     const platform = resolvePlatformFromUrl(tabUrl);
+    const domain = extractRegistrableHost(tabUrl);
     const next: TrackerCheckpoint = {
       ...checkpoint,
       activeTabId: tabId,
       activeWindowId: windowId,
       platform,
+      domain,
       windowFocused: focused,
-      startedAtMs: focused && platform !== null ? now.getTime() : null,
+      startedAtMs:
+        focused && (platform !== null || domain !== null)
+          ? now.getTime()
+          : null,
     };
     await writeCheckpoint(next);
+    await recordVisitIfEnabled(domain, checkpoint.domain, focused, now);
 
     if (platform !== null) {
       await checkAndEnforceLimitForTab(platform, tabId, now);
@@ -264,7 +304,9 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
     if (!urlChanged && !completed) return;
 
     const { checkpoint } = await flushElapsed(now);
-    const nextPlatform = resolvePlatformFromUrl(changeInfo.url ?? tab.url);
+    const resolvedUrl = changeInfo.url ?? tab.url;
+    const nextPlatform = resolvePlatformFromUrl(resolvedUrl);
+    const nextDomain = extractRegistrableHost(resolvedUrl);
 
     if (checkpoint.activeTabId !== tabId) {
       if (completed && nextPlatform !== null && tab.active) {
@@ -276,12 +318,20 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
     const next: TrackerCheckpoint = {
       ...checkpoint,
       platform: nextPlatform,
+      domain: nextDomain,
       startedAtMs:
-        checkpoint.windowFocused && nextPlatform !== null
+        checkpoint.windowFocused &&
+        (nextPlatform !== null || nextDomain !== null)
           ? now.getTime()
           : null,
     };
     await writeCheckpoint(next);
+    await recordVisitIfEnabled(
+      nextDomain,
+      checkpoint.domain,
+      checkpoint.windowFocused,
+      now,
+    );
 
     if (nextPlatform !== null) {
       await checkAndEnforceLimitForTab(nextPlatform, tabId, now);
@@ -299,6 +349,7 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
       ...checkpoint,
       activeTabId: null,
       platform: null,
+      domain: null,
       startedAtMs: null,
     });
   }
@@ -328,14 +379,18 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
     }
 
     const platform = resolvePlatformFromUrl(activeTab?.url);
+    const domain = extractRegistrableHost(activeTab?.url);
     await writeCheckpoint({
       ...checkpoint,
       activeWindowId: windowId,
       activeTabId: typeof activeTab?.id === 'number' ? activeTab.id : null,
       platform,
+      domain,
       windowFocused: true,
-      startedAtMs: platform !== null ? now.getTime() : null,
+      startedAtMs:
+        platform !== null || domain !== null ? now.getTime() : null,
     });
+    await recordVisitIfEnabled(domain, checkpoint.domain, true, now);
 
     if (platform !== null) {
       await checkAndEnforceLimitForTab(
@@ -358,6 +413,7 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
     const focused = focusedWin?.focused === true;
     const activeTab = focusedWin?.tabs?.find((tab) => tab.active);
     const platform = focused ? resolvePlatformFromUrl(activeTab?.url) : null;
+    const domain = focused ? extractRegistrableHost(activeTab?.url) : null;
 
     await writeCheckpoint({
       ...checkpoint,
@@ -365,9 +421,14 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
         typeof focusedWin?.id === 'number' ? focusedWin.id : null,
       activeTabId: typeof activeTab?.id === 'number' ? activeTab.id : null,
       platform,
+      domain,
       windowFocused: focused,
-      startedAtMs: focused && platform !== null ? now.getTime() : null,
+      startedAtMs:
+        focused && (platform !== null || domain !== null)
+          ? now.getTime()
+          : null,
     });
+    await recordVisitIfEnabled(domain, checkpoint.domain, focused, now);
 
     if (platform !== null) {
       await checkAndEnforceLimitForTab(
@@ -380,7 +441,10 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
 
   async function handleTickAlarm(now: Date = new Date()): Promise<void> {
     const { checkpoint } = await flushElapsed(now);
-    if (checkpoint.windowFocused && checkpoint.platform !== null) {
+    if (
+      checkpoint.windowFocused &&
+      (checkpoint.platform !== null || checkpoint.domain !== null)
+    ) {
       return;
     }
     await syncFromBrowserState(now);
@@ -393,7 +457,8 @@ export function createTimeTracker(options: TimeTrackerOptions = {}) {
       ...checkpoint,
       limitNotifiedDateByPlatform: {},
       startedAtMs:
-        checkpoint.windowFocused && checkpoint.platform !== null
+        checkpoint.windowFocused &&
+        (checkpoint.platform !== null || checkpoint.domain !== null)
           ? now.getTime()
           : null,
     });

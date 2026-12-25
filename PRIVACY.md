@@ -22,7 +22,7 @@ FocusLayer stores your preferences and local-only statistics solely on your devi
   - Blocked-Page appearance settings (including optional locally uploaded images stored as base64 data URLs)
   - Optional Friction Lock settings, including a locally hashed (SHA-256) PIN if you choose to set one
   - Optional Password-Protected Website Access settings, including a locally hashed (SHA-256) password and temporary unlock expiry timestamps
-  - Rolling 12-week (84-day) local counts of hidden items and redirects displayed in your Reports tab
+  - Rolling 12-week (84-day) local counts of hidden items and redirects, plus optional per-domain active tab time and visit statistics (strictly on-device, toggleable anytime in **Options → Reports**)
 - **`sessionStorage` (per tab, cleared when the tab closes):**
   - Cached CSS rule keys used to prevent flash of unstyled content (FOUC) at page load
   - Temporary Intentionality Prompt acknowledgment and break timer state
@@ -34,7 +34,7 @@ None of this data leaves your browser unless you explicitly export a JSON backup
 FocusLayer requests only the minimum Manifest V3 permissions required for its features:
 
 - **`storage`:** Saves your configuration, profiles, schedules, limits, custom blocklists, and local-only statistics on your device.
-- **`tabs`:** Identifies the active tab for the popup controls (including quick-blocking websites), local daily time tracking, and live settings updates across open tabs.
+- **`tabs`:** Identifies the active tab for the popup controls (including quick-blocking websites), optional local-only browser-wide active tab time tracking, local daily time limits, and live settings updates across open tabs.
 - **`alarms`:** Runs local Focus Schedules and periodic daily limit resets in the background service worker.
 - **`declarativeNetRequest`:** Compiles your local Custom Website Blocklist and domain exception rules into on-device MV3 network redirect/allow rules with zero remote servers.
 - **Host permissions (`youtube.com`, `facebook.com`, `instagram.com`, `x.com`, `twitter.com`, `reddit.com`, `linkedin.com`, `tiktok.com` and `<all_urls>`):**
@@ -46,7 +46,7 @@ FocusLayer requests only the minimum Manifest V3 permissions required for its fe
 You have full control over all data stored locally by FocusLayer:
 
 - **Export / Import:** Back up or restore your settings as a local JSON file in **Options → Backup & Settings**. (Friction Lock PIN hashes are never included in exported files.)
-- **Clear History:** Delete local 12-week hidden-item and redirect statistics anytime in **Options → Reports**.
+- **Clear History:** Delete local 12-week hidden-item, redirect, and browser-wide usage statistics anytime in **Options → Reports**.
 - **Reset All Data:** Erase all stored settings and rules in **Options → Backup & Settings**.
 - **Uninstall:** Removing FocusLayer from your browser automatically deletes all extension data stored in `browser.storage.local`.
 

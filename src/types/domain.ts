@@ -343,6 +343,7 @@ export const GlobalSettingsSchema = z.object({
   siteAccess: SiteAccessConfigSchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
+  trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
 });
 export type GlobalSettings = z.infer<typeof GlobalSettingsSchema>;
@@ -562,6 +563,34 @@ export const AnalyticsMapSchema = createSafeRecordSchema(
 export type AnalyticsMap = z.infer<typeof AnalyticsMapSchema>;
 
 // ---------------------------------------------------------------------------
+// 6b. General Browser-Wide Website Usage (fl:web_usage)
+// ---------------------------------------------------------------------------
+
+export const DomainUsageDailyEntrySchema = z.object({
+  id: SafeKeySchema,
+  dateKey: IsoDateSchema,
+  domain: SafeKeySchema,
+  seconds: z.number().int().nonnegative(),
+  visits: z.number().int().nonnegative(),
+});
+export type DomainUsageDailyEntry = z.infer<typeof DomainUsageDailyEntrySchema>;
+
+export const WebUsageMapSchema = createSafeRecordSchema(
+  DomainUsageDailyEntrySchema,
+).superRefine((usage, ctx) => {
+  for (const [key, entry] of Object.entries(usage)) {
+    if (entry.id !== key) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key, 'id'],
+        message: `Web usage id '${entry.id}' must match map key '${key}'`,
+      });
+    }
+  }
+});
+export type WebUsageMap = z.infer<typeof WebUsageMapSchema>;
+
+// ---------------------------------------------------------------------------
 // Effective Runtime State
 // ---------------------------------------------------------------------------
 
@@ -588,6 +617,7 @@ export const EffectiveStateSchema = z.object({
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
+  trackBrowserWideUsage: z.boolean().optional(),
   tempSiteUnlocks: z.array(TempSiteUnlockSchema).optional(),
   isFrictionLocked: z.boolean(),
   unlockedUntil: z.number().int().nonnegative().nullable(),
@@ -614,6 +644,7 @@ export const ExportedSettingsSchema = z.strictObject({
   siteAccess: ExportedSiteAccessConfigSchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
+  trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
 });
 
@@ -644,6 +675,7 @@ export const FocusLayerExportV1Schema = z
       blocklist: z.array(CustomBlockEntrySchema).optional(),
       domainExceptions: z.array(DomainExceptionEntrySchema).optional(),
       analytics: AnalyticsMapSchema.optional(),
+      webUsage: WebUsageMapSchema.optional(),
     }),
   })
   .superRefine((envelope, ctx) => {

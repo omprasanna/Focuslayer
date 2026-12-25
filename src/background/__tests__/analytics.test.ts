@@ -5,6 +5,7 @@ import { createStorageStore } from '../../storage/store.ts';
 import {
   computeFilteredTwelveWeekReport,
   computeNextMidnightMs,
+  computeWebUsageReport,
   createAnalyticsEngine,
 } from '../analytics.ts';
 import { ALARM_MIDNIGHT_MAINTENANCE } from '../constants.ts';
@@ -140,5 +141,64 @@ describe('analyticsEngine', () => {
     expect(ytShorts.bySite.reddit.hiddenCount).toBe(0);
     // byContentType is cross-filtered by platform only (youtube redirects still visible)
     expect(ytShorts.byContentType.redirect.redirectsBlocked).toBe(2);
+  });
+
+  it('computes browser-wide usage reports across ranges and prunes >84-day web usage on midnight maintenance', async () => {
+    const now = new Date(2026, 11, 20, 12, 0, 0);
+    const threeDaysAgo = new Date(2026, 11, 17, 12, 0, 0);
+    const fortyDaysAgo = new Date(2026, 10, 10, 12, 0, 0);
+    const expiredDay = new Date(2026, 8, 20, 12, 0, 0); // > 84 days ago
+
+    await store.recordDomainUsage('github.com', 600, true, now);
+    await store.recordDomainUsage('youtube.com', 300, true, now);
+    await store.recordDomainUsage('github.com', 300, true, threeDaysAgo);
+    await store.recordDomainUsage('docs.rs', 900, true, fortyDaysAgo);
+
+    // Inject expired entry directly so recordDomainUsage doesn't prune it yet
+    const expiredKey = `${getLocalDateKey(expiredDay)}:old.example`;
+    const currUsage = await store.getWebUsage();
+    await fakeBrowser.storage.local.set({
+      'fl:web_usage': {
+        ...currUsage,
+        [expiredKey]: {
+          id: expiredKey,
+          dateKey: getLocalDateKey(expiredDay),
+          domain: 'old.example',
+          seconds: 120,
+          visits: 1,
+        },
+      },
+    });
+
+    const usage = await store.getWebUsage();
+    const todayReport = computeWebUsageReport(usage, { range: 'today', now });
+    expect(todayReport.totalSeconds).toBe(900);
+    expect(todayReport.todaySeconds).toBe(900);
+    expect(todayReport.uniqueDomains).toBe(2);
+    expect(todayReport.topDomains[0]).toMatchObject({
+      domain: 'github.com',
+      totalSeconds: 600,
+      sharePct: 67,
+      platform: null,
+    });
+    expect(todayReport.topDomains[1]).toMatchObject({
+      domain: 'youtube.com',
+      totalSeconds: 300,
+      sharePct: 33,
+      platform: 'youtube',
+    });
+
+    const weekReport = computeWebUsageReport(usage, { range: '7d', now });
+    expect(weekReport.totalSeconds).toBe(1200);
+    expect(weekReport.topDomains[0]?.totalSeconds).toBe(900);
+
+    const eightyFourReport = computeWebUsageReport(usage, { range: '84d', now });
+    expect(eightyFourReport.totalSeconds).toBe(2100);
+    expect(eightyFourReport.uniqueDomains).toBe(3);
+
+    // Midnight maintenance prunes expired fl:web_usage entries
+    const engine = createAnalyticsEngine({ store });
+    await engine.runMidnightMaintenance(now);
+    expect((await store.getWebUsage())[expiredKey]).toBeUndefined();
   });
 });

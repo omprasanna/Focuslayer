@@ -206,4 +206,55 @@ describe('timeTracker', () => {
     const limits = await store.getLimits(t2);
     expect(limits.youtube.usedSecondsToday).toBe(60);
   });
+
+  it('tracks browser-wide active tab time and visits across arbitrary domains and respects opt-out', async () => {
+    const win = await fakeBrowser.windows.create({ focused: true });
+    if (!win?.id) throw new Error('Expected test window');
+    const ghTab = await fakeBrowser.tabs.create({
+      windowId: win.id,
+      url: 'https://github.com/org/repo',
+      active: true,
+    });
+    const wikiTab = await fakeBrowser.tabs.create({
+      windowId: win.id,
+      url: 'https://en.wikipedia.org/wiki/Focus',
+      active: false,
+    });
+
+    const tracker = createTimeTracker({
+      store,
+      storageArea: fakeBrowser.storage.local,
+    });
+
+    const t0 = new Date(2026, 11, 20, 15, 0, 0);
+    await tracker.handleTabActivated(ghTab.id!, win.id!, t0);
+    await tracker.handleTickAlarm(new Date(2026, 11, 20, 15, 1, 0)); // +60s github.com
+
+    await tracker.handleTabActivated(
+      wikiTab.id!,
+      win.id!,
+      new Date(2026, 11, 20, 15, 1, 30),
+    ); // +30s github.com, visit wikipedia.org
+    await tracker.handleTickAlarm(new Date(2026, 11, 20, 15, 2, 0)); // +30s en.wikipedia.org
+
+    // Opt out of browser-wide usage tracking -> no new seconds/visits recorded
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      trackBrowserWideUsage: false,
+    });
+    await tracker.handleTickAlarm(new Date(2026, 11, 20, 15, 3, 0));
+
+    const usage = await store.getWebUsage();
+    expect(usage['2026-12-20:github.com']).toMatchObject({
+      domain: 'github.com',
+      seconds: 90,
+      visits: 1,
+    });
+    expect(usage['2026-12-20:en.wikipedia.org']).toMatchObject({
+      domain: 'en.wikipedia.org',
+      seconds: 30,
+      visits: 1,
+    });
+  });
 });

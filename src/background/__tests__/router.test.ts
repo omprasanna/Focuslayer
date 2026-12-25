@@ -1575,4 +1575,31 @@ describe('background message router', () => {
       expect(stopped.data.phase).toBe('IDLE');
     }
   });
+
+  it('handles SET_WEB_USAGE_TRACKING, clears fl:web_usage on CLEAR_ANALYTICS, and round-trips export/import', async () => {
+    mountRouter();
+
+    await store.recordDomainUsage('github.com', 180, true, fixedNow);
+    const optOut = await sendRequest('SET_WEB_USAGE_TRACKING', { enabled: false });
+    expect(optOut.ok).toBe(true);
+    if (optOut.ok) {
+      expect(optOut.data.trackBrowserWideUsage).toBe(false);
+    }
+
+    const exported = await store.exportConfig({
+      includeAnalytics: true,
+      now: fixedNow,
+    });
+    expect(exported.data.settings.trackBrowserWideUsage).toBe(false);
+    expect(exported.data.webUsage?.['2026-12-20:github.com']?.seconds).toBe(180);
+
+    const cleared = await sendRequest('CLEAR_ANALYTICS');
+    expect(cleared.ok).toBe(true);
+    expect(await store.getWebUsage()).toEqual({});
+
+    const importRes = await sendRequest('IMPORT_CONFIG', { payload: exported });
+    expect(importRes.ok).toBe(true);
+    expect((await store.getSettings()).trackBrowserWideUsage).toBe(false);
+    expect((await store.getWebUsage())['2026-12-20:github.com']?.seconds).toBe(180);
+  });
 });

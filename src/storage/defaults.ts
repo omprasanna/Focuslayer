@@ -387,6 +387,7 @@ export function createDefaultGlobalSettings(
     siteAccess: createDefaultSiteAccessConfig(),
     whitelistOnlyMode: createDefaultWhitelistOnlyModeConfig(),
     pomodoro: createDefaultPomodoroConfig(),
+    trackBrowserWideUsage: true,
     updatedAt: timestamp,
   };
 }
@@ -464,5 +465,6 @@ export function createDefaultStorageState(
     [STORAGE_KEYS.BLOCKLIST]: [],
     [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: [],
     [STORAGE_KEYS.ANALYTICS]: {},
+    [STORAGE_KEYS.WEB_USAGE]: {},
   };
 }

@@ -85,6 +85,7 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPDATE_WHITELIST_ONLY_MODE',
   'UPDATE_POMODORO_CONFIG',
   'POMODORO_CONTROL',
+  'SET_WEB_USAGE_TRACKING',
   'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
@@ -2114,6 +2115,21 @@ export function registerBackgroundMessageRouter(
         await deps.blocklistEngine?.syncRules();
         await publishCurrentState();
         return { ok: true, data: nextState };
+      },
+    ),
+
+    SET_WEB_USAGE_TRACKING: guard(
+      'SET_WEB_USAGE_TRACKING',
+      async ({ enabled }) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          trackBrowserWideUsage: enabled,
+          updatedAt: currentTime.toISOString(),
+        });
+        await publishCurrentState();
+        return { ok: true, data: updated };
       },
     ),
 

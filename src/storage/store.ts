@@ -28,6 +28,7 @@ import {
   STORAGE_KEYS,
   SiteAccessConfigSchema,
   TempSiteUnlockSchema,
+  WebUsageMapSchema,
   WhitelistEntrySchema,
   WhitelistOnlyModeConfigSchema,
   ZappedElementSchema,
@@ -43,6 +44,7 @@ import {
   type DailySiteLimit,
   type DailySiteLimitsMap,
   type DomainExceptionEntry,
+  type DomainUsageDailyEntry,
   type EffectiveState,
   type FocusLayerExportV1,
   type FocusSchedule,
@@ -51,6 +53,7 @@ import {
   type PlatformId,
   type StorageKey,
   type StorageSchemaMap,
+  type WebUsageMap,
   type WhitelistEntry,
   type ZappedElement,
 } from '../types/index.ts';
@@ -176,6 +179,23 @@ function pruneAnalyticsMap(
   const pruned: AnalyticsMap = {};
 
   for (const [key, entry] of Object.entries(analytics)) {
+    if (entry.dateKey >= cutoffKey) {
+      pruned[key] = entry;
+    }
+  }
+
+  return pruned;
+}
+
+function pruneWebUsageMap(
+  usage: WebUsageMap,
+  now: Date = new Date(),
+  retentionDays: number = ANALYTICS_RETENTION_DAYS,
+): WebUsageMap {
+  const cutoffKey = getCutoffDateKey(now, retentionDays);
+  const pruned: WebUsageMap = {};
+
+  for (const [key, entry] of Object.entries(usage)) {
     if (entry.dateKey >= cutoffKey) {
       pruned[key] = entry;
     }
@@ -397,6 +417,7 @@ export function migrateRawStorage(
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
+        trackBrowserWideUsage: legacy['trackBrowserWideUsage'] !== false,
         updatedAt: timestamp,
       };
     } else {
@@ -569,6 +590,22 @@ export function migrateRawStorage(
     didMigrate = true;
   }
 
+  // General Browser-Wide Website Usage (prune entries older than 84 days)
+  const webUsageNorm = normalizeRecord(
+    raw[STORAGE_KEYS.WEB_USAGE],
+    WebUsageMapSchema,
+    defaults[STORAGE_KEYS.WEB_USAGE],
+  );
+  if (webUsageNorm.usedFallback) didMigrate = true;
+
+  const prunedWebUsage = pruneWebUsageMap(webUsageNorm.value, now);
+  if (
+    Object.keys(prunedWebUsage).length !==
+    Object.keys(webUsageNorm.value).length
+  ) {
+    didMigrate = true;
+  }
+
   let migrated: StorageSchemaMap = {
     [STORAGE_KEYS.SETTINGS]: settings,
     [STORAGE_KEYS.PROFILES]: profiles,
@@ -580,6 +617,7 @@ export function migrateRawStorage(
     [STORAGE_KEYS.BLOCKLIST]: blocklistNorm.value,
     [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: domainExceptionsNorm.value,
     [STORAGE_KEYS.ANALYTICS]: prunedAnalytics,
+    [STORAGE_KEYS.WEB_USAGE]: prunedWebUsage,
   };
 
   for (const step of MIGRATIONS) {
@@ -1171,6 +1209,63 @@ export function createStorageStore(
     return pruned;
   }
 
+  // --- General Browser-Wide Website Usage (12-week / 84-day rolling window) ---
+
+  async function getWebUsage(): Promise<WebUsageMap> {
+    return readValidatedKey(STORAGE_KEYS.WEB_USAGE, WebUsageMapSchema, {});
+  }
+
+  async function recordDomainUsage(
+    domain: string,
+    deltaSeconds: number,
+    incrementVisit: boolean = false,
+    now: Date = new Date(),
+  ): Promise<DomainUsageDailyEntry | null> {
+    const cleanDomain = domain.trim().toLowerCase().replace(/\.+$/, '');
+    if (
+      !cleanDomain ||
+      cleanDomain === '__proto__' ||
+      cleanDomain === 'constructor' ||
+      cleanDomain === 'prototype'
+    ) {
+      return null;
+    }
+
+    const safeDelta = Number.isFinite(deltaSeconds)
+      ? Math.max(0, Math.floor(deltaSeconds))
+      : 0;
+    const visitDelta = incrementVisit ? 1 : 0;
+    if (safeDelta === 0 && visitDelta === 0) return null;
+
+    const dateKey = getLocalDateKey(now);
+    const id = `${dateKey}:${cleanDomain}`;
+    const rawCurrent = await getWebUsage();
+    const current = pruneWebUsageMap(rawCurrent, now);
+    const existing = getOwn(current, id);
+
+    const updated: DomainUsageDailyEntry = {
+      id,
+      dateKey,
+      domain: cleanDomain,
+      seconds: (existing?.seconds ?? 0) + safeDelta,
+      visits: (existing?.visits ?? 0) + visitDelta,
+    };
+    current[id] = updated;
+    await writeKey(STORAGE_KEYS.WEB_USAGE, current);
+    return updated;
+  }
+
+  async function pruneExpiredWebUsage(
+    now: Date = new Date(),
+  ): Promise<WebUsageMap> {
+    const current = await getWebUsage();
+    const pruned = pruneWebUsageMap(current, now);
+    if (Object.keys(pruned).length !== Object.keys(current).length) {
+      await writeKey(STORAGE_KEYS.WEB_USAGE, pruned);
+    }
+    return pruned;
+  }
+
   // --- Effective State Resolver ---
 
   async function getEffectiveState(options?: {
@@ -1327,6 +1422,7 @@ export function createStorageStore(
         settings.whitelistOnlyMode ?? createDefaultWhitelistOnlyModeConfig(),
       pomodoroConfig,
       pomodoro,
+      trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
       tempSiteUnlocks,
       isFrictionLocked: isFrictionCurrentlyLocked(settings, nowMs),
       unlockedUntil: settings.frictionLock.unlockedUntil,
@@ -1429,6 +1525,8 @@ export function createStorageStore(
             createDefaultWhitelistOnlyModeConfig(),
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
+          trackBrowserWideUsage:
+            settingsWithoutLock.trackBrowserWideUsage !== false,
         },
         profiles,
         schedules,
@@ -1439,7 +1537,10 @@ export function createStorageStore(
         blocklist,
         domainExceptions,
         ...(options?.includeAnalytics
-          ? { analytics: await getAnalytics() }
+          ? {
+              analytics: await getAnalytics(),
+              webUsage: await getWebUsage(),
+            }
           : {}),
       },
     };
@@ -1515,6 +1616,7 @@ export function createStorageStore(
           data.settings.whitelistOnlyMode ??
           createDefaultWhitelistOnlyModeConfig(),
         pomodoro: sanitizedPomodoro,
+        trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,
       };
 
@@ -1545,6 +1647,13 @@ export function createStorageStore(
       if (data.analytics !== undefined) {
         updates[STORAGE_KEYS.ANALYTICS] = pruneAnalyticsMap(
           data.analytics,
+          now,
+        );
+      }
+
+      if (data.webUsage !== undefined) {
+        updates[STORAGE_KEYS.WEB_USAGE] = pruneWebUsageMap(
+          data.webUsage,
           now,
         );
       }
@@ -1594,8 +1703,17 @@ export function createStorageStore(
     getAnalytics,
     recordAnalyticsBatch: exclusive(recordAnalyticsBatch),
     pruneExpiredAnalytics: exclusive(pruneExpiredAnalytics),
+    getWebUsage,
+    recordDomainUsage: exclusive(recordDomainUsage),
+    pruneExpiredWebUsage: exclusive(pruneExpiredWebUsage),
+    clearWebUsage: exclusive(async (): Promise<void> => {
+      await writeKey(STORAGE_KEYS.WEB_USAGE, {});
+    }),
     clearAnalytics: exclusive(async (): Promise<void> => {
-      await writeKey(STORAGE_KEYS.ANALYTICS, {});
+      await storageArea.set({
+        [STORAGE_KEYS.ANALYTICS]: {},
+        [STORAGE_KEYS.WEB_USAGE]: {},
+      });
     }),
     getEffectiveState,
     exportConfig,

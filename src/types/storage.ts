@@ -7,6 +7,7 @@ import type {
   FocusSchedule,
   GlobalSettings,
   KeywordFilter,
+  WebUsageMap,
   WhitelistEntry,
   ZappedElement,
 } from './domain.ts';
@@ -25,6 +26,7 @@ export const STORAGE_KEYS = {
   BLOCKLIST: 'fl:blocklist',
   DOMAIN_EXCEPTIONS: 'fl:domain_exceptions',
   ANALYTICS: 'fl:analytics',
+  WEB_USAGE: 'fl:web_usage',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
@@ -40,6 +42,7 @@ export interface StorageSchemaMap {
   [STORAGE_KEYS.BLOCKLIST]: CustomBlockEntry[];
   [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: DomainExceptionEntry[];
   [STORAGE_KEYS.ANALYTICS]: AnalyticsMap;
+  [STORAGE_KEYS.WEB_USAGE]: WebUsageMap;
 }
 
 export const SUPPORTED_HOST_PATTERNS = [

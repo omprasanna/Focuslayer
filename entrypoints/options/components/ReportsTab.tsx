@@ -3,24 +3,51 @@ import {
   AlertTriangle,
   BarChart3,
   Clock,
+  Globe,
   Shield,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
-import { computeFilteredTwelveWeekReport } from '../../../src/background/analytics.ts';
+import {
+  computeFilteredTwelveWeekReport,
+  computeWebUsageReport,
+  type WebUsageRange,
+} from '../../../src/background/analytics.ts';
+import { Switch } from '../../../src/components/Switch.tsx';
 import {
   CONTENT_TYPES,
   PLATFORM_IDS,
   type AnalyticsMap,
   type ContentType,
   type PlatformId,
+  type WebUsageMap,
 } from '../../../src/types/index.ts';
 import { PLATFORM_DISPLAY_NAMES } from '../tabs.ts';
 
 export interface ReportsTabProps {
   analytics: AnalyticsMap;
+  webUsage: WebUsageMap;
+  trackBrowserWideUsage: boolean;
   now: () => Date;
   onClearAnalytics: () => Promise<boolean>;
+  onToggleWebUsageTracking: (enabled: boolean) => Promise<boolean>;
+}
+
+const USAGE_RANGES: ReadonlyArray<{ id: WebUsageRange; label: string }> = [
+  { id: 'today', label: 'Today' },
+  { id: '7d', label: '7 Days' },
+  { id: '30d', label: '30 Days' },
+  { id: '84d', label: '12 Weeks' },
+];
+
+function formatDuration(seconds: number): string {
+  if (seconds <= 0) return '0s';
+  if (seconds < 60) return `${seconds}s`;
+  const totalMinutes = Math.floor(seconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
 }
 
 const CONTENT_TYPE_LABELS: Readonly<Record<ContentType, string>> = {
@@ -70,8 +97,11 @@ function formatShortDate(dateKey: string): string {
 
 export function ReportsTab({
   analytics,
+  webUsage,
+  trackBrowserWideUsage,
   now,
   onClearAnalytics,
+  onToggleWebUsageTracking,
 }: ReportsTabProps) {
   const siteFilterId = useId();
   const typeFilterId = useId();
@@ -82,6 +112,25 @@ export function ReportsTab({
   const [contentFilter, setContentFilter] = useState<ContentType | 'all'>('all');
   const [selectedWeekIndex, setSelectedWeekIndex] = useState<number>(11);
   const [showAllDays, setShowAllDays] = useState(false);
+  const [usageRange, setUsageRange] = useState<WebUsageRange>('7d');
+  const [showAllDomains, setShowAllDomains] = useState(false);
+
+  const usageReport = useMemo(
+    () =>
+      computeWebUsageReport(webUsage, {
+        range: usageRange,
+        now: now(),
+      }),
+    [webUsage, usageRange, now],
+  );
+
+  const maxDomainSeconds = useMemo(
+    () => Math.max(1, usageReport.topDomains[0]?.totalSeconds ?? 1),
+    [usageReport.topDomains],
+  );
+  const visibleDomains = showAllDomains
+    ? usageReport.topDomains
+    : usageReport.topDomains.slice(0, 10);
 
   const report = useMemo(
     () =>
@@ -796,6 +845,263 @@ export function ReportsTab({
         </section>
       </div>
 
+      {/* Browser-Wide Website Usage Statistics */}
+      <section
+        aria-label="Browser-Wide Usage Statistics"
+        data-fl-web-usage-section="true"
+        className="flex flex-col gap-4 rounded-lg border p-5"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Globe
+              className="h-4 w-4 shrink-0"
+              style={{ color: 'var(--fl-accent)' }}
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-sm font-semibold">
+                Browser-Wide Usage Statistics
+              </h2>
+              <p
+                className="text-[11.5px]"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Active focused tab time and visits across all websites, stored
+                100% locally for 12 rolling weeks.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-label="Usage time range"
+              className="flex rounded-md border p-0.5"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+              }}
+            >
+              {USAGE_RANGES.map((opt) => {
+                const selected = usageRange === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setUsageRange(opt.id)}
+                    className="h-6 cursor-pointer rounded px-2 text-[11px] font-medium transition-colors"
+                    style={
+                      selected
+                        ? {
+                            backgroundColor: 'var(--fl-segment-active-bg)',
+                            color: 'var(--fl-segment-active-text)',
+                          }
+                        : {
+                            backgroundColor: 'transparent',
+                            color: 'var(--fl-text-muted)',
+                          }
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <span style={{ color: 'var(--fl-text-muted)' }}>Track usage</span>
+              <Switch
+                checked={trackBrowserWideUsage}
+                aria-label="Track browser-wide website usage"
+                onChange={(next) => void onToggleWebUsageTracking(next)}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* 4 Compact Usage KPIs */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div
+            data-fl-usage-kpi="total-time"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span
+              className="text-[11px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Total Active Time
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {formatDuration(usageReport.totalSeconds)}
+            </span>
+          </div>
+          <div
+            data-fl-usage-kpi="today-time"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span
+              className="text-[11px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Today
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {formatDuration(usageReport.todaySeconds)}
+            </span>
+          </div>
+          <div
+            data-fl-usage-kpi="unique-sites"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span
+              className="text-[11px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Unique Websites
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {usageReport.uniqueDomains.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-usage-kpi="total-visits"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span
+              className="text-[11px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Total Visits
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {usageReport.totalVisits.toLocaleString()}
+            </span>
+          </div>
+        </div>
+
+        {/* Top Websites Breakdown */}
+        {usageReport.topDomains.length === 0 ? (
+          <div
+            className="rounded-md border border-dashed px-4 py-8 text-center text-xs"
+            style={{
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-muted)',
+            }}
+          >
+            {trackBrowserWideUsage
+              ? 'No browser-wide browsing time recorded for this range yet.'
+              : 'Browser-wide usage tracking is currently paused.'}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <h3
+              className="text-xs font-semibold uppercase tracking-wide"
+              style={{ color: 'var(--fl-text-secondary)' }}
+            >
+              Top Websites
+            </h3>
+            <ul
+              data-fl-top-domains="true"
+              className="flex flex-col gap-2"
+            >
+              {visibleDomains.map((item) => {
+                const pct = Math.round(
+                  (item.totalSeconds / maxDomainSeconds) * 100,
+                );
+                return (
+                  <li
+                    key={item.domain}
+                    className="flex flex-col gap-1 rounded-md border px-3 py-2"
+                    style={{
+                      backgroundColor: 'var(--fl-surface-elevated)',
+                      borderColor: 'var(--fl-border)',
+                    }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-mono font-medium">
+                          {item.domain}
+                        </span>
+                        {item.platform ? (
+                          <span
+                            className="shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--fl-surface)',
+                              borderColor: 'var(--fl-border)',
+                              color: 'var(--fl-text-muted)',
+                            }}
+                          >
+                            Social
+                          </span>
+                        ) : null}
+                      </div>
+                      <span
+                        className="tabular-nums shrink-0 font-mono text-[11px]"
+                        style={{ color: 'var(--fl-text-muted)' }}
+                      >
+                        <strong style={{ color: 'var(--fl-text)' }}>
+                          {formatDuration(item.totalSeconds)}
+                        </strong>{' '}
+                        · {item.visits} visit{item.visits === 1 ? '' : 's'} ·{' '}
+                        {item.sharePct}%
+                      </span>
+                    </div>
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: 'var(--fl-border)' }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{
+                          width: `${item.totalSeconds > 0 ? Math.max(2, pct) : 0}%`,
+                          backgroundColor: item.platform
+                            ? '#38bdf8'
+                            : 'var(--fl-accent)',
+                        }}
+                      />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {usageReport.topDomains.length > 10 ? (
+              <button
+                type="button"
+                onClick={() => setShowAllDomains((prev) => !prev)}
+                className="cursor-pointer self-center text-xs font-medium underline underline-offset-2"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                {showAllDomains
+                  ? 'Show top 10 websites'
+                  : `Show all ${usageReport.topDomains.length} sites`}
+              </button>
+            ) : null}
+          </div>
+        )}
+      </section>
+
       {/* Clear History Confirmation Dialog */}
       <dialog
         ref={clearDialogRef}
@@ -828,9 +1134,10 @@ export function ReportsTab({
                 className="mt-1 text-xs leading-relaxed"
                 style={{ color: 'var(--fl-text-muted)' }}
               >
-                This permanently removes your local 12-week count history and
-                estimated time reclaimed stats. Your profiles, schedules, limits,
-                and filters will not be affected.
+                This permanently removes your local 12-week count history,
+                estimated time reclaimed stats, and browser-wide usage
+                statistics. Your profiles, schedules, limits, and filters will
+                not be affected.
               </p>
             </div>
           </div>

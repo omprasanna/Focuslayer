@@ -22,6 +22,7 @@ import {
   computeWeeklySummary,
   type WeeklyAnalyticsSummary,
 } from '../../src/background/analytics.ts';
+import { getLocalDateKey } from '../../src/storage/defaults.ts';
 import {
   BG_POMODORO_STATE_KEY,
   BG_SITE_UNLOCKS_KEY,
@@ -164,6 +165,9 @@ export function PopupApp({
   );
   const [weeklySummary, setWeeklySummary] =
     useState<WeeklyAnalyticsSummary>(EMPTY_WEEKLY);
+  const [webUsage, setWebUsage] = useState<
+    Record<string, { seconds: number; visits: number; dateKey: string; domain: string }>
+  >({});
   const [activeTab, setActiveTab] = useState<ActiveTabInfo>({
     tabId: null,
     url: null,
@@ -213,12 +217,13 @@ export function PopupApp({
   const loadSnapshot = useCallback(async () => {
     const epoch = ++snapshotEpochRef.current;
     const currentNow = nowRef.current();
-    const [nextSettings, nextProfiles, nextSchedules, nextAnalytics] =
+    const [nextSettings, nextProfiles, nextSchedules, nextAnalytics, nextWebUsage] =
       await Promise.all([
         storageStore.getSettings(),
         storageStore.getProfiles(),
         storageStore.getSchedules(),
         storageStore.getAnalytics(),
+        storageStore.getWebUsage(),
       ]);
 
     const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
@@ -235,6 +240,7 @@ export function PopupApp({
     setSchedules(nextSchedules);
     setEffectiveState(nextEffective);
     setWeeklySummary(computeWeeklySummary(nextAnalytics, currentNow));
+    setWebUsage(nextWebUsage);
   }, [storageStore]);
 
   const detectActiveTab = useCallback(async () => {
@@ -1159,14 +1165,42 @@ export function PopupApp({
                           : 'Active'}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => void openOptions('blocklist')}
-                className="mt-0.5 cursor-pointer text-[10.5px] underline-offset-2 hover:underline"
-                style={{ color: 'var(--fl-text-muted)' }}
-              >
-                Manage blocklist &amp; redirects
-              </button>
+              <div className="mt-0.5 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void openOptions('blocklist')}
+                  className="cursor-pointer text-[10.5px] underline-offset-2 hover:underline"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Manage blocklist &amp; redirects
+                </button>
+                {(() => {
+                  const todayEntry =
+                    webUsage[`${getLocalDateKey(now())}:${currentWebHost}`];
+                  if (!todayEntry || todayEntry.seconds <= 0) return null;
+                  const totalMins = Math.floor(todayEntry.seconds / 60);
+                  const hours = Math.floor(totalMins / 60);
+                  const remMins = totalMins % 60;
+                  const label =
+                    todayEntry.seconds < 60
+                      ? '< 1m'
+                      : hours === 0
+                        ? `${totalMins}m`
+                        : remMins === 0
+                          ? `${hours}h`
+                          : `${hours}h ${remMins}m`;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => void openOptions('reports')}
+                      className="tabular-nums cursor-pointer text-[10.5px] underline-offset-2 hover:underline"
+                      style={{ color: 'var(--fl-accent)' }}
+                    >
+                      · Today: {label}
+                    </button>
+                  );
+                })()}
+              </div>
             </div>
             {activeTempUnlock ? (
               <button

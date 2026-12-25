@@ -13,8 +13,12 @@ import {
   type AnalyticsMap,
   type ContentType,
   type PlatformId,
+  type WebUsageMap,
 } from '../types/index.ts';
-import { ALARM_MIDNIGHT_MAINTENANCE } from './constants.ts';
+import {
+  ALARM_MIDNIGHT_MAINTENANCE,
+  resolvePlatformFromUrl,
+} from './constants.ts';
 
 export type TimeSavedWeights = Record<ContentType, number>;
 
@@ -415,6 +419,145 @@ export function computeFilteredTwelveWeekReport(
   };
 }
 
+export type WebUsageRange = 'today' | '7d' | '30d' | '84d';
+
+export interface DomainUsageSummary {
+  domain: string;
+  totalSeconds: number;
+  visits: number;
+  activeDays: number;
+  sharePct: number;
+  platform: PlatformId | null;
+}
+
+export interface DailyUsageBucket {
+  dateKey: string;
+  totalSeconds: number;
+  visits: number;
+  uniqueDomains: number;
+}
+
+export interface WebUsageReport {
+  range: WebUsageRange;
+  startDateKey: string;
+  endDateKey: string;
+  totalSeconds: number;
+  todaySeconds: number;
+  totalVisits: number;
+  uniqueDomains: number;
+  topDomains: DomainUsageSummary[];
+  byDay: DailyUsageBucket[];
+}
+
+const WEB_USAGE_RANGE_DAYS: Readonly<Record<WebUsageRange, number>> = {
+  today: 1,
+  '7d': 7,
+  '30d': 30,
+  '84d': ANALYTICS_RETENTION_DAYS,
+};
+
+/**
+ * Aggregates local browser-wide website usage across `today`, `7d`, `30d`, or
+ * `84d` (12 weeks) windows.
+ */
+export function computeWebUsageReport(
+  webUsage: WebUsageMap,
+  options: { range?: WebUsageRange; now?: Date } = {},
+): WebUsageReport {
+  const range: WebUsageRange = options.range ?? '7d';
+  const now = options.now ?? new Date();
+  const windowDays = WEB_USAGE_RANGE_DAYS[range];
+  const endDateKey = getLocalDateKey(now);
+  const startDateKey = dateKeyDaysAgo(now, windowDays - 1);
+
+  const byDomainMap = new Map<
+    string,
+    { totalSeconds: number; visits: number; days: Set<string> }
+  >();
+  const byDayMap = new Map<
+    string,
+    { totalSeconds: number; visits: number; domains: Set<string> }
+  >();
+
+  let totalSeconds = 0;
+  let todaySeconds = 0;
+  let totalVisits = 0;
+
+  for (const entry of Object.values(webUsage)) {
+    if (entry.dateKey === endDateKey) {
+      todaySeconds += entry.seconds;
+    }
+    if (entry.dateKey < startDateKey || entry.dateKey > endDateKey) continue;
+
+    totalSeconds += entry.seconds;
+    totalVisits += entry.visits;
+
+    const existingDomain = byDomainMap.get(entry.domain) ?? {
+      totalSeconds: 0,
+      visits: 0,
+      days: new Set<string>(),
+    };
+    existingDomain.totalSeconds += entry.seconds;
+    existingDomain.visits += entry.visits;
+    existingDomain.days.add(entry.dateKey);
+    byDomainMap.set(entry.domain, existingDomain);
+
+    const existingDay = byDayMap.get(entry.dateKey) ?? {
+      totalSeconds: 0,
+      visits: 0,
+      domains: new Set<string>(),
+    };
+    existingDay.totalSeconds += entry.seconds;
+    existingDay.visits += entry.visits;
+    existingDay.domains.add(entry.domain);
+    byDayMap.set(entry.dateKey, existingDay);
+  }
+
+  const denom = Math.max(1, totalSeconds);
+  const topDomains: DomainUsageSummary[] = [...byDomainMap.entries()]
+    .map(([domain, stats]) => ({
+      domain,
+      totalSeconds: stats.totalSeconds,
+      visits: stats.visits,
+      activeDays: stats.days.size,
+      sharePct:
+        totalSeconds > 0
+          ? Math.round((stats.totalSeconds / denom) * 100)
+          : 0,
+      platform: resolvePlatformFromUrl(`https://${domain}/`),
+    }))
+    .sort((a, b) => {
+      if (b.totalSeconds !== a.totalSeconds) {
+        return b.totalSeconds - a.totalSeconds;
+      }
+      if (b.visits !== a.visits) {
+        return b.visits - a.visits;
+      }
+      return a.domain.localeCompare(b.domain);
+    });
+
+  const byDay: DailyUsageBucket[] = [...byDayMap.entries()]
+    .map(([dateKey, stats]) => ({
+      dateKey,
+      totalSeconds: stats.totalSeconds,
+      visits: stats.visits,
+      uniqueDomains: stats.domains.size,
+    }))
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+  return {
+    range,
+    startDateKey,
+    endDateKey,
+    totalSeconds,
+    todaySeconds,
+    totalVisits,
+    uniqueDomains: topDomains.length,
+    topDomains,
+    byDay,
+  };
+}
+
 /**
  * 12-week local analytics engine managing `ITEMS_HIDDEN` / `BLOCKED_REDIRECT`
  * aggregation, weighted time-reclaimed heuristics, weekly summaries, and
@@ -485,6 +628,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}) {
 
     await store.resetStaleDailyLimits(now);
     const after = await store.pruneExpiredAnalytics(now);
+    await store.pruneExpiredWebUsage(now);
     const nextAlarmMs = await scheduleMidnightAlarm(now);
 
     return {
