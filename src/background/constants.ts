@@ -8,6 +8,8 @@ export const ALARM_TIME_TRACKER = 'fl:alarm:time-tracker';
 export const ALARM_SCHEDULE_BOUNDARY = 'fl:alarm:schedule-boundary';
 export const ALARM_MIDNIGHT_MAINTENANCE = 'fl:alarm:midnight-maintenance';
 export const ALARM_SITE_UNLOCK_EXPIRY = 'fl:alarm:site-unlock-expiry';
+export const ALARM_POMODORO_PHASE_END = 'fl:alarm:pomodoro-phase-end';
+export const ALARM_POMODORO_BADGE_TICK = 'fl:alarm:pomodoro-badge-tick';
 
 // ---------------------------------------------------------------------------
 // Internal Background Checkpoint Keys
@@ -19,6 +21,7 @@ export const BG_TRACKER_STATE_KEY = 'fl_bg:tracker';
 export const BG_SCHEDULER_STATE_KEY = 'fl_bg:scheduler';
 export const BG_FRICTION_STATE_KEY = 'fl_bg:friction';
 export const BG_SITE_UNLOCKS_KEY = 'fl_bg:site_unlocks';
+export const BG_POMODORO_STATE_KEY = 'fl_bg:pomodoro';
 
 // ---------------------------------------------------------------------------
 // Platform URL / Hostname Resolution

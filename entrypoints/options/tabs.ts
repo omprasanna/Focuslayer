@@ -54,6 +54,7 @@ export function resolveTabFromHash(rawHash: string): {
       return { tab: 'keywords', subSection: 'zapper' };
     case 'schedules':
     case 'limits':
+    case 'pomodoro':
       return { tab: 'schedules' };
     case 'friction':
     case 'locks':

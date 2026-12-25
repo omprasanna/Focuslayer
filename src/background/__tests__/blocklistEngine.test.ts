@@ -623,4 +623,87 @@ describe('blocklistEngine', () => {
       ),
     ).toBe(false);
   });
+
+  it('activates strict Whitelist-Only DNR during Pomodoro focus and pauses DNR rules during break when enabled', async () => {
+    const nowMs = Date.parse(NOW_ISO);
+    const dnrRules: Browser.declarativeNetRequest.Rule[] = [];
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => [...dnrRules]),
+      updateDynamicRules: vi.fn(async ({ removeRuleIds = [], addRules = [] }) => {
+        const removeSet = new Set(removeRuleIds);
+        const remaining = dnrRules.filter((r) => !removeSet.has(r.id));
+        dnrRules.length = 0;
+        dnrRules.push(...remaining, ...addRules);
+      }),
+    };
+
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      pomodoro: {
+        workMinutes: 25,
+        shortBreakMinutes: 5,
+        longBreakMinutes: 15,
+        cyclesBeforeLongBreak: 4,
+        autoStartBreaks: true,
+        autoStartWork: false,
+        focusProfileId: null,
+        strictBlockDuringFocus: true,
+        pauseBlockingOnBreak: true,
+      },
+    });
+    await store.saveBlocklist([
+      {
+        id: 'b-espn',
+        domain: 'espn.com',
+        matchSubdomains: true,
+        redirectUrl: null,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ]);
+
+    const engine = createBlocklistEngine({
+      store,
+      storageArea: fakeBrowser.storage.local,
+      dnrApi,
+      tabsApi: null,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(nowMs),
+    });
+
+    // Running WORK session with strictBlockDuringFocus -> Whitelist-Only catch-all active
+    await fakeBrowser.storage.local.set({
+      'fl_bg:pomodoro': {
+        phase: 'WORK',
+        status: 'RUNNING',
+        startedAt: nowMs,
+        endsAt: nowMs + 25 * 60_000,
+        remainingSeconds: 25 * 60,
+        completedCycles: 0,
+        totalFocusSecondsToday: 0,
+        lastResetDate: '2026-12-25',
+      },
+    });
+    await engine.syncRules();
+    const catchAll = dnrRules.find((r) => r.id === DNR_WHITELIST_ONLY_CATCHALL_ID);
+    expect(catchAll).toBeDefined();
+    expect(catchAll?.action.redirect?.extensionPath).toContain('Pomodoro+Focus');
+
+    // Running SHORT_BREAK with pauseBlockingOnBreak -> all managed DNR rules paused
+    await fakeBrowser.storage.local.set({
+      'fl_bg:pomodoro': {
+        phase: 'SHORT_BREAK',
+        status: 'RUNNING',
+        startedAt: nowMs,
+        endsAt: nowMs + 5 * 60_000,
+        remainingSeconds: 5 * 60,
+        completedCycles: 1,
+        totalFocusSecondsToday: 25 * 60,
+        lastResetDate: '2026-12-25',
+      },
+    });
+    await engine.syncRules();
+    expect(dnrRules).toHaveLength(0);
+  });
 });

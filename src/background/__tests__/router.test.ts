@@ -1476,4 +1476,103 @@ describe('background message router', () => {
     });
     expect(pureEnable.ok).toBe(true);
   });
+
+  it('handles UPDATE_POMODORO_CONFIG, POMODORO_CONTROL lifecycle, Friction Lock gating on strict focus abort, and export round-trip', async () => {
+    mountRouter();
+
+    // Update Pomodoro config with strictBlockDuringFocus enabled
+    const cfgRes = await sendRequest('UPDATE_POMODORO_CONFIG', {
+      workMinutes: 30,
+      shortBreakMinutes: 5,
+      strictBlockDuringFocus: true,
+      pauseBlockingOnBreak: false,
+    });
+    expect(cfgRes.ok).toBe(true);
+
+    // Export round-trip includes pomodoro config
+    const exported = await store.exportConfig({ now: fixedNow });
+    expect(exported.data.settings.pomodoro?.workMinutes).toBe(30);
+    expect(exported.data.settings.pomodoro?.strictBlockDuringFocus).toBe(true);
+
+    // Reject missing focusProfileId
+    const badProfile = await sendRequest('UPDATE_POMODORO_CONFIG', {
+      focusProfileId: 'does-not-exist',
+    });
+    expect(badProfile.ok).toBe(false);
+    if (!badProfile.ok) {
+      expect(badProfile.error).toBe('PROFILE_NOT_FOUND');
+    }
+
+    // Start strict focus session
+    const started = await sendRequest('POMODORO_CONTROL', { action: 'START' });
+    expect(started.ok).toBe(true);
+    if (started.ok) {
+      expect(started.data.phase).toBe('WORK');
+      expect(started.data.status).toBe('RUNNING');
+      expect(started.data.remainingSeconds).toBe(30 * 60);
+    }
+
+    // Arm Friction Lock -> aborting strict WORK or enabling pauseBlockingOnBreak is blocked
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash: await sha256Hex('2468'),
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    const stopLocked = await sendRequest('POMODORO_CONTROL', { action: 'STOP' });
+    expect(stopLocked.ok).toBe(false);
+    if (!stopLocked.ok) expect(stopLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    const startOverwriteLocked = await sendRequest('POMODORO_CONTROL', {
+      action: 'START',
+      workMinutes: 1,
+    });
+    expect(startOverwriteLocked.ok).toBe(false);
+    if (!startOverwriteLocked.ok) {
+      expect(startOverwriteLocked.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Setting a looser focusProfileId than the active profile while locked is blocked
+    const justVideo = await store.getProfile(BUILT_IN_PROFILE_IDS.JUST_THE_VIDEO);
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      activeProfileId: justVideo!.id,
+    });
+    const looserProfileLocked = await sendRequest('UPDATE_POMODORO_CONFIG', {
+      focusProfileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+    });
+    expect(looserProfileLocked.ok).toBe(false);
+    if (!looserProfileLocked.ok) {
+      expect(looserProfileLocked.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    const disableStrictLocked = await sendRequest('UPDATE_POMODORO_CONFIG', {
+      strictBlockDuringFocus: false,
+    });
+    expect(disableStrictLocked.ok).toBe(false);
+    if (!disableStrictLocked.ok) expect(disableStrictLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    const enableBreakPauseLocked = await sendRequest('UPDATE_POMODORO_CONFIG', {
+      pauseBlockingOnBreak: true,
+    });
+    expect(enableBreakPauseLocked.ok).toBe(false);
+    if (!enableBreakPauseLocked.ok) expect(enableBreakPauseLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    // Unlock via PIN -> pause, resume, and stop succeed
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    expect((await sendRequest('POMODORO_CONTROL', { action: 'PAUSE' })).ok).toBe(true);
+    expect((await sendRequest('POMODORO_CONTROL', { action: 'RESUME' })).ok).toBe(true);
+    const stopped = await sendRequest('POMODORO_CONTROL', { action: 'STOP' });
+    expect(stopped.ok).toBe(true);
+    if (stopped.ok) {
+      expect(stopped.data.phase).toBe('IDLE');
+    }
+  });
 });

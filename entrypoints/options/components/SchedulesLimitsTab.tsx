@@ -1,14 +1,19 @@
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   Clock,
   Globe,
   Hourglass,
+  Pause,
   Pencil,
+  Play,
   Plus,
+  RotateCcw,
   ShieldBan,
   ShieldCheck,
+  SkipForward,
+  Timer,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,6 +25,8 @@ import {
   type DailySiteLimitsMap,
   type FocusSchedule,
   type PlatformId,
+  type PomodoroConfig,
+  type PomodoroRuntimeState,
   type ScheduledDomainRule,
 } from '../../../src/types/index.ts';
 import {
@@ -34,6 +41,9 @@ export interface SchedulesLimitsTabProps {
   profiles: Record<string, ContextProfile>;
   limits: DailySiteLimitsMap;
   isFrictionLocked: boolean;
+  pomodoroConfig: PomodoroConfig;
+  pomodoroState: PomodoroRuntimeState;
+  now?: () => Date;
   onUpsertSchedule: (schedule: FocusSchedule) => Promise<boolean>;
   onDeleteSchedule: (scheduleId: string) => Promise<boolean>;
   onUpdateSiteLimit: (
@@ -41,6 +51,54 @@ export interface SchedulesLimitsTabProps {
     dailyLimitMinutes: number,
     enabled: boolean,
   ) => Promise<boolean>;
+  onUpdatePomodoroConfig: (patch: Partial<PomodoroConfig>) => Promise<boolean>;
+  onPomodoroControl: (
+    action: 'START' | 'PAUSE' | 'RESUME' | 'SKIP' | 'STOP',
+    workMinutes?: number,
+  ) => Promise<boolean>;
+}
+
+const POMODORO_PRESETS = [
+  { label: '25 / 5', workMinutes: 25, shortBreakMinutes: 5 },
+  { label: '50 / 10', workMinutes: 50, shortBreakMinutes: 10 },
+  { label: '90 / 20', workMinutes: 90, shortBreakMinutes: 20 },
+] as const;
+
+function formatTimerClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+const DEFAULT_NOW = (): Date => new Date();
+
+function getPomodoroDisplayCycle(
+  completedCycles: number,
+  phase: PomodoroRuntimeState['phase'],
+  cyclesBeforeLongBreak: number,
+): number {
+  const total = Math.max(1, cyclesBeforeLongBreak);
+  if (phase === 'WORK') {
+    return (completedCycles % total) + 1;
+  }
+  if (phase === 'SHORT_BREAK' || phase === 'LONG_BREAK') {
+    return completedCycles === 0 ? 1 : ((completedCycles - 1) % total) + 1;
+  }
+  return completedCycles % total;
+}
+
+function getPomodoroPhaseLabel(phase: PomodoroRuntimeState['phase']): string {
+  switch (phase) {
+    case 'WORK':
+      return 'Focus';
+    case 'SHORT_BREAK':
+      return 'Short Break';
+    case 'LONG_BREAK':
+      return 'Long Break';
+    default:
+      return 'Idle';
+  }
 }
 
 const DAY_LABELS: ReadonlyArray<{ value: number; short: string; letter: string }> = [
@@ -108,15 +166,98 @@ export function SchedulesLimitsTab({
   profiles,
   limits,
   isFrictionLocked,
+  pomodoroConfig,
+  pomodoroState,
+  now = DEFAULT_NOW,
   onUpsertSchedule,
   onDeleteSchedule,
   onUpdateSiteLimit,
+  onUpdatePomodoroConfig,
+  onPomodoroControl,
 }: SchedulesLimitsTabProps) {
   const nameInputId = useId();
   const profileSelectId = useId();
   const startTimeId = useId();
   const endTimeId = useId();
   const overlapErrorId = useId();
+
+  const nowRef = useRef(now);
+  nowRef.current = now;
+
+  const [pomoDraft, setPomoDraft] = useState<PomodoroConfig>(pomodoroConfig);
+  const [pomoInputs, setPomoInputs] = useState({
+    workMinutes: String(pomodoroConfig.workMinutes),
+    shortBreakMinutes: String(pomodoroConfig.shortBreakMinutes),
+    longBreakMinutes: String(pomodoroConfig.longBreakMinutes),
+    cyclesBeforeLongBreak: String(pomodoroConfig.cyclesBeforeLongBreak),
+  });
+  const [pomoError, setPomoError] = useState<string | null>(null);
+  const [displaySeconds, setDisplaySeconds] = useState<number>(
+    pomodoroState.remainingSeconds,
+  );
+
+  useEffect(() => {
+    setPomoDraft(pomodoroConfig);
+    setPomoInputs({
+      workMinutes: String(pomodoroConfig.workMinutes),
+      shortBreakMinutes: String(pomodoroConfig.shortBreakMinutes),
+      longBreakMinutes: String(pomodoroConfig.longBreakMinutes),
+      cyclesBeforeLongBreak: String(pomodoroConfig.cyclesBeforeLongBreak),
+    });
+  }, [pomodoroConfig]);
+
+  useEffect(() => {
+    const computeRemaining = () => {
+      if (pomodoroState.status === 'RUNNING' && pomodoroState.endsAt !== null) {
+        return Math.max(
+          0,
+          Math.ceil((pomodoroState.endsAt - nowRef.current().getTime()) / 1000),
+        );
+      }
+      return pomodoroState.remainingSeconds;
+    };
+    setDisplaySeconds(computeRemaining());
+    if (pomodoroState.status !== 'RUNNING') return;
+    const id = window.setInterval(() => {
+      setDisplaySeconds(computeRemaining());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [pomodoroState.status, pomodoroState.endsAt, pomodoroState.remainingSeconds]);
+
+  const handleSavePomodoroConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    setPomoError(null);
+    const workMinutes = Number(pomoInputs.workMinutes.trim());
+    const shortBreakMinutes = Number(pomoInputs.shortBreakMinutes.trim());
+    const longBreakMinutes = Number(pomoInputs.longBreakMinutes.trim());
+    const cyclesBeforeLongBreak = Number(
+      pomoInputs.cyclesBeforeLongBreak.trim(),
+    );
+    if (
+      !Number.isInteger(workMinutes) ||
+      workMinutes < 1 ||
+      workMinutes > 180 ||
+      !Number.isInteger(shortBreakMinutes) ||
+      shortBreakMinutes < 1 ||
+      shortBreakMinutes > 60 ||
+      !Number.isInteger(longBreakMinutes) ||
+      longBreakMinutes < 1 ||
+      longBreakMinutes > 90 ||
+      !Number.isInteger(cyclesBeforeLongBreak) ||
+      cyclesBeforeLongBreak < 1 ||
+      cyclesBeforeLongBreak > 12
+    ) {
+      setPomoError('Enter valid interval durations within the allowed bounds.');
+      return;
+    }
+    await onUpdatePomodoroConfig({
+      ...pomoDraft,
+      workMinutes,
+      shortBreakMinutes,
+      longBreakMinutes,
+      cyclesBeforeLongBreak,
+    });
+  };
 
   const defaultProfileId =
     profiles[BUILT_IN_PROFILE_IDS.USER_MODE]?.id ??
@@ -439,6 +580,417 @@ export function SchedulesLimitsTab({
           </span>
         ) : null}
       </header>
+
+      {/* Section 0: Pomodoro Focus Timer */}
+      <section
+        aria-label="Pomodoro Focus Timer"
+        className="flex flex-col gap-4 rounded-lg border p-5"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor:
+            pomodoroState.status === 'RUNNING' && pomodoroState.phase === 'WORK'
+              ? 'var(--fl-accent-border)'
+              : 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Timer
+              className="h-4 w-4 shrink-0"
+              style={{ color: 'var(--fl-accent)' }}
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-sm font-semibold">Pomodoro Focus Timer</h2>
+              <p className="text-[11.5px]" style={{ color: 'var(--fl-text-muted)' }}>
+                Structured focus and break intervals synced with your toolbar badge.
+              </p>
+            </div>
+          </div>
+          <span
+            data-fl-pomodoro-phase="true"
+            className="rounded border px-2 py-0.5 font-mono text-[10.5px] font-medium"
+            style={{
+              backgroundColor:
+                pomodoroState.status === 'RUNNING' &&
+                pomodoroState.phase === 'WORK'
+                  ? 'var(--fl-accent-subtle)'
+                  : pomodoroState.status === 'PAUSED'
+                    ? 'var(--fl-warning-subtle)'
+                    : 'var(--fl-surface-elevated)',
+              borderColor:
+                pomodoroState.status === 'RUNNING' &&
+                pomodoroState.phase === 'WORK'
+                  ? 'var(--fl-accent-border)'
+                  : pomodoroState.status === 'PAUSED'
+                    ? 'var(--fl-warning-border)'
+                    : 'var(--fl-border)',
+              color:
+                pomodoroState.status === 'RUNNING' &&
+                pomodoroState.phase === 'WORK'
+                  ? 'var(--fl-accent)'
+                  : pomodoroState.status === 'PAUSED'
+                    ? 'var(--fl-warning)'
+                    : 'var(--fl-text-muted)',
+            }}
+          >
+            {getPomodoroPhaseLabel(pomodoroState.phase)}
+            {pomodoroState.status === 'PAUSED' ? ' (Paused)' : ''}
+          </span>
+        </div>
+
+        {/* Live Timer Display & Controls */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-4 rounded-md border p-4"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex flex-col gap-1">
+            <div
+              data-fl-pomodoro-clock="true"
+              className="tabular-nums font-mono text-3xl font-semibold tracking-tight"
+            >
+              {formatTimerClock(
+                pomodoroState.status === 'IDLE'
+                  ? pomodoroConfig.workMinutes * 60
+                  : displaySeconds,
+              )}
+            </div>
+            <div
+              className="flex flex-wrap items-center gap-3 text-[11px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              <span className="tabular-nums">
+                Cycle{' '}
+                {getPomodoroDisplayCycle(
+                  pomodoroState.completedCycles,
+                  pomodoroState.phase,
+                  pomodoroConfig.cyclesBeforeLongBreak,
+                )}{' '}
+                / {pomodoroConfig.cyclesBeforeLongBreak}
+              </span>
+              <span className="tabular-nums">
+                Focused today: {Math.floor(pomodoroState.totalFocusSecondsToday / 60)}m
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {pomodoroState.status === 'IDLE' ? (
+              <>
+                {POMODORO_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setPomoDraft({
+                        ...pomoDraft,
+                        workMinutes: preset.workMinutes,
+                        shortBreakMinutes: preset.shortBreakMinutes,
+                      });
+                      setPomoInputs({
+                        ...pomoInputs,
+                        workMinutes: String(preset.workMinutes),
+                        shortBreakMinutes: String(preset.shortBreakMinutes),
+                      });
+                      void onUpdatePomodoroConfig({
+                        workMinutes: preset.workMinutes,
+                        shortBreakMinutes: preset.shortBreakMinutes,
+                      });
+                    }}
+                    className="h-8 cursor-pointer rounded-md border px-2.5 font-mono text-[11px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--fl-surface)',
+                      borderColor:
+                        pomodoroConfig.workMinutes === preset.workMinutes
+                          ? 'var(--fl-accent-border)'
+                          : 'var(--fl-border)',
+                      color:
+                        pomodoroConfig.workMinutes === preset.workMinutes
+                          ? 'var(--fl-accent)'
+                          : 'var(--fl-text-muted)',
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => void onPomodoroControl('START')}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3.5 text-xs font-semibold"
+                  style={{
+                    backgroundColor: 'var(--fl-accent)',
+                    color: '#ffffff',
+                  }}
+                >
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  Start Focus
+                </button>
+              </>
+            ) : (
+              <>
+                {pomodoroState.status === 'RUNNING' ? (
+                  <button
+                    type="button"
+                    onClick={() => void onPomodoroControl('PAUSE')}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-semibold"
+                    style={{
+                      backgroundColor: 'var(--fl-surface)',
+                      borderColor: 'var(--fl-border)',
+                      color: 'var(--fl-text)',
+                    }}
+                  >
+                    <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                    Pause
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void onPomodoroControl('RESUME')}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3 text-xs font-semibold"
+                    style={{
+                      backgroundColor: 'var(--fl-accent)',
+                      color: '#ffffff',
+                    }}
+                  >
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    Resume
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void onPomodoroControl('SKIP')}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-medium"
+                  style={{
+                    backgroundColor: 'var(--fl-surface)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-secondary)',
+                  }}
+                >
+                  <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                  Skip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onPomodoroControl('STOP')}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-medium"
+                  style={{
+                    backgroundColor: 'var(--fl-surface)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-danger)',
+                  }}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Reset
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Settings Form */}
+        <form
+          onSubmit={(e) => void handleSavePomodoroConfig(e)}
+          className="flex flex-col gap-3 rounded-md border p-4"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium">Focus (min)</span>
+              <input
+                type="number"
+                name="pomodoroWorkMinutes"
+                min={1}
+                max={180}
+                value={pomoInputs.workMinutes}
+                onChange={(e) =>
+                  setPomoInputs({ ...pomoInputs, workMinutes: e.target.value })
+                }
+                className="h-8 rounded-md border px-2 font-mono text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium">Short Break</span>
+              <input
+                type="number"
+                name="pomodoroShortBreakMinutes"
+                min={1}
+                max={60}
+                value={pomoInputs.shortBreakMinutes}
+                onChange={(e) =>
+                  setPomoInputs({
+                    ...pomoInputs,
+                    shortBreakMinutes: e.target.value,
+                  })
+                }
+                className="h-8 rounded-md border px-2 font-mono text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium">Long Break</span>
+              <input
+                type="number"
+                name="pomodoroLongBreakMinutes"
+                min={1}
+                max={90}
+                value={pomoInputs.longBreakMinutes}
+                onChange={(e) =>
+                  setPomoInputs({
+                    ...pomoInputs,
+                    longBreakMinutes: e.target.value,
+                  })
+                }
+                className="h-8 rounded-md border px-2 font-mono text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium">Cycles / Long</span>
+              <input
+                type="number"
+                name="pomodoroCycles"
+                min={1}
+                max={12}
+                value={pomoInputs.cyclesBeforeLongBreak}
+                onChange={(e) =>
+                  setPomoInputs({
+                    ...pomoInputs,
+                    cyclesBeforeLongBreak: e.target.value,
+                  })
+                }
+                className="h-8 rounded-md border px-2 font-mono text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="flex flex-col gap-1 text-xs sm:min-w-[240px]">
+              <span className="font-medium">Auto-activate profile during focus</span>
+              <select
+                name="pomodoroFocusProfile"
+                aria-label="Pomodoro focus profile"
+                value={pomoDraft.focusProfileId ?? ''}
+                onChange={(e) =>
+                  setPomoDraft({
+                    ...pomoDraft,
+                    focusProfileId: e.target.value || null,
+                  })
+                }
+                className="h-8 cursor-pointer rounded-md border px-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              >
+                <option value="">Keep current active profile</option>
+                {Object.values(profiles).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div
+            className="grid grid-cols-1 gap-2.5 border-t pt-3 text-xs sm:grid-cols-2"
+            style={{ borderColor: 'var(--fl-border)' }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span>Auto-start breaks</span>
+              <Switch
+                checked={pomoDraft.autoStartBreaks}
+                aria-label="Auto-start Pomodoro breaks"
+                onChange={(next) =>
+                  setPomoDraft({ ...pomoDraft, autoStartBreaks: next })
+                }
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Auto-start next focus</span>
+              <Switch
+                checked={pomoDraft.autoStartWork}
+                aria-label="Auto-start next Pomodoro focus session"
+                onChange={(next) =>
+                  setPomoDraft({ ...pomoDraft, autoStartWork: next })
+                }
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Strict Whitelist-Only during focus</span>
+              <Switch
+                checked={pomoDraft.strictBlockDuringFocus}
+                aria-label="Enable strict Whitelist-Only during Pomodoro focus"
+                onChange={(next) =>
+                  setPomoDraft({ ...pomoDraft, strictBlockDuringFocus: next })
+                }
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Pause blocking during breaks</span>
+              <Switch
+                checked={pomoDraft.pauseBlockingOnBreak}
+                aria-label="Pause blocking during Pomodoro breaks"
+                onChange={(next) =>
+                  setPomoDraft({ ...pomoDraft, pauseBlockingOnBreak: next })
+                }
+              />
+            </div>
+          </div>
+
+          {pomoError ? (
+            <p
+              role="alert"
+              className="rounded-md border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-danger-subtle)',
+                borderColor: 'var(--fl-danger-border)',
+                color: 'var(--fl-danger)',
+              }}
+            >
+              {pomoError}
+            </p>
+          ) : null}
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              className="h-8 cursor-pointer rounded-md px-3 text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--fl-segment-active-bg)',
+                color: 'var(--fl-segment-active-text)',
+              }}
+            >
+              Save Timer Settings
+            </button>
+          </div>
+        </form>
+      </section>
 
       {/* Section 1: Recurring Focus Schedules */}
       <section

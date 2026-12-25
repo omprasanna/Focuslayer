@@ -1187,4 +1187,46 @@ describe('OptionsApp', () => {
       container.querySelector('[data-fl-schedule-wl-badge="true"]')?.textContent,
     ).toContain('Whitelist-Only');
   });
+
+  it('configures and runs the Pomodoro Focus Timer in Options #pomodoro', async () => {
+    await renderOptions('#pomodoro');
+
+    expect(container.textContent).toContain('Pomodoro Focus Timer');
+    expect(
+      container.querySelector('[data-fl-pomodoro-clock="true"]')?.textContent,
+    ).toBe('25:00');
+
+    // Switch preset to 50 / 10 and enable strict mode
+    await clickEl(findButton('50 / 10'));
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable strict Whitelist-Only during Pomodoro focus"]',
+      ) as HTMLButtonElement,
+    );
+    await clickEl(findButton('Save Timer Settings'));
+
+    const saved = (await store.getSettings()).pomodoro;
+    expect(saved).toMatchObject({
+      workMinutes: 50,
+      shortBreakMinutes: 10,
+      strictBlockDuringFocus: true,
+    });
+    expect(
+      container.querySelector('[data-fl-pomodoro-clock="true"]')?.textContent,
+    ).toBe('50:00');
+
+    // Start Focus -> Pause -> Reset
+    await clickEl(findButton('Start Focus'));
+    expect(
+      container.querySelector('[data-fl-pomodoro-phase="true"]')?.textContent,
+    ).toContain('Focus');
+    await clickEl(findButton('Pause'));
+    expect(
+      container.querySelector('[data-fl-pomodoro-phase="true"]')?.textContent,
+    ).toContain('Paused');
+    await clickEl(findButton('Reset'));
+    expect(
+      container.querySelector('[data-fl-pomodoro-phase="true"]')?.textContent,
+    ).toContain('Idle');
+  });
 });

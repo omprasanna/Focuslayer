@@ -7,6 +7,7 @@ import {
 } from '../messaging/bus.ts';
 import {
   BUILT_IN_PROFILE_IDS,
+  createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
   createDefaultWhitelistOnlyModeConfig,
 } from '../storage/defaults.ts';
@@ -26,6 +27,7 @@ import type {
 } from '../types/index.ts';
 import type { AnalyticsEngine } from './analytics.ts';
 import type { BlocklistEngine } from './blocklistEngine.ts';
+import { createPomodoroEngine, type PomodoroEngine } from './pomodoro.ts';
 import { sha256Hex } from '../utils/crypto.ts';
 import {
   extractRegistrableHost,
@@ -40,6 +42,7 @@ import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 export { sha256Hex };
 import {
   BG_FRICTION_STATE_KEY,
+  BG_POMODORO_STATE_KEY,
   BG_SITE_UNLOCKS_KEY,
   PLATFORM_URL_PATTERNS,
   resolvePlatformFromUrl,
@@ -80,6 +83,8 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPDATE_BLOCKED_PAGE_APPEARANCE',
   'UPDATE_SITE_ACCESS',
   'UPDATE_WHITELIST_ONLY_MODE',
+  'UPDATE_POMODORO_CONFIG',
+  'POMODORO_CONTROL',
   'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
@@ -128,6 +133,7 @@ export interface BackgroundRouterDeps {
   scheduler: FocusScheduler;
   timeTracker: TimeTracker;
   blocklistEngine?: BlocklistEngine;
+  pomodoro?: PomodoroEngine;
   storageArea?: StorageAreaLike;
   now?: () => Date;
   broadcastState?: (effectiveState: EffectiveState) => Promise<void>;
@@ -1964,6 +1970,153 @@ export function registerBackgroundMessageRouter(
       },
     ),
 
+    UPDATE_POMODORO_CONFIG: guard(
+      'UPDATE_POMODORO_CONFIG',
+      async (payload) => {
+        const currentTime = now();
+        const nowMs = currentTime.getTime();
+        const settings = await deps.store.getSettings();
+        const prev = settings.pomodoro ?? createDefaultPomodoroConfig();
+        const next = {
+          workMinutes: payload.workMinutes ?? prev.workMinutes,
+          shortBreakMinutes:
+            payload.shortBreakMinutes ?? prev.shortBreakMinutes,
+          longBreakMinutes: payload.longBreakMinutes ?? prev.longBreakMinutes,
+          cyclesBeforeLongBreak:
+            payload.cyclesBeforeLongBreak ?? prev.cyclesBeforeLongBreak,
+          autoStartBreaks: payload.autoStartBreaks ?? prev.autoStartBreaks,
+          autoStartWork: payload.autoStartWork ?? prev.autoStartWork,
+          focusProfileId:
+            payload.focusProfileId !== undefined
+              ? payload.focusProfileId
+              : prev.focusProfileId,
+          strictBlockDuringFocus:
+            payload.strictBlockDuringFocus ?? prev.strictBlockDuringFocus,
+          pauseBlockingOnBreak:
+            payload.pauseBlockingOnBreak ?? prev.pauseBlockingOnBreak,
+        };
+
+        const targetProfile =
+          next.focusProfileId !== null
+            ? await deps.store.getProfile(next.focusProfileId)
+            : null;
+        if (next.focusProfileId !== null && !targetProfile) {
+          return {
+            ok: false,
+            error: 'PROFILE_NOT_FOUND',
+            message: `Profile '${next.focusProfileId}' was not found.`,
+          };
+        }
+
+        const locked = isSettingsLocked(settings, nowMs);
+        let profileLoosening = false;
+        if (
+          locked &&
+          targetProfile &&
+          next.focusProfileId !== prev.focusProfileId
+        ) {
+          const activeProfile = await deps.store.getProfile(
+            settings.activeProfileId ?? BUILT_IN_PROFILE_IDS.DEFAULT,
+          );
+          profileLoosening = Boolean(
+            activeProfile && isProfileLoosening(activeProfile, targetProfile),
+          );
+        }
+
+        const breakPauseLoosening =
+          next.pauseBlockingOnBreak &&
+          (next.workMinutes < prev.workMinutes ||
+            next.shortBreakMinutes > prev.shortBreakMinutes ||
+            next.longBreakMinutes > prev.longBreakMinutes ||
+            next.cyclesBeforeLongBreak < prev.cyclesBeforeLongBreak);
+
+        const isLoosening =
+          (!prev.pauseBlockingOnBreak && next.pauseBlockingOnBreak) ||
+          (prev.strictBlockDuringFocus && !next.strictBlockDuringFocus) ||
+          breakPauseLoosening ||
+          profileLoosening;
+
+        if (isLoosening && locked) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before loosening Pomodoro strict blocking, focus profile, or break pause settings.',
+          };
+        }
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          pomodoro: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    POMODORO_CONTROL: guard(
+      'POMODORO_CONTROL',
+      async ({ action, workMinutes }) => {
+        const currentTime = now();
+        const nowMs = currentTime.getTime();
+        const settings = await deps.store.getSettings();
+        const pomoEngine =
+          deps.pomodoro ??
+          createPomodoroEngine({
+            store: deps.store,
+            storageArea,
+            now,
+          });
+        const currentState = await pomoEngine.getState(currentTime);
+
+        const isAbortingStrictWork =
+          (action === 'START' ||
+            action === 'PAUSE' ||
+            action === 'SKIP' ||
+            action === 'STOP') &&
+          currentState.status === 'RUNNING' &&
+          currentState.phase === 'WORK' &&
+          settings.pomodoro?.strictBlockDuringFocus === true;
+
+        const isSkippingToPausedBreak =
+          action === 'SKIP' &&
+          currentState.phase === 'WORK' &&
+          settings.pomodoro?.pauseBlockingOnBreak === true;
+
+        if (
+          (isAbortingStrictWork || isSkippingToPausedBreak) &&
+          isSettingsLocked(settings, nowMs)
+        ) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message: isSkippingToPausedBreak
+              ? 'Unlock Friction Lock before skipping to a blocking-paused break.'
+              : 'Unlock Friction Lock before aborting a strict Pomodoro focus session.',
+          };
+        }
+
+        let nextState;
+        if (action === 'START') {
+          nextState = await pomoEngine.startWork(currentTime, workMinutes);
+        } else if (action === 'PAUSE') {
+          nextState = await pomoEngine.pause(currentTime);
+        } else if (action === 'RESUME') {
+          nextState = await pomoEngine.resume(currentTime);
+        } else if (action === 'SKIP') {
+          nextState = await pomoEngine.skipPhase(currentTime);
+        } else {
+          nextState = await pomoEngine.stop(currentTime);
+        }
+
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: nextState };
+      },
+    ),
+
     UNLOCK_SITE_TEMPORARILY: frictionExclusive(async (payload, sender) => {
         const currentTime = now();
         const nowMs = currentTime.getTime();
@@ -2182,6 +2335,11 @@ export function registerBackgroundMessageRouter(
 
       await writeFrictionState({ ...DEFAULT_FRICTION_STATE });
       await storageArea.set({ [BG_SITE_UNLOCKS_KEY]: [] });
+      if (deps.pomodoro) {
+        await deps.pomodoro.stop(currentTime);
+      } else {
+        await storageArea.remove(BG_POMODORO_STATE_KEY);
+      }
       const resetSettings = await deps.store.resetAllSettings(currentTime);
       await deps.timeTracker.resetMidnight(currentTime);
       await deps.scheduler.evaluateSchedules(currentTime);

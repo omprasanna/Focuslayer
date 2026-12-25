@@ -5,6 +5,7 @@
  */
 export * from './constants.ts';
 export * from './blocklistEngine.ts';
+export * from './pomodoro.ts';
 export * from './timeTracker.ts';
 export * from './scheduler.ts';
 export * from './analytics.ts';

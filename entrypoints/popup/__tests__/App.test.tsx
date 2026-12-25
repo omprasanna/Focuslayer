@@ -590,4 +590,28 @@ describe('PopupApp', () => {
     expect(await store.getDomainExceptions()).toHaveLength(0);
     expect(container.textContent).toContain('Block Site');
   });
+
+  it('starts, pauses, resumes, and resets a Pomodoro focus session from the Popup', async () => {
+    setupRouter();
+    await renderPopup();
+
+    const pomoCard = container.querySelector('[data-fl-popup-pomodoro="true"]');
+    expect(pomoCard?.textContent).toContain('25m / 5m');
+
+    await clickButton(findButtonByText('Start Focus'));
+    expect(pomoCard?.textContent).toContain('Focus');
+    expect(pomoCard?.textContent).toContain('25:00');
+
+    await clickButton(
+      container.querySelector('button[aria-label="Pause Pomodoro"]')!,
+    );
+    expect(
+      container.querySelector('button[aria-label="Resume Pomodoro"]'),
+    ).not.toBeNull();
+
+    await clickButton(
+      container.querySelector('button[aria-label="Reset Pomodoro"]')!,
+    );
+    expect(pomoCard?.textContent).toContain('Start Focus');
+  });
 });

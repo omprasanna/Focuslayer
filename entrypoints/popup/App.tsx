@@ -7,9 +7,14 @@ import {
   Hourglass,
   Layers,
   Lock,
+  Pause,
+  Play,
+  RotateCcw,
   Settings,
   ShieldBan,
   ShieldCheck,
+  SkipForward,
+  Timer,
   X,
 } from 'lucide-react';
 import { browser, type Browser } from 'wxt/browser';
@@ -18,6 +23,7 @@ import {
   type WeeklyAnalyticsSummary,
 } from '../../src/background/analytics.ts';
 import {
+  BG_POMODORO_STATE_KEY,
   BG_SITE_UNLOCKS_KEY,
   resolvePlatformFromUrl,
 } from '../../src/background/constants.ts';
@@ -300,7 +306,10 @@ export function PopupApp({
     ) => {
       if (areaName !== 'local' || cancelled) return;
       const hasRelevant = Object.keys(changes).some(
-        (key) => key === BG_SITE_UNLOCKS_KEY || key.startsWith('fl:'),
+        (key) =>
+          key === BG_SITE_UNLOCKS_KEY ||
+          key === BG_POMODORO_STATE_KEY ||
+          key.startsWith('fl:'),
       );
       if (!hasRelevant) return;
       void loadSnapshot();
@@ -313,6 +322,72 @@ export function PopupApp({
       browser.storage.onChanged.removeListener(handleStorageChanged);
     };
   }, [detectActiveTab, loadSnapshot]);
+
+  const pomodoroState = effectiveState?.pomodoro;
+  const pomodoroConfig = effectiveState?.pomodoroConfig;
+  const [pomoSeconds, setPomoSeconds] = useState<number>(
+    pomodoroState?.remainingSeconds ?? (pomodoroConfig?.workMinutes ?? 25) * 60,
+  );
+
+  useEffect(() => {
+    const computeRem = () => {
+      if (pomodoroState?.status === 'RUNNING' && pomodoroState.endsAt !== null) {
+        return Math.max(
+          0,
+          Math.ceil((pomodoroState.endsAt - nowRef.current().getTime()) / 1000),
+        );
+      }
+      return (
+        pomodoroState?.remainingSeconds ??
+        (pomodoroConfig?.workMinutes ?? 25) * 60
+      );
+    };
+    setPomoSeconds(computeRem());
+    if (pomodoroState?.status !== 'RUNNING') return;
+    const id = window.setInterval(() => {
+      setPomoSeconds(computeRem());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [
+    pomodoroState?.status,
+    pomodoroState?.endsAt,
+    pomodoroState?.remainingSeconds,
+    pomodoroConfig?.workMinutes,
+  ]);
+
+  const handlePomodoroControl = async (
+    action: 'START' | 'PAUSE' | 'RESUME' | 'SKIP' | 'STOP',
+  ) => {
+    setBusyKey('pomodoro');
+    setNotice(null);
+    try {
+      const res = await sendRequest('POMODORO_CONTROL', { action });
+      if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          openFrictionGate({
+            actionLabel: 'Modify active strict Pomodoro session',
+            cancelMessage: res.message,
+            retry: async () => {
+              await handlePomodoroControl(action);
+            },
+          });
+          return;
+        }
+        showError(res.message, res.error);
+        return;
+      }
+      await loadSnapshot();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const formatPomoClock = (secs: number) => {
+    const safe = Math.max(0, Math.floor(secs));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
 
   const showError = (message: string, errorCode?: string) => {
     setNotice({
@@ -1543,6 +1618,154 @@ export function PopupApp({
                   : 'Whitelist Channel'}
             </span>
           </button>
+        </section>
+
+        {/* 4b. Compact Pomodoro Timer Card */}
+        <section
+          aria-label="Pomodoro Timer"
+          data-fl-popup-pomodoro="true"
+          className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-2"
+          style={{
+            backgroundColor:
+              pomodoroState?.status === 'RUNNING' &&
+              pomodoroState.phase === 'WORK'
+                ? 'var(--fl-accent-subtle)'
+                : 'var(--fl-surface)',
+            borderColor:
+              pomodoroState?.status === 'RUNNING' &&
+              pomodoroState.phase === 'WORK'
+                ? 'var(--fl-accent-border)'
+                : 'var(--fl-border)',
+          }}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Timer
+              className="h-3.5 w-3.5 shrink-0"
+              style={{
+                color:
+                  pomodoroState?.status === 'RUNNING'
+                    ? 'var(--fl-accent)'
+                    : 'var(--fl-text-muted)',
+              }}
+              aria-hidden="true"
+            />
+            {pomodoroState && pomodoroState.status !== 'IDLE' ? (
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="tabular-nums font-mono text-[12px] font-semibold">
+                  {formatPomoClock(pomoSeconds)}
+                </span>
+                <span
+                  className="truncate text-[10.5px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  {pomodoroState.phase === 'WORK'
+                    ? 'Focus'
+                    : pomodoroState.phase === 'LONG_BREAK'
+                      ? 'Long break'
+                      : 'Break'}{' '}
+                  ·{' '}
+                  {(() => {
+                    const total = Math.max(
+                      1,
+                      pomodoroConfig?.cyclesBeforeLongBreak ?? 4,
+                    );
+                    const cycleNum =
+                      pomodoroState.phase === 'WORK'
+                        ? (pomodoroState.completedCycles % total) + 1
+                        : pomodoroState.completedCycles === 0
+                          ? 1
+                          : ((pomodoroState.completedCycles - 1) % total) + 1;
+                    return `${cycleNum}/${total}`;
+                  })()}
+                </span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void openOptions('pomodoro')}
+                className="cursor-pointer truncate text-left text-[11.5px] underline-offset-2 hover:underline"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Pomodoro · {pomodoroConfig?.workMinutes ?? 25}m /{' '}
+                {pomodoroConfig?.shortBreakMinutes ?? 5}m
+              </button>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {!pomodoroState || pomodoroState.status === 'IDLE' ? (
+              <button
+                type="button"
+                disabled={loading || busyKey === 'pomodoro'}
+                onClick={() => void handlePomodoroControl('START')}
+                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-semibold disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--fl-accent)',
+                  color: '#ffffff',
+                }}
+              >
+                <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                Start Focus
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  aria-label={
+                    pomodoroState.status === 'RUNNING'
+                      ? 'Pause Pomodoro'
+                      : 'Resume Pomodoro'
+                  }
+                  disabled={busyKey === 'pomodoro'}
+                  onClick={() =>
+                    void handlePomodoroControl(
+                      pomodoroState.status === 'RUNNING' ? 'PAUSE' : 'RESUME',
+                    )
+                  }
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text)',
+                  }}
+                >
+                  {pomodoroState.status === 'RUNNING' ? (
+                    <Pause className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Skip Pomodoro phase"
+                  disabled={busyKey === 'pomodoro'}
+                  onClick={() => void handlePomodoroControl('SKIP')}
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-muted)',
+                  }}
+                >
+                  <SkipForward className="h-3 w-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset Pomodoro"
+                  disabled={busyKey === 'pomodoro'}
+                  onClick={() => void handlePomodoroControl('STOP')}
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded border"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-danger)',
+                  }}
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </>
+            )}
+          </div>
         </section>
 
         {/* 5. Active Guardrails Status Strip */}

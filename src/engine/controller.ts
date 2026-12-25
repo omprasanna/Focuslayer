@@ -1,6 +1,9 @@
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { browser, type Browser } from 'wxt/browser';
-import { BG_SITE_UNLOCKS_KEY } from '../background/constants.ts';
+import {
+  BG_POMODORO_STATE_KEY,
+  BG_SITE_UNLOCKS_KEY,
+} from '../background/constants.ts';
 import { onBroadcastEvent, sendRequest } from '../messaging/bus.ts';
 import type { SiteAdapter } from '../sites/types.ts';
 import {
@@ -987,6 +990,7 @@ export function createContentEngine(options: ContentEngineOptions) {
       const hasRelevantChange = changedKeys.some(
         (key) =>
           key === BG_SITE_UNLOCKS_KEY ||
+          key === BG_POMODORO_STATE_KEY ||
           (key.startsWith('fl:') &&
             (!IGNORED_STORAGE_KEYS.has(key) ||
               (key === STORAGE_KEYS.LIMITS && limitOverlay !== null))),

@@ -1,6 +1,9 @@
 import { browser } from 'wxt/browser';
 import { z } from 'zod';
-import { BG_SITE_UNLOCKS_KEY } from '../background/constants.ts';
+import {
+  BG_POMODORO_STATE_KEY,
+  BG_SITE_UNLOCKS_KEY,
+} from '../background/constants.ts';
 import {
   ANALYTICS_RETENTION_DAYS,
   AnalyticsBatchEventSchema,
@@ -20,6 +23,8 @@ import {
   KeywordFilterSchema,
   PLATFORM_IDS,
   PlatformIdSchema,
+  PomodoroConfigSchema,
+  PomodoroRuntimeStateSchema,
   STORAGE_KEYS,
   SiteAccessConfigSchema,
   TempSiteUnlockSchema,
@@ -57,6 +62,8 @@ import {
   createDefaultBlockedPageAppearance,
   createDefaultDailyLimits,
   createDefaultGlobalSettings,
+  createDefaultPomodoroConfig,
+  createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
   createDefaultStorageState,
   createDefaultWhitelistOnlyModeConfig,
@@ -364,6 +371,7 @@ export function migrateRawStorage(
       const parsedWhitelistOnlyMode = WhitelistOnlyModeConfigSchema.safeParse(
         legacy['whitelistOnlyMode'],
       );
+      const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
         ...defaults[STORAGE_KEYS.SETTINGS],
@@ -386,6 +394,9 @@ export function migrateRawStorage(
         whitelistOnlyMode: parsedWhitelistOnlyMode.success
           ? parsedWhitelistOnlyMode.data
           : createDefaultWhitelistOnlyModeConfig(),
+        pomodoro: parsedPomodoro.success
+          ? parsedPomodoro.data
+          : createDefaultPomodoroConfig(),
         updatedAt: timestamp,
       };
     } else {
@@ -434,7 +445,7 @@ export function migrateRawStorage(
     didMigrate = true;
   }
 
-  // Ensure activeProfileId points to an existing profile (or null)
+  // Ensure activeProfileId and pomodoro.focusProfileId point to existing profiles
   if (
     settings.activeProfileId !== null &&
     !Object.prototype.hasOwnProperty.call(profiles, settings.activeProfileId)
@@ -442,6 +453,24 @@ export function migrateRawStorage(
     settings = {
       ...settings,
       activeProfileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+      updatedAt: timestamp,
+    };
+    didMigrate = true;
+  }
+  if (
+    settings.pomodoro?.focusProfileId !== null &&
+    settings.pomodoro?.focusProfileId !== undefined &&
+    !Object.prototype.hasOwnProperty.call(
+      profiles,
+      settings.pomodoro.focusProfileId,
+    )
+  ) {
+    settings = {
+      ...settings,
+      pomodoro: {
+        ...settings.pomodoro,
+        focusProfileId: null,
+      },
       updatedAt: timestamp,
     };
     didMigrate = true;
@@ -737,13 +766,27 @@ export function createStorageStore(
       await writeKey(STORAGE_KEYS.SCHEDULES, updatedSchedules);
     }
 
-    // Cascade: fallback activeProfileId to 'default'
+    // Cascade: fallback activeProfileId to 'default' and clear pomodoro.focusProfileId
     const settings = await getSettings();
-    if (settings.activeProfileId === profileId) {
+    const needsActiveFallback = settings.activeProfileId === profileId;
+    const needsPomodoroClear = settings.pomodoro?.focusProfileId === profileId;
+    if (needsActiveFallback || needsPomodoroClear) {
       await saveSettings({
         ...settings,
-        activeProfileId: BUILT_IN_PROFILE_IDS.DEFAULT,
-        activeMode: 'USER',
+        ...(needsActiveFallback
+          ? {
+              activeProfileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+              activeMode: 'USER' as const,
+            }
+          : {}),
+        ...(needsPomodoroClear && settings.pomodoro
+          ? {
+              pomodoro: {
+                ...settings.pomodoro,
+                focusProfileId: null,
+              },
+            }
+          : {}),
         updatedAt: new Date().toISOString(),
       });
     }
@@ -1175,29 +1218,88 @@ export function createStorageStore(
 
     const siteAccessConfig =
       settings.siteAccess ?? createDefaultSiteAccessConfig();
-    const rawTempUnlocks = await storageArea.get(BG_SITE_UNLOCKS_KEY);
+    const pomodoroConfig = settings.pomodoro ?? createDefaultPomodoroConfig();
+    const nowMs = now.getTime();
+    const todayKey = getLocalDateKey(now);
+
+    const rawBg = await storageArea.get([
+      BG_SITE_UNLOCKS_KEY,
+      BG_POMODORO_STATE_KEY,
+    ]);
     const parsedTempUnlocks = z
       .array(TempSiteUnlockSchema)
-      .safeParse(rawTempUnlocks[BG_SITE_UNLOCKS_KEY]);
-    const nowMs = now.getTime();
+      .safeParse(rawBg[BG_SITE_UNLOCKS_KEY]);
     const tempSiteUnlocks = parsedTempUnlocks.success
       ? parsedTempUnlocks.data.filter((u) => u.expiresAt > nowMs)
       : [];
 
+    const parsedPomodoro = PomodoroRuntimeStateSchema.safeParse(
+      rawBg[BG_POMODORO_STATE_KEY],
+    );
+    const rawPomodoro = parsedPomodoro.success
+      ? parsedPomodoro.data
+      : createDefaultPomodoroRuntimeState(pomodoroConfig.workMinutes, todayKey);
+    const rolledPomodoro =
+      rawPomodoro.lastResetDate !== todayKey
+        ? {
+            ...rawPomodoro,
+            totalFocusSecondsToday: 0,
+            lastResetDate: todayKey,
+          }
+        : rawPomodoro;
+    const pomodoro =
+      rolledPomodoro.status === 'RUNNING' && rolledPomodoro.endsAt !== null
+        ? {
+            ...rolledPomodoro,
+            remainingSeconds: Math.max(
+              0,
+              Math.ceil((rolledPomodoro.endsAt - nowMs) / 1000),
+            ),
+          }
+        : rolledPomodoro;
+
+    const pomodoroWorkRunning =
+      pomodoro.status === 'RUNNING' &&
+      pomodoro.phase === 'WORK' &&
+      (pomodoro.endsAt === null || pomodoro.endsAt > nowMs);
+    const pomodoroBreakRunning =
+      pomodoro.status === 'RUNNING' &&
+      (pomodoro.phase === 'SHORT_BREAK' || pomodoro.phase === 'LONG_BREAK') &&
+      (pomodoro.endsAt === null || pomodoro.endsAt > nowMs);
+
+    const pomodoroProfileId =
+      !matchingSchedule &&
+      pomodoroWorkRunning &&
+      pomodoroConfig.focusProfileId &&
+      Object.prototype.hasOwnProperty.call(
+        profiles,
+        pomodoroConfig.focusProfileId,
+      )
+        ? pomodoroConfig.focusProfileId
+        : null;
+
+    const effectiveBaseProfileId = pomodoroProfileId ?? baseProfileId;
+    const resolvedEffectiveProfile =
+      getOwn(profiles, effectiveBaseProfileId) ?? effectiveProfile;
+    const effectivePaused =
+      settings.isPaused === true ||
+      (pomodoroBreakRunning && pomodoroConfig.pauseBlockingOnBreak);
+
     return {
-      activeMode: matchingSchedule
-        ? effectiveProfile.baseMode
+      activeMode: matchingSchedule || pomodoroProfileId
+        ? resolvedEffectiveProfile.baseMode
         : settings.activeMode,
       activeProfileId: settings.activeProfileId,
-      effectiveProfileId: effectiveProfile.id,
+      effectiveProfileId: resolvedEffectiveProfile.id,
       activeScheduleName: matchingSchedule?.name ?? null,
       activeScheduleBlockedDomains: matchingSchedule?.blockedDomains ?? [],
       activeScheduleWhitelistOnly:
-        matchingSchedule?.enableWhitelistOnly === true,
-      isPaused: settings.isPaused === true,
-      visualModifiers: effectiveProfile.visualModifiers,
-      defaultRedirects: effectiveProfile.defaultRedirects,
-      rules: effectiveProfile.rules,
+        matchingSchedule?.enableWhitelistOnly === true ||
+        (pomodoroWorkRunning && pomodoroConfig.strictBlockDuringFocus),
+      isPaused: effectivePaused,
+      visualModifiers: resolvedEffectiveProfile.visualModifiers,
+      defaultRedirects: resolvedEffectiveProfile.defaultRedirects,
+      rules: resolvedEffectiveProfile.rules,
       keywords,
       whitelist,
       zapped,
@@ -1205,8 +1307,8 @@ export function createStorageStore(
       domainExceptions,
       limits,
       intentionality:
-        matchingSchedule &&
-        effectiveProfile.id === BUILT_IN_PROFILE_IDS.USER_MODE
+        (matchingSchedule || pomodoroProfileId) &&
+        resolvedEffectiveProfile.id === BUILT_IN_PROFILE_IDS.USER_MODE
           ? { ...settings.intentionality, enabled: true }
           : settings.intentionality,
       blockedPageAppearance:
@@ -1223,6 +1325,8 @@ export function createStorageStore(
       },
       whitelistOnlyMode:
         settings.whitelistOnlyMode ?? createDefaultWhitelistOnlyModeConfig(),
+      pomodoroConfig,
+      pomodoro,
       tempSiteUnlocks,
       isFrictionLocked: isFrictionCurrentlyLocked(settings, nowMs),
       unlockedUntil: settings.frictionLock.unlockedUntil,
@@ -1323,6 +1427,8 @@ export function createStorageStore(
           whitelistOnlyMode:
             settingsWithoutLock.whitelistOnlyMode ??
             createDefaultWhitelistOnlyModeConfig(),
+          pomodoro:
+            settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
         },
         profiles,
         schedules,
@@ -1360,6 +1466,30 @@ export function createStorageStore(
     const { data } = validation.data;
 
     try {
+      const builtIns = createBuiltInProfiles(importedAt);
+      const nextProfiles: Record<string, ContextProfile> = {
+        ...builtIns,
+        ...data.profiles,
+      };
+      for (const builtInId of BUILT_IN_PROFILE_ID_SET) {
+        const profile = getOwn(nextProfiles, builtInId);
+        if (profile && !profile.isBuiltIn) {
+          nextProfiles[builtInId] = { ...profile, isBuiltIn: true };
+        }
+      }
+      backfillProfileRules(nextProfiles, builtIns);
+
+      const rawImportedPomodoro =
+        data.settings.pomodoro ?? createDefaultPomodoroConfig();
+      const sanitizedPomodoro =
+        rawImportedPomodoro.focusProfileId !== null &&
+        !Object.prototype.hasOwnProperty.call(
+          nextProfiles,
+          rawImportedPomodoro.focusProfileId,
+        )
+          ? { ...rawImportedPomodoro, focusProfileId: null }
+          : rawImportedPomodoro;
+
       // Preserve existing local PIN hash; never carry over temporary unlock timestamps
       const existingSettings = await getSettings();
       const nextSettings: GlobalSettings = {
@@ -1384,21 +1514,9 @@ export function createStorageStore(
         whitelistOnlyMode:
           data.settings.whitelistOnlyMode ??
           createDefaultWhitelistOnlyModeConfig(),
+        pomodoro: sanitizedPomodoro,
         updatedAt: importedAt,
       };
-
-      const builtIns = createBuiltInProfiles(importedAt);
-      const nextProfiles: Record<string, ContextProfile> = {
-        ...builtIns,
-        ...data.profiles,
-      };
-      for (const builtInId of BUILT_IN_PROFILE_ID_SET) {
-        const profile = getOwn(nextProfiles, builtInId);
-        if (profile && !profile.isBuiltIn) {
-          nextProfiles[builtInId] = { ...profile, isBuiltIn: true };
-        }
-      }
-      backfillProfileRules(nextProfiles, builtIns);
 
       const nextLimits = createDefaultDailyLimits(dateKey);
       for (const platform of PLATFORM_IDS) {

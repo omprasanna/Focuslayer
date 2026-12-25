@@ -295,6 +295,43 @@ export type WhitelistOnlyModeConfig = z.infer<
   typeof WhitelistOnlyModeConfigSchema
 >;
 
+export const POMODORO_PHASES = [
+  'IDLE',
+  'WORK',
+  'SHORT_BREAK',
+  'LONG_BREAK',
+] as const;
+export const PomodoroPhaseSchema = z.enum(POMODORO_PHASES);
+export type PomodoroPhase = z.infer<typeof PomodoroPhaseSchema>;
+
+export const PomodoroStatusSchema = z.enum(['IDLE', 'RUNNING', 'PAUSED']);
+export type PomodoroStatus = z.infer<typeof PomodoroStatusSchema>;
+
+export const PomodoroConfigSchema = z.object({
+  workMinutes: z.number().int().min(1).max(180),
+  shortBreakMinutes: z.number().int().min(1).max(60),
+  longBreakMinutes: z.number().int().min(1).max(90),
+  cyclesBeforeLongBreak: z.number().int().min(1).max(12),
+  autoStartBreaks: z.boolean(),
+  autoStartWork: z.boolean(),
+  focusProfileId: SafeKeySchema.nullable(),
+  strictBlockDuringFocus: z.boolean(),
+  pauseBlockingOnBreak: z.boolean(),
+});
+export type PomodoroConfig = z.infer<typeof PomodoroConfigSchema>;
+
+export const PomodoroRuntimeStateSchema = z.object({
+  phase: PomodoroPhaseSchema,
+  status: PomodoroStatusSchema,
+  startedAt: z.number().int().nonnegative().nullable(),
+  endsAt: z.number().int().nonnegative().nullable(),
+  remainingSeconds: z.number().int().nonnegative(),
+  completedCycles: z.number().int().nonnegative(),
+  totalFocusSecondsToday: z.number().int().nonnegative(),
+  lastResetDate: IsoDateSchema,
+});
+export type PomodoroRuntimeState = z.infer<typeof PomodoroRuntimeStateSchema>;
+
 export const GlobalSettingsSchema = z.object({
   schemaVersion: z.number().int().min(1),
   activeMode: AppModeSchema,
@@ -305,6 +342,7 @@ export const GlobalSettingsSchema = z.object({
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: SiteAccessConfigSchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
+  pomodoro: PomodoroConfigSchema.optional(),
   updatedAt: IsoDateTimeSchema,
 });
 export type GlobalSettings = z.infer<typeof GlobalSettingsSchema>;
@@ -548,6 +586,8 @@ export const EffectiveStateSchema = z.object({
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: EffectiveSiteAccessSummarySchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
+  pomodoroConfig: PomodoroConfigSchema.optional(),
+  pomodoro: PomodoroRuntimeStateSchema.optional(),
   tempSiteUnlocks: z.array(TempSiteUnlockSchema).optional(),
   isFrictionLocked: z.boolean(),
   unlockedUntil: z.number().int().nonnegative().nullable(),
@@ -573,6 +613,7 @@ export const ExportedSettingsSchema = z.strictObject({
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: ExportedSiteAccessConfigSchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
+  pomodoro: PomodoroConfigSchema.optional(),
   updatedAt: IsoDateTimeSchema,
 });
 

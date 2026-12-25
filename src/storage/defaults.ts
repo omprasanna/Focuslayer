@@ -10,6 +10,8 @@ import {
   type GlobalSettings,
   type PlatformId,
   type PlatformRulesMap,
+  type PomodoroConfig,
+  type PomodoroRuntimeState,
   type SiteAccessConfig,
   type StorageSchemaMap,
   type VisualModifiers,
@@ -321,6 +323,36 @@ export function createDefaultWhitelistOnlyModeConfig(): WhitelistOnlyModeConfig 
   };
 }
 
+export function createDefaultPomodoroConfig(): PomodoroConfig {
+  return {
+    workMinutes: 25,
+    shortBreakMinutes: 5,
+    longBreakMinutes: 15,
+    cyclesBeforeLongBreak: 4,
+    autoStartBreaks: true,
+    autoStartWork: false,
+    focusProfileId: null,
+    strictBlockDuringFocus: false,
+    pauseBlockingOnBreak: false,
+  };
+}
+
+export function createDefaultPomodoroRuntimeState(
+  workMinutes: number = 25,
+  dateKey: string = getLocalDateKey(),
+): PomodoroRuntimeState {
+  return {
+    phase: 'IDLE',
+    status: 'IDLE',
+    startedAt: null,
+    endsAt: null,
+    remainingSeconds: workMinutes * 60,
+    completedCycles: 0,
+    totalFocusSecondsToday: 0,
+    lastResetDate: dateKey,
+  };
+}
+
 export function createDefaultGlobalSettings(
   timestamp: string = new Date().toISOString(),
 ): GlobalSettings {
@@ -354,6 +386,7 @@ export function createDefaultGlobalSettings(
     blockedPageAppearance: createDefaultBlockedPageAppearance(),
     siteAccess: createDefaultSiteAccessConfig(),
     whitelistOnlyMode: createDefaultWhitelistOnlyModeConfig(),
+    pomodoro: createDefaultPomodoroConfig(),
     updatedAt: timestamp,
   };
 }

@@ -2,12 +2,15 @@ import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
 import {
   ALARM_MIDNIGHT_MAINTENANCE,
+  ALARM_POMODORO_BADGE_TICK,
+  ALARM_POMODORO_PHASE_END,
   ALARM_SCHEDULE_BOUNDARY,
   ALARM_SITE_UNLOCK_EXPIRY,
   ALARM_TIME_TRACKER,
   createAnalyticsEngine,
   createBlocklistEngine,
   createFocusScheduler,
+  createPomodoroEngine,
   createTimeTracker,
   registerBackgroundMessageRouter,
 } from '../src/background/index.ts';
@@ -28,6 +31,16 @@ export default defineBackground(() => {
     store: storageStore,
     onSyncBlocklist: () => blocklistEngine.syncRules(),
   });
+  const pomodoro = createPomodoroEngine({
+    store: storageStore,
+    onStateChanged: async () => {
+      await blocklistEngine.syncRules();
+      const effectiveState = await storageStore.getEffectiveState({
+        now: new Date(),
+      });
+      await broadcastEvent('STATE_UPDATED', { effectiveState });
+    },
+  });
 
   async function bootstrap(): Promise<void> {
     const now = new Date();
@@ -37,6 +50,7 @@ export default defineBackground(() => {
       timeTracker.ensureAlarm(),
       timeTracker.syncFromBrowserState(now),
       scheduler.evaluateSchedules(now),
+      pomodoro.syncRuntime(now),
       analytics.scheduleMidnightAlarm(now),
     ]);
     for (const result of results) {
@@ -53,6 +67,7 @@ export default defineBackground(() => {
     scheduler,
     timeTracker,
     blocklistEngine,
+    pomodoro,
   });
 
   browser.runtime.onInstalled.addListener(() => {
@@ -75,6 +90,12 @@ export default defineBackground(() => {
         const effectiveState = await storageStore.getEffectiveState({ now });
         await broadcastEvent('STATE_UPDATED', { effectiveState });
       });
+    } else if (alarm.name === ALARM_POMODORO_PHASE_END) {
+      runSafely('pomodoro phase end', () => pomodoro.handlePhaseEndAlarm(now));
+    } else if (alarm.name === ALARM_POMODORO_BADGE_TICK) {
+      runSafely('pomodoro badge tick', () =>
+        pomodoro.handleBadgeTickAlarm(now),
+      );
     } else if (alarm.name === ALARM_MIDNIGHT_MAINTENANCE) {
       runSafely('midnight maintenance', async () => {
         try {
@@ -86,6 +107,11 @@ export default defineBackground(() => {
           await timeTracker.resetMidnight(now);
         } catch (err) {
           console.error('[FocusLayer] timeTracker midnight reset failed', err);
+        }
+        try {
+          await pomodoro.resetMidnight(now);
+        } catch (err) {
+          console.error('[FocusLayer] pomodoro midnight reset failed', err);
         }
         try {
           await scheduler.evaluateSchedules(now);

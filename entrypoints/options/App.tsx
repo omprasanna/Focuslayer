@@ -14,12 +14,17 @@ import {
   X,
 } from 'lucide-react';
 import { browser, type Browser } from 'wxt/browser';
-import { BG_SITE_UNLOCKS_KEY } from '../../src/background/constants.ts';
+import {
+  BG_POMODORO_STATE_KEY,
+  BG_SITE_UNLOCKS_KEY,
+} from '../../src/background/constants.ts';
 import { FrictionUnlockModal } from '../../src/components/FrictionUnlockModal.tsx';
 import { onBroadcastEvent, sendRequest } from '../../src/messaging/bus.ts';
 import {
   BUILT_IN_PROFILE_IDS,
   createDefaultBlockedPageAppearance,
+  createDefaultPomodoroConfig,
+  createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
   createDefaultWhitelistOnlyModeConfig,
 } from '../../src/storage/defaults.ts';
@@ -42,6 +47,7 @@ import type {
   IntentionalityConfig,
   KeywordFilter,
   PlatformId,
+  PomodoroConfig,
   VisualModifierKey,
   WhitelistEntry,
   ZappedElement,
@@ -278,7 +284,10 @@ export function OptionsApp({
     ) => {
       if (areaName !== 'local' || cancelled) return;
       const relevant = Object.keys(changes).some(
-        (key) => key === BG_SITE_UNLOCKS_KEY || key.startsWith('fl:'),
+        (key) =>
+          key === BG_SITE_UNLOCKS_KEY ||
+          key === BG_POMODORO_STATE_KEY ||
+          key.startsWith('fl:'),
       );
       if (!relevant) return;
       void loadSnapshot();
@@ -826,6 +835,60 @@ export function OptionsApp({
       kind: 'success',
       message: 'Saved Whitelist-Only Browsing Mode settings.',
     });
+    return true;
+  };
+
+  const handleUpdatePomodoroConfig = async (
+    patch: Partial<PomodoroConfig>,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_POMODORO_CONFIG', patch);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify Pomodoro Timer settings',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdatePomodoroConfig(patch);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Pomodoro Timer settings.',
+    });
+    return true;
+  };
+
+  const handlePomodoroControl = async (
+    action: 'START' | 'PAUSE' | 'RESUME' | 'SKIP' | 'STOP',
+    workMinutes?: number,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('POMODORO_CONTROL', {
+      action,
+      ...(workMinutes !== undefined ? { workMinutes } : {}),
+    });
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify active strict Pomodoro session',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handlePomodoroControl(action, workMinutes);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
     return true;
   };
 
@@ -1418,9 +1481,23 @@ export function OptionsApp({
               profiles={profiles}
               limits={effectiveState.limits}
               isFrictionLocked={effectiveState.isFrictionLocked}
+              pomodoroConfig={
+                effectiveState.pomodoroConfig ??
+                settings.pomodoro ??
+                createDefaultPomodoroConfig()
+              }
+              pomodoroState={
+                effectiveState.pomodoro ??
+                createDefaultPomodoroRuntimeState(
+                  settings.pomodoro?.workMinutes ?? 25,
+                )
+              }
+              now={now}
               onUpsertSchedule={handleUpsertSchedule}
               onDeleteSchedule={handleDeleteSchedule}
               onUpdateSiteLimit={handleUpdateSiteLimit}
+              onUpdatePomodoroConfig={handleUpdatePomodoroConfig}
+              onPomodoroControl={handlePomodoroControl}
             />
           ) : activeTab === 'friction' ? (
             <FrictionLocksTab

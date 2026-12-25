@@ -2,9 +2,11 @@ import { browser, type Browser } from 'wxt/browser';
 import { z } from 'zod';
 import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
 import {
+  PomodoroRuntimeStateSchema,
   TempSiteUnlockSchema,
   type CustomBlockEntry,
   type DomainExceptionEntry,
+  type GlobalSettings,
   type ScheduledDomainRule,
   type TempSiteUnlock,
   type WhitelistOnlyModeConfig,
@@ -18,6 +20,7 @@ import {
 import { createSerialQueue } from '../utils/serialQueue.ts';
 import {
   ALARM_SITE_UNLOCK_EXPIRY,
+  BG_POMODORO_STATE_KEY,
   BG_SITE_UNLOCKS_KEY,
 } from './constants.ts';
 import { findActiveSchedule } from './scheduler.ts';
@@ -679,10 +682,49 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     return redirected;
   }
 
+  async function resolvePomodoroOverlay(
+    settings: GlobalSettings,
+    nowMs: number,
+    baseScheduled: ActiveScheduledBlockContext | undefined,
+  ): Promise<{
+    isPaused: boolean;
+    scheduledBlock: ActiveScheduledBlockContext | undefined;
+  }> {
+    let isPaused = settings.isPaused === true;
+    let scheduledBlock = baseScheduled;
+    const config = settings.pomodoro;
+    if (!config || (!config.strictBlockDuringFocus && !config.pauseBlockingOnBreak)) {
+      return { isPaused, scheduledBlock };
+    }
+
+    const raw = await storageArea.get(BG_POMODORO_STATE_KEY);
+    const parsed = PomodoroRuntimeStateSchema.safeParse(raw[BG_POMODORO_STATE_KEY]);
+    if (!parsed.success) return { isPaused, scheduledBlock };
+    const pomo = parsed.data;
+    const active =
+      pomo.status === 'RUNNING' && (pomo.endsAt === null || pomo.endsAt > nowMs);
+    if (!active) return { isPaused, scheduledBlock };
+
+    if (pomo.phase === 'WORK' && config.strictBlockDuringFocus) {
+      scheduledBlock = {
+        scheduleName: scheduledBlock?.scheduleName ?? 'Pomodoro Focus',
+        blockedDomains: scheduledBlock?.blockedDomains,
+        enableWhitelistOnly: true,
+      };
+    } else if (
+      (pomo.phase === 'SHORT_BREAK' || pomo.phase === 'LONG_BREAK') &&
+      config.pauseBlockingOnBreak
+    ) {
+      isPaused = true;
+    }
+
+    return { isPaused, scheduledBlock };
+  }
+
   async function runSync(): Promise<void> {
     const currentNow = now();
     const nowMs = currentNow.getTime();
-    const [settings, blocklist, exceptions, tempUnlocks, scheduledBlock] =
+    const [settings, blocklist, exceptions, tempUnlocks, baseScheduledBlock] =
       await Promise.all([
         store.getSettings(),
         store.getBlocklist(),
@@ -690,7 +732,11 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
         getActiveTempUnlocks(currentNow),
         resolveActiveScheduledBlock(currentNow),
       ]);
-    const isPaused = settings.isPaused === true;
+    const { isPaused, scheduledBlock } = await resolvePomodoroOverlay(
+      settings,
+      nowMs,
+      baseScheduledBlock,
+    );
     const whitelistOnlyMode = settings.whitelistOnlyMode;
     const nextRules = buildDnrRules(
       blocklist,
@@ -818,7 +864,8 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     }
 
     const currentNow = now();
-    const [settings, blocklist, exceptions, tempUnlocks, scheduledBlock] =
+    const nowMs = currentNow.getTime();
+    const [settings, blocklist, exceptions, tempUnlocks, baseScheduledBlock] =
       await Promise.all([
         store.getSettings(),
         store.getBlocklist(),
@@ -826,14 +873,19 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
         getActiveTempUnlocks(currentNow),
         resolveActiveScheduledBlock(currentNow),
       ]);
+    const { isPaused, scheduledBlock } = await resolvePomodoroOverlay(
+      settings,
+      nowMs,
+      baseScheduledBlock,
+    );
 
     const evaluation = evaluateCustomBlockForUrl(
       targetUrl,
       blocklist,
       exceptions,
-      settings.isPaused === true,
+      isPaused,
       tempUnlocks,
-      currentNow.getTime(),
+      nowMs,
       settings.whitelistOnlyMode,
       scheduledBlock,
     );
