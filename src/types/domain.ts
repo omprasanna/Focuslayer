@@ -329,6 +329,47 @@ export const ZappedElementSchema = z.object({
 export type ZappedElement = z.infer<typeof ZappedElementSchema>;
 
 // ---------------------------------------------------------------------------
+// 5b. Custom Website Blocklist & Arbitrary Domain Exceptions
+// ---------------------------------------------------------------------------
+
+export const ExternalHttpUrlSchema = z
+  .string()
+  .url()
+  .refine(
+    (value) => /^https?:\/\//i.test(value),
+    'Expected an http:// or https:// URL',
+  );
+
+export const CustomBlockEntrySchema = z.object({
+  id: z.string().min(1),
+  domain: z.string().min(1).max(253),
+  pathPrefix: z
+    .string()
+    .regex(/^\/(?!\/)/, 'Expected a path prefix starting with /')
+    .optional(),
+  matchSubdomains: z.boolean(),
+  redirectUrl: ExternalHttpUrlSchema.nullable(),
+  label: z.string().max(100).optional(),
+  enabled: z.boolean(),
+  createdAt: IsoDateTimeSchema,
+});
+export type CustomBlockEntry = z.infer<typeof CustomBlockEntrySchema>;
+
+export const DomainExceptionEntrySchema = z.object({
+  id: z.string().min(1),
+  domain: z.string().min(1).max(253),
+  pathPrefix: z
+    .string()
+    .regex(/^\/(?!\/)/, 'Expected a path prefix starting with /')
+    .optional(),
+  matchSubdomains: z.boolean(),
+  label: z.string().max(100).optional(),
+  enabled: z.boolean(),
+  createdAt: IsoDateTimeSchema,
+});
+export type DomainExceptionEntry = z.infer<typeof DomainExceptionEntrySchema>;
+
+// ---------------------------------------------------------------------------
 // 6. AnalyticsDailyRollup (fl:analytics)
 // ---------------------------------------------------------------------------
 
@@ -374,6 +415,8 @@ export const EffectiveStateSchema = z.object({
   keywords: z.array(KeywordFilterSchema),
   whitelist: z.array(WhitelistEntrySchema),
   zapped: z.array(ZappedElementSchema),
+  blocklist: z.array(CustomBlockEntrySchema).optional(),
+  domainExceptions: z.array(DomainExceptionEntrySchema).optional(),
   limits: DailySiteLimitsMapSchema,
   intentionality: IntentionalityConfigSchema,
   isFrictionLocked: z.boolean(),
@@ -424,6 +467,8 @@ export const FocusLayerExportV1Schema = z
       keywords: z.array(KeywordFilterSchema),
       whitelist: z.array(WhitelistEntrySchema),
       zapped: z.array(ZappedElementSchema),
+      blocklist: z.array(CustomBlockEntrySchema).optional(),
+      domainExceptions: z.array(DomainExceptionEntrySchema).optional(),
       analytics: AnalyticsMapSchema.optional(),
     }),
   })

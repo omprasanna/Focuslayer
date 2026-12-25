@@ -4,6 +4,7 @@
  * typed internal message router.
  */
 export * from './constants.ts';
+export * from './blocklistEngine.ts';
 export * from './timeTracker.ts';
 export * from './scheduler.ts';
 export * from './analytics.ts';

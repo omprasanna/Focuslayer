@@ -528,4 +528,66 @@ describe('PopupApp', () => {
       url: `${fakeBrowser.runtime.getURL('/options.html')}#controls`,
     });
   });
+
+  it('quick-blocks and unblocks an arbitrary website from the Popup with status pill', async () => {
+    mockTabUrl = 'https://www.espn.com/nba';
+    setupRouter();
+    await renderPopup();
+
+    expect(container.textContent).toContain('espn.com');
+    const blockBtn = findButtonByText('Block Site');
+    await clickButton(blockBtn);
+
+    const savedAfterBlock = await store.getBlocklist();
+    expect(savedAfterBlock).toHaveLength(1);
+    expect(savedAfterBlock[0]?.domain).toBe('espn.com');
+    expect(container.textContent).toContain('Blocked');
+
+    const unblockBtn = findButtonByText('Unblock');
+    await clickButton(unblockBtn);
+    expect(await store.getBlocklist()).toHaveLength(0);
+    expect(container.textContent).toContain('Block Site');
+  });
+
+  it('unblocks parent domain rule from a subdomain tab and removes exception from an exempted tab', async () => {
+    await store.saveBlocklist([
+      {
+        id: 'b-parent',
+        domain: 'espn.com',
+        matchSubdomains: true,
+        redirectUrl: null,
+        enabled: true,
+        createdAt: fixedNow.toISOString(),
+      },
+    ]);
+    await store.saveDomainExceptions([
+      {
+        id: 'e-docs',
+        domain: 'docs.espn.com',
+        matchSubdomains: false,
+        enabled: true,
+        createdAt: fixedNow.toISOString(),
+      },
+    ]);
+
+    // Subdomain tab matched by parent espn.com rule -> Unblock removes parent rule
+    mockTabUrl = 'https://nba.espn.com/scores';
+    setupRouter();
+    await renderPopup();
+    expect(container.textContent).toContain('Blocked');
+    await clickButton(findButtonByText('Unblock'));
+    expect(await store.getBlocklist()).toHaveLength(0);
+
+    // Exempted tab -> Remove Exception button removes docs.espn.com exception
+    await act(async () => {
+      root?.unmount();
+      root = null;
+    });
+    mockTabUrl = 'https://docs.espn.com/';
+    await renderPopup();
+    expect(container.textContent).toContain('Exempt');
+    await clickButton(findButtonByText('Remove Exception'));
+    expect(await store.getDomainExceptions()).toHaveLength(0);
+    expect(container.textContent).toContain('Block Site');
+  });
 });

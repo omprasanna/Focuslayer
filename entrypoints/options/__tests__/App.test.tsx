@@ -930,4 +930,58 @@ describe('OptionsApp', () => {
       (container.querySelector('aside select') as HTMLSelectElement).value,
     ).toBe(BUILT_IN_PROFILE_IDS.USER_MODE);
   });
+
+  it('manages custom blocklist entries, external redirects, validation errors, and website exceptions', async () => {
+    await renderOptions('#blocklist');
+
+    expect(container.querySelector('h1')?.textContent).toContain(
+      'Blocklist & Redirects',
+    );
+
+    const domainInput = container.querySelector(
+      'input[name="blockDomain"]',
+    ) as HTMLInputElement;
+    const redirectInput = container.querySelector(
+      'input[name="blockRedirect"]',
+    ) as HTMLInputElement;
+    const addBlockBtn = findButton('Add to Blocklist');
+
+    // Invalid redirect URL shows validation error and does not save
+    await setInputValue(domainInput, 'espn.com');
+    await setInputValue(redirectInput, 'javascript:alert(1)');
+    await clickEl(addBlockBtn);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'https://',
+    );
+    expect(await store.getBlocklist()).toHaveLength(0);
+
+    // Valid block entry with external redirect URL persists
+    await setInputValue(redirectInput, 'https://en.wikipedia.org/');
+    await clickEl(addBlockBtn);
+    const savedBlocks = await store.getBlocklist();
+    expect(savedBlocks).toHaveLength(1);
+    expect(savedBlocks[0]).toMatchObject({
+      domain: 'espn.com',
+      redirectUrl: 'https://en.wikipedia.org/',
+      enabled: true,
+    });
+    expect(container.textContent).toContain('espn.com');
+    expect(container.textContent).toContain('https://en.wikipedia.org/');
+
+    // Add website exception for espn.com/scores
+    const exInput = container.querySelector(
+      'input[name="exceptionDomain"]',
+    ) as HTMLInputElement;
+    await setInputValue(exInput, 'https://www.espn.com/scores');
+    await clickEl(findButton('Add Exception'));
+
+    const savedExceptions = await store.getDomainExceptions();
+    expect(savedExceptions).toHaveLength(1);
+    expect(savedExceptions[0]).toMatchObject({
+      domain: 'espn.com',
+      pathPrefix: '/scores',
+      enabled: true,
+    });
+    expect(container.textContent).toContain('espn.com/scores');
+  });
 });

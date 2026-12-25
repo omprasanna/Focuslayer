@@ -1,6 +1,6 @@
 # Privacy Policy — FocusLayer
 
-**Last updated:** December 22, 2026
+**Last updated:** December 25, 2026
 
 FocusLayer is a free, open-source, local-first browser extension designed to remove distractions across supported social media sites. Your privacy is fundamental to how FocusLayer is built: **all processing and storage happen strictly on your device.**
 
@@ -17,7 +17,7 @@ FocusLayer stores your preferences and local-only statistics solely on your devi
 - **`browser.storage.local`:**
   - Filter switch states, visual modifiers, redirect targets, and Context Profiles
   - Focus Schedules and daily site time limits / usage counters
-  - Keyword muter filters, channel/account whitelist entries, and Element Zapper CSS selectors
+  - Keyword muter filters, channel/account whitelist entries, Element Zapper CSS selectors, Custom Website Blocklist rules, external redirect URLs, and domain exceptions
   - Optional Friction Lock settings, including a locally hashed (SHA-256) PIN if you choose to set one
   - Rolling 12-week (84-day) local counts of hidden items and redirects displayed in your Reports tab
 - **`sessionStorage` (per tab, cleared when the tab closes):**
@@ -30,10 +30,13 @@ None of this data leaves your browser unless you explicitly export a JSON backup
 
 FocusLayer requests only the minimum Manifest V3 permissions required for its features:
 
-- **`storage`:** Saves your configuration, profiles, schedules, limits, and local-only statistics on your device.
-- **`tabs`:** Identifies the active supported social media tab for the popup controls, local daily time tracking, and live settings updates across open tabs.
+- **`storage`:** Saves your configuration, profiles, schedules, limits, custom blocklists, and local-only statistics on your device.
+- **`tabs`:** Identifies the active tab for the popup controls (including quick-blocking websites), local daily time tracking, and live settings updates across open tabs.
 - **`alarms`:** Runs local Focus Schedules and periodic daily limit resets in the background service worker.
-- **Host permissions (`youtube.com`, `facebook.com`, `instagram.com`, `x.com`, `twitter.com`, `reddit.com`, `linkedin.com`, `tiktok.com`):** Applies user-selected CSS/DOM hiding, media muting, Element Zapper, Intentionality/Limit overlays, and redirects exclusively on those supported websites. FocusLayer does not access other websites.
+- **`declarativeNetRequest`:** Compiles your local Custom Website Blocklist and domain exception rules into on-device MV3 network redirect/allow rules with zero remote servers.
+- **Host permissions (`youtube.com`, `facebook.com`, `instagram.com`, `x.com`, `twitter.com`, `reddit.com`, `linkedin.com`, `tiktok.com` and `<all_urls>`):**
+  - Content scripts (CSS/DOM hiding, media muting, Element Zapper, and Intentionality/Limit overlays) run **exclusively** on the 7 supported social media platforms listed above.
+  - `<all_urls>` is used strictly so your optional Custom Website Blocklist can enforce local MV3 `declarativeNetRequest` redirects (to the local FocusLayer Blocked Page or a URL you choose) on websites you explicitly add. FocusLayer never collects or transmits browsing activity from any website.
 
 ## 4. User Control & Data Deletion
 

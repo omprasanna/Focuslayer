@@ -391,6 +391,8 @@ export function createDefaultStorageState(
     [STORAGE_KEYS.KEYWORDS]: [],
     [STORAGE_KEYS.WHITELIST]: [],
     [STORAGE_KEYS.ZAPPED]: [],
+    [STORAGE_KEYS.BLOCKLIST]: [],
+    [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: [],
     [STORAGE_KEYS.ANALYTICS]: {},
   };
 }

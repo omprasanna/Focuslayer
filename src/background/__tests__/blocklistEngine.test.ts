@@ -1,0 +1,268 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Browser } from 'wxt/browser';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { createStorageStore } from '../../storage/store.ts';
+import type { CustomBlockEntry, DomainExceptionEntry } from '../../types/index.ts';
+import {
+  DNR_CUSTOM_BLOCK_ID_START,
+  DNR_DOMAIN_EXCEPTION_ID_START,
+  DNR_PRIORITY_CUSTOM_BLOCK,
+  DNR_PRIORITY_DOMAIN_EXCEPTION,
+  buildDnrRules,
+  createBlocklistEngine,
+  type DnrApiLike,
+  type TabsApiLike,
+} from '../blocklistEngine.ts';
+
+const NOW_ISO = '2026-12-25T10:00:00.000Z';
+
+describe('blocklistEngine', () => {
+  let store: ReturnType<typeof createStorageStore>;
+
+  beforeEach(async () => {
+    fakeBrowser.reset();
+    store = createStorageStore(fakeBrowser.storage.local);
+    await store.initializeStorage(new Date(NOW_ISO));
+  });
+
+  it('builds allow rules at higher priority, urlFilter/regexFilter conditions, external redirects, and loop fallbacks', () => {
+    const blocklist: CustomBlockEntry[] = [
+      {
+        id: 'b-sub',
+        domain: 'espn.com',
+        matchSubdomains: true,
+        redirectUrl: null,
+        label: 'Sports',
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+      {
+        id: 'b-exact',
+        domain: 'news.ycombinator.com',
+        matchSubdomains: false,
+        redirectUrl: 'https://en.wikipedia.org/',
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+      {
+        id: 'b-loop',
+        domain: 'loop.example.com',
+        matchSubdomains: true,
+        redirectUrl: 'https://sub.loop.example.com/home',
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+      {
+        id: 'b-disabled',
+        domain: 'disabled.example.com',
+        matchSubdomains: true,
+        redirectUrl: null,
+        enabled: false,
+        createdAt: NOW_ISO,
+      },
+    ];
+    const exceptions: DomainExceptionEntry[] = [
+      {
+        id: 'e-scores',
+        domain: 'espn.com',
+        pathPrefix: '/scores',
+        matchSubdomains: true,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ];
+
+    const rules = buildDnrRules(blocklist, exceptions, false);
+    expect(rules).toHaveLength(4); // 1 exception + 3 enabled blocks
+
+    const allowRule = rules.find((r) => r.id === DNR_DOMAIN_EXCEPTION_ID_START)!;
+    expect(allowRule.priority).toBe(DNR_PRIORITY_DOMAIN_EXCEPTION);
+    expect(allowRule.action.type).toBe('allow');
+    expect(allowRule.condition.regexFilter).toContain('/scores');
+
+    const subBlock = rules.find((r) => r.id === DNR_CUSTOM_BLOCK_ID_START)!;
+    expect(subBlock.priority).toBe(DNR_PRIORITY_CUSTOM_BLOCK);
+    expect(subBlock.condition.urlFilter).toBe('||espn.com^');
+    expect(subBlock.action.redirect?.extensionPath).toContain('/blocked.html?');
+    expect(subBlock.action.redirect?.extensionPath).toContain('domain=espn.com');
+
+    const exactBlock = rules.find((r) => r.id === DNR_CUSTOM_BLOCK_ID_START + 1)!;
+    expect(exactBlock.condition.regexFilter).toBeTruthy();
+    expect(exactBlock.action.redirect?.url).toBe('https://en.wikipedia.org/');
+
+    const loopBlock = rules.find((r) => r.id === DNR_CUSTOM_BLOCK_ID_START + 2)!;
+    expect(loopBlock.action.redirect?.extensionPath).toContain('/blocked.html?');
+    expect(loopBlock.action.redirect?.url).toBeUndefined();
+
+    // Paused clears all generated rules
+    expect(buildDnrRules(blocklist, exceptions, true)).toEqual([]);
+  });
+
+  it('syncs dynamic DNR rules cleanly without touching unmanaged rule IDs and redirects open/updated tabs', async () => {
+    const dnrRules: Browser.declarativeNetRequest.Rule[] = [
+      {
+        id: 42, // unmanaged rule outside 10000..24999
+        priority: 1,
+        action: { type: 'allow' },
+        condition: { urlFilter: '||keep.example^', resourceTypes: ['main_frame'] },
+      },
+      {
+        id: DNR_CUSTOM_BLOCK_ID_START,
+        priority: 10,
+        action: { type: 'block' },
+        condition: { urlFilter: '||old.example^', resourceTypes: ['main_frame'] },
+      },
+    ];
+
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => [...dnrRules]),
+      updateDynamicRules: vi.fn(async ({ removeRuleIds = [], addRules = [] }) => {
+        const removeSet = new Set(removeRuleIds);
+        const remaining = dnrRules.filter((r) => !removeSet.has(r.id));
+        dnrRules.length = 0;
+        dnrRules.push(...remaining, ...addRules);
+      }),
+    };
+
+    const tabsApi: TabsApiLike = {
+      query: vi.fn(async () => [
+        { id: 1, url: 'https://www.espn.com/nba' } as Browser.tabs.Tab,
+        { id: 2, url: 'https://espn.com/scores' } as Browser.tabs.Tab,
+        { id: 3, url: 'https://allowed.example.com/' } as Browser.tabs.Tab,
+      ]),
+      update: vi.fn(async () => undefined),
+    };
+
+    await store.saveBlocklist([
+      {
+        id: 'b1',
+        domain: 'espn.com',
+        matchSubdomains: true,
+        redirectUrl: 'https://en.wikipedia.org/',
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ]);
+    await store.saveDomainExceptions([
+      {
+        id: 'e1',
+        domain: 'espn.com',
+        pathPrefix: '/scores',
+        matchSubdomains: true,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ]);
+
+    const engine = createBlocklistEngine({
+      store,
+      dnrApi,
+      tabsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+    });
+
+    await engine.syncRules();
+
+    // Unmanaged rule 42 preserved; stale rule 10000 replaced
+    expect(dnrRules.some((r) => r.id === 42)).toBe(true);
+    expect(dnrRules.some((r) => r.id === DNR_DOMAIN_EXCEPTION_ID_START)).toBe(true);
+    expect(dnrRules.some((r) => r.id === DNR_CUSTOM_BLOCK_ID_START)).toBe(true);
+
+    // Only tab 1 redirected (tab 2 exempted by /scores, tab 3 unrelated)
+    expect(tabsApi.update).toHaveBeenCalledTimes(1);
+    expect(tabsApi.update).toHaveBeenCalledWith(1, {
+      url: 'https://en.wikipedia.org/',
+    });
+
+    // handleTabUpdated also enforces SPA navigations
+    const didRedirect = await engine.handleTabUpdated(5, {
+      url: 'https://m.espn.com/nfl',
+    });
+    expect(didRedirect).toBe(true);
+    expect(tabsApi.update).toHaveBeenCalledWith(5, {
+      url: 'https://en.wikipedia.org/',
+    });
+
+    // Pausing removes all managed DNR rules cleanly
+    await store.setPaused(true);
+    await engine.syncRules();
+    expect(dnrRules.map((r) => r.id)).toEqual([42]);
+  });
+
+  it('assigns higher DNR priority to specific path/exact block rules than broad rules and skips non-navigation tab updates', async () => {
+    const blocklist: CustomBlockEntry[] = [
+      {
+        id: 'broad',
+        domain: 'espn.com',
+        matchSubdomains: true,
+        redirectUrl: 'https://en.wikipedia.org/',
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+      {
+        id: 'exact',
+        domain: 'espn.com',
+        matchSubdomains: false,
+        redirectUrl: 'https://docs.example.com/',
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+      {
+        id: 'path',
+        domain: 'espn.com',
+        pathPrefix: '/fantasy',
+        matchSubdomains: true,
+        redirectUrl: 'https://calendar.google.com/',
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ];
+    const rules = buildDnrRules(blocklist, [], false);
+    const broadRule = rules.find((r) => r.id === DNR_CUSTOM_BLOCK_ID_START)!;
+    const exactRule = rules.find((r) => r.id === DNR_CUSTOM_BLOCK_ID_START + 1)!;
+    const pathRule = rules.find((r) => r.id === DNR_CUSTOM_BLOCK_ID_START + 2)!;
+
+    expect(pathRule.priority).toBeGreaterThan(exactRule.priority ?? 0);
+    expect(exactRule.priority).toBeGreaterThan(broadRule.priority ?? 0);
+    expect(pathRule.priority).toBeLessThan(DNR_PRIORITY_DOMAIN_EXCEPTION);
+
+    await store.saveBlocklist(blocklist);
+    const getSettingsSpy = vi.spyOn(store, 'getSettings');
+    const tabsApi: TabsApiLike = {
+      query: vi.fn(async () => []),
+      update: vi.fn(async () => undefined),
+    };
+    const engine = createBlocklistEngine({
+      store,
+      dnrApi: null,
+      tabsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+    });
+
+    const beforeCalls = getSettingsSpy.mock.calls.length;
+    // Non-navigation updates (complete / title change with tab.url) must not read storage or redirect
+    expect(
+      await engine.handleTabUpdated(9, { status: 'complete' }, {
+        id: 9,
+        url: 'https://espn.com/nba',
+      } as Browser.tabs.Tab),
+    ).toBe(false);
+    expect(
+      await engine.handleTabUpdated(9, {}, {
+        id: 9,
+        url: 'https://espn.com/nba',
+      } as Browser.tabs.Tab),
+    ).toBe(false);
+    expect(getSettingsSpy.mock.calls.length).toBe(beforeCalls);
+    expect(tabsApi.update).not.toHaveBeenCalled();
+
+    // Loading status with tab.url still enforces redirects
+    expect(
+      await engine.handleTabUpdated(9, { status: 'loading' }, {
+        id: 9,
+        url: 'https://espn.com/nba',
+      } as Browser.tabs.Tab),
+    ).toBe(true);
+    expect(tabsApi.update).toHaveBeenCalledTimes(1);
+  });
+});

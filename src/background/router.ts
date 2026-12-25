@@ -11,13 +11,21 @@ import type {
   ApiResponse,
   ChallengeMethod,
   ContextProfile,
+  CustomBlockEntry,
+  DomainExceptionEntry,
   EffectiveState,
   GlobalSettings,
   PlatformId,
   RequestType,
 } from '../types/index.ts';
 import type { AnalyticsEngine } from './analytics.ts';
+import type { BlocklistEngine } from './blocklistEngine.ts';
 import { sha256Hex } from '../utils/crypto.ts';
+import {
+  normalizeDomainInput,
+  normalizePathPrefix,
+  validateExternalRedirectUrl,
+} from '../utils/domainMatcher.ts';
 import { findOverlappingSchedule } from '../utils/scheduleOverlap.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
 import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
@@ -55,6 +63,10 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'SAVE_KEYWORDS',
   'SAVE_WHITELIST',
   'SAVE_ZAPPED_ELEMENTS',
+  'SAVE_BLOCKLIST',
+  'TOGGLE_QUICK_BLOCK_DOMAIN',
+  'SAVE_DOMAIN_EXCEPTIONS',
+  'TOGGLE_QUICK_DOMAIN_EXCEPTION',
   'TEST_ZAPPED_SELECTOR',
   'UPDATE_INTENTIONALITY',
   'RESET_ALL_SETTINGS',
@@ -103,6 +115,7 @@ export interface BackgroundRouterDeps {
   analytics: AnalyticsEngine;
   scheduler: FocusScheduler;
   timeTracker: TimeTracker;
+  blocklistEngine?: BlocklistEngine;
   storageArea?: StorageAreaLike;
   now?: () => Date;
   broadcastState?: (effectiveState: EffectiveState) => Promise<void>;
@@ -205,6 +218,54 @@ export function isProfileLoosening(
     }
   }
 
+  return false;
+}
+
+/**
+ * Checks whether updating CustomBlockEntry[] weakens any active restriction
+ * (removing/disabling an enabled block, narrowing subdomains, adding/tightening
+ * a pathPrefix, or changing domain/redirectUrl of an enabled rule).
+ */
+export function isBlocklistLoosening(
+  existing: readonly CustomBlockEntry[],
+  incoming: readonly CustomBlockEntry[],
+): boolean {
+  const nextById = new Map(incoming.map((entry) => [entry.id, entry]));
+  for (const prev of existing) {
+    if (!prev.enabled) continue;
+    const next = nextById.get(prev.id);
+    if (!next || !next.enabled) return true;
+    if (next.domain !== prev.domain) return true;
+    if (prev.matchSubdomains && !next.matchSubdomains) return true;
+    const prevPath = prev.pathPrefix ?? '';
+    const nextPath = next.pathPrefix ?? '';
+    if (!prevPath && nextPath) return true;
+    if (prevPath && nextPath && nextPath !== prevPath) return true;
+    if ((prev.redirectUrl ?? null) !== (next.redirectUrl ?? null)) return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether updating DomainExceptionEntry[] adds or widens any allowlist
+ * override that could bypass an active website block.
+ */
+export function isDomainExceptionsLoosening(
+  existing: readonly DomainExceptionEntry[],
+  incoming: readonly DomainExceptionEntry[],
+): boolean {
+  const prevById = new Map(existing.map((entry) => [entry.id, entry]));
+  for (const next of incoming) {
+    if (!next.enabled) continue;
+    const prev = prevById.get(next.id);
+    if (!prev || !prev.enabled) return true;
+    if (next.domain !== prev.domain) return true;
+    if (!prev.matchSubdomains && next.matchSubdomains) return true;
+    const prevPath = prev.pathPrefix ?? '';
+    const nextPath = next.pathPrefix ?? '';
+    if (prevPath && !nextPath) return true;
+    if (prevPath && nextPath && nextPath !== prevPath) return true;
+  }
   return false;
 }
 
@@ -371,6 +432,7 @@ export function registerBackgroundMessageRouter(
       }
 
       const updated = await deps.store.setPaused(paused);
+      await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: updated };
     }),
@@ -1133,6 +1195,7 @@ export function registerBackgroundMessageRouter(
 
       await deps.scheduler.evaluateSchedules(currentTime);
       await deps.analytics.scheduleMidnightAlarm(currentTime);
+      await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: result.data };
     }),
@@ -1254,6 +1317,330 @@ export function registerBackgroundMessageRouter(
       return { ok: true, data: saved };
     }),
 
+    SAVE_BLOCKLIST: guard('SAVE_BLOCKLIST', async ({ entries }) => {
+      const currentTime = now();
+      const [settings, existing] = await Promise.all([
+        deps.store.getSettings(),
+        deps.store.getBlocklist(),
+      ]);
+
+      const normalized: CustomBlockEntry[] = [];
+      const seenIds = new Set<string>();
+      for (const entry of entries) {
+        if (seenIds.has(entry.id)) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: 'Duplicate rule id in payload.',
+          };
+        }
+        seenIds.add(entry.id);
+        const domainResult = normalizeDomainInput(entry.domain);
+        if (!domainResult.ok) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: domainResult.error,
+          };
+        }
+        let redirectUrl: string | null = null;
+        if (entry.redirectUrl) {
+          const redirectResult = validateExternalRedirectUrl(entry.redirectUrl);
+          if (!redirectResult.ok) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: redirectResult.error,
+            };
+          }
+          redirectUrl = redirectResult.url;
+        }
+        const normalizedPath = entry.pathPrefix
+          ? normalizePathPrefix(entry.pathPrefix)
+          : domainResult.pathPrefix;
+        const { pathPrefix: _ignoredPath, ...rest } = entry;
+        normalized.push({
+          ...rest,
+          domain: domainResult.domain,
+          ...(normalizedPath ? { pathPrefix: normalizedPath } : {}),
+          redirectUrl,
+        });
+      }
+
+      if (
+        isBlocklistLoosening(existing, normalized) &&
+        isSettingsLocked(settings, currentTime.getTime())
+      ) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message:
+            'Unlock Friction Lock before removing, disabling, or weakening blocked websites.',
+        };
+      }
+
+      const saved = await deps.store.saveBlocklist(normalized);
+      await deps.blocklistEngine?.syncRules();
+      await publishCurrentState();
+      return { ok: true, data: saved };
+    }),
+
+    TOGGLE_QUICK_BLOCK_DOMAIN: guard(
+      'TOGGLE_QUICK_BLOCK_DOMAIN',
+      async ({ domain, blocked, pathPrefix, redirectUrl, label }) => {
+        const currentTime = now();
+        const domainResult = normalizeDomainInput(domain);
+        if (!domainResult.ok) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: domainResult.error,
+          };
+        }
+        const resolvedPath = pathPrefix
+          ? normalizePathPrefix(pathPrefix)
+          : domainResult.pathPrefix;
+
+        let validatedRedirect: string | null = null;
+        if (redirectUrl) {
+          const redirectResult = validateExternalRedirectUrl(redirectUrl);
+          if (!redirectResult.ok) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: redirectResult.error,
+            };
+          }
+          validatedRedirect = redirectResult.url;
+        }
+
+        const [settings, existing] = await Promise.all([
+          deps.store.getSettings(),
+          deps.store.getBlocklist(),
+        ]);
+
+        if (!blocked) {
+          const hasMatchingEnabled = existing.some(
+            (entry) =>
+              entry.enabled &&
+              entry.domain === domainResult.domain &&
+              (entry.pathPrefix ?? undefined) === (resolvedPath ?? undefined),
+          );
+          if (
+            hasMatchingEnabled &&
+            isSettingsLocked(settings, currentTime.getTime())
+          ) {
+            return {
+              ok: false,
+              error: 'LOCKED_BY_FRICTION',
+              message: 'Unlock Friction Lock before unblocking this website.',
+            };
+          }
+
+          const next = existing.filter(
+            (entry) =>
+              !(
+                entry.domain === domainResult.domain &&
+                (entry.pathPrefix ?? undefined) === (resolvedPath ?? undefined)
+              ),
+          );
+          const saved = await deps.store.saveBlocklist(next);
+          await deps.blocklistEngine?.syncRules();
+          await publishCurrentState();
+          return { ok: true, data: { blocked: false, entries: saved } };
+        }
+
+        const existingIndex = existing.findIndex(
+          (entry) =>
+            entry.domain === domainResult.domain &&
+            (entry.pathPrefix ?? undefined) === (resolvedPath ?? undefined),
+        );
+        let next: CustomBlockEntry[];
+        if (existingIndex >= 0) {
+          const prev = existing[existingIndex]!;
+          if (
+            prev.enabled &&
+            redirectUrl !== undefined &&
+            (prev.redirectUrl ?? null) !== validatedRedirect &&
+            isSettingsLocked(settings, currentTime.getTime())
+          ) {
+            return {
+              ok: false,
+              error: 'LOCKED_BY_FRICTION',
+              message:
+                'Unlock Friction Lock before changing the redirect URL of an active block.',
+            };
+          }
+          next = existing.map((entry, idx) =>
+            idx === existingIndex
+              ? {
+                  ...prev,
+                  enabled: true,
+                  redirectUrl:
+                    redirectUrl !== undefined
+                      ? validatedRedirect
+                      : prev.redirectUrl,
+                  label: label ?? prev.label,
+                }
+              : entry,
+          );
+        } else {
+          const added: CustomBlockEntry = {
+            id: crypto.randomUUID(),
+            domain: domainResult.domain,
+            ...(resolvedPath ? { pathPrefix: resolvedPath } : {}),
+            matchSubdomains: true,
+            redirectUrl: validatedRedirect,
+            ...(label?.trim() ? { label: label.trim() } : {}),
+            enabled: true,
+            createdAt: currentTime.toISOString(),
+          };
+          next = [...existing, added];
+        }
+
+        const saved = await deps.store.saveBlocklist(next);
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: { blocked: true, entries: saved } };
+      },
+    ),
+
+    SAVE_DOMAIN_EXCEPTIONS: guard(
+      'SAVE_DOMAIN_EXCEPTIONS',
+      async ({ entries }) => {
+        const currentTime = now();
+        const [settings, existing] = await Promise.all([
+          deps.store.getSettings(),
+          deps.store.getDomainExceptions(),
+        ]);
+
+        const normalized: DomainExceptionEntry[] = [];
+        const seenIds = new Set<string>();
+        for (const entry of entries) {
+          if (seenIds.has(entry.id)) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: 'Duplicate rule id in payload.',
+            };
+          }
+          seenIds.add(entry.id);
+          const domainResult = normalizeDomainInput(entry.domain);
+          if (!domainResult.ok) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: domainResult.error,
+            };
+          }
+          const normalizedPath = entry.pathPrefix
+            ? normalizePathPrefix(entry.pathPrefix)
+            : domainResult.pathPrefix;
+          const { pathPrefix: _ignoredPath, ...rest } = entry;
+          normalized.push({
+            ...rest,
+            domain: domainResult.domain,
+            ...(normalizedPath ? { pathPrefix: normalizedPath } : {}),
+          });
+        }
+
+        if (
+          isDomainExceptionsLoosening(existing, normalized) &&
+          isSettingsLocked(settings, currentTime.getTime())
+        ) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before adding or widening website exceptions.',
+          };
+        }
+
+        const saved = await deps.store.saveDomainExceptions(normalized);
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: saved };
+      },
+    ),
+
+    TOGGLE_QUICK_DOMAIN_EXCEPTION: guard(
+      'TOGGLE_QUICK_DOMAIN_EXCEPTION',
+      async ({ domain, exempted, pathPrefix, label }) => {
+        const currentTime = now();
+        const domainResult = normalizeDomainInput(domain);
+        if (!domainResult.ok) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: domainResult.error,
+          };
+        }
+        const resolvedPath = pathPrefix
+          ? normalizePathPrefix(pathPrefix)
+          : domainResult.pathPrefix;
+
+        const [settings, existing] = await Promise.all([
+          deps.store.getSettings(),
+          deps.store.getDomainExceptions(),
+        ]);
+
+        if (exempted) {
+          if (isSettingsLocked(settings, currentTime.getTime())) {
+            return {
+              ok: false,
+              error: 'LOCKED_BY_FRICTION',
+              message: 'Unlock Friction Lock before adding website exceptions.',
+            };
+          }
+
+          const existingIndex = existing.findIndex(
+            (entry) =>
+              entry.domain === domainResult.domain &&
+              (entry.pathPrefix ?? undefined) === (resolvedPath ?? undefined),
+          );
+          let next: DomainExceptionEntry[];
+          if (existingIndex >= 0) {
+            const prev = existing[existingIndex]!;
+            next = existing.map((entry, idx) =>
+              idx === existingIndex
+                ? { ...prev, enabled: true, label: label ?? prev.label }
+                : entry,
+            );
+          } else {
+            next = [
+              ...existing,
+              {
+                id: crypto.randomUUID(),
+                domain: domainResult.domain,
+                ...(resolvedPath ? { pathPrefix: resolvedPath } : {}),
+                matchSubdomains: true,
+                ...(label?.trim() ? { label: label.trim() } : {}),
+                enabled: true,
+                createdAt: currentTime.toISOString(),
+              },
+            ];
+          }
+
+          const saved = await deps.store.saveDomainExceptions(next);
+          await deps.blocklistEngine?.syncRules();
+          await publishCurrentState();
+          return { ok: true, data: { exempted: true, entries: saved } };
+        }
+
+        const next = existing.filter(
+          (entry) =>
+            !(
+              entry.domain === domainResult.domain &&
+              (entry.pathPrefix ?? undefined) === (resolvedPath ?? undefined)
+            ),
+        );
+        const saved = await deps.store.saveDomainExceptions(next);
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: { exempted: false, entries: saved } };
+      },
+    ),
+
     TEST_ZAPPED_SELECTOR: guard(
       'TEST_ZAPPED_SELECTOR',
       async ({ platform, hostname, cssSelector }) => {
@@ -1366,6 +1753,7 @@ export function registerBackgroundMessageRouter(
       await deps.timeTracker.resetMidnight(currentTime);
       await deps.scheduler.evaluateSchedules(currentTime);
       await deps.analytics.scheduleMidnightAlarm(currentTime);
+      await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: resetSettings };
     }),

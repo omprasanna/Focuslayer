@@ -5,6 +5,7 @@ import {
   ALARM_SCHEDULE_BOUNDARY,
   ALARM_TIME_TRACKER,
   createAnalyticsEngine,
+  createBlocklistEngine,
   createFocusScheduler,
   createTimeTracker,
   registerBackgroundMessageRouter,
@@ -20,6 +21,7 @@ function runSafely(label: string, task: () => Promise<unknown>): void {
 
 export default defineBackground(() => {
   const analytics = createAnalyticsEngine({ store: storageStore });
+  const blocklistEngine = createBlocklistEngine({ store: storageStore });
   const timeTracker = createTimeTracker({ store: storageStore });
   const scheduler = createFocusScheduler({ store: storageStore });
 
@@ -27,6 +29,7 @@ export default defineBackground(() => {
     const now = new Date();
     await storageStore.initializeStorage(now);
     const results = await Promise.allSettled([
+      blocklistEngine.syncRules(),
       timeTracker.ensureAlarm(),
       timeTracker.syncFromBrowserState(now),
       scheduler.evaluateSchedules(now),
@@ -45,6 +48,7 @@ export default defineBackground(() => {
     analytics,
     scheduler,
     timeTracker,
+    blocklistEngine,
   });
 
   browser.runtime.onInstalled.addListener(() => {
@@ -95,6 +99,9 @@ export default defineBackground(() => {
   });
 
   browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    runSafely('blocklist.onUpdated', () =>
+      blocklistEngine.handleTabUpdated(tabId, changeInfo, tab),
+    );
     runSafely('tabs.onUpdated', () =>
       timeTracker.handleTabUpdated(tabId, changeInfo, tab),
     );

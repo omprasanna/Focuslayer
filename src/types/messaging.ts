@@ -3,6 +3,8 @@ import {
   AppModeSchema,
   ContentTypeSchema,
   ContextProfileSchema,
+  CustomBlockEntrySchema,
+  DomainExceptionEntrySchema,
   EffectiveStateSchema,
   FocusScheduleSchema,
   FrictionLockConfigSchema,
@@ -13,7 +15,9 @@ import {
   ZappedElementSchema,
   type AppMode,
   type ContextProfile,
+  type CustomBlockEntry,
   type DailySiteLimit,
+  type DomainExceptionEntry,
   type EffectiveState,
   type FocusLayerExportV1,
   type FocusSchedule,
@@ -128,6 +132,25 @@ export const RequestPayloadSchemas = {
   SAVE_ZAPPED_ELEMENTS: z.object({
     entries: z.array(ZappedElementSchema),
   }),
+  SAVE_BLOCKLIST: z.object({
+    entries: z.array(CustomBlockEntrySchema),
+  }),
+  TOGGLE_QUICK_BLOCK_DOMAIN: z.object({
+    domain: z.string().min(1),
+    blocked: z.boolean(),
+    pathPrefix: z.string().optional(),
+    redirectUrl: z.string().nullable().optional(),
+    label: z.string().max(100).optional(),
+  }),
+  SAVE_DOMAIN_EXCEPTIONS: z.object({
+    entries: z.array(DomainExceptionEntrySchema),
+  }),
+  TOGGLE_QUICK_DOMAIN_EXCEPTION: z.object({
+    domain: z.string().min(1),
+    exempted: z.boolean(),
+    pathPrefix: z.string().optional(),
+    label: z.string().max(100).optional(),
+  }),
   TEST_ZAPPED_SELECTOR: z.object({
     platform: PlatformIdSchema,
     hostname: z.string().min(1),
@@ -211,6 +234,21 @@ export interface RequestPayloadMap {
     label: string;
   };
   SAVE_ZAPPED_ELEMENTS: { entries: ZappedElement[] };
+  SAVE_BLOCKLIST: { entries: CustomBlockEntry[] };
+  TOGGLE_QUICK_BLOCK_DOMAIN: {
+    domain: string;
+    blocked: boolean;
+    pathPrefix?: string;
+    redirectUrl?: string | null;
+    label?: string;
+  };
+  SAVE_DOMAIN_EXCEPTIONS: { entries: DomainExceptionEntry[] };
+  TOGGLE_QUICK_DOMAIN_EXCEPTION: {
+    domain: string;
+    exempted: boolean;
+    pathPrefix?: string;
+    label?: string;
+  };
   TEST_ZAPPED_SELECTOR: {
     platform: PlatformId;
     hostname: string;
@@ -260,6 +298,13 @@ export interface RequestResponseMap {
   SAVE_WHITELIST: WhitelistEntry[];
   SAVE_ZAPPED_ELEMENT: ZappedElement;
   SAVE_ZAPPED_ELEMENTS: ZappedElement[];
+  SAVE_BLOCKLIST: CustomBlockEntry[];
+  TOGGLE_QUICK_BLOCK_DOMAIN: { blocked: boolean; entries: CustomBlockEntry[] };
+  SAVE_DOMAIN_EXCEPTIONS: DomainExceptionEntry[];
+  TOGGLE_QUICK_DOMAIN_EXCEPTION: {
+    exempted: boolean;
+    entries: DomainExceptionEntry[];
+  };
   TEST_ZAPPED_SELECTOR: {
     valid: boolean;
     openTabsCount: number;

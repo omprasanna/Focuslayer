@@ -1,0 +1,322 @@
+import type { CustomBlockEntry, DomainExceptionEntry } from '../types/index.ts';
+
+const FORBIDDEN_SCHEMES = [
+  'chrome:',
+  'chrome-extension:',
+  'moz-extension:',
+  'edge:',
+  'about:',
+  'javascript:',
+  'data:',
+  'file:',
+  'view-source:',
+  'blob:',
+];
+
+const HOSTNAME_PATTERN =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+export type NormalizeDomainResult =
+  | { ok: true; domain: string; pathPrefix?: string }
+  | { ok: false; error: string };
+
+export type ValidateRedirectUrlResult =
+  | { ok: true; url: string }
+  | { ok: false; error: string };
+
+export type CustomBlockEvaluation =
+  | { blocked: false; exemptedBy?: DomainExceptionEntry }
+  | {
+      blocked: true;
+      entry: CustomBlockEntry;
+      effectiveRedirectUrl: string | null;
+    };
+
+export function normalizePathPrefix(rawPath: string): string | undefined {
+  const cleaned = rawPath.split(/[?#]/)[0]?.trim() ?? '';
+  if (!cleaned || cleaned === '/') return undefined;
+  const withSlash = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+  if (withSlash.startsWith('//')) return undefined;
+  const trimmed = withSlash.replace(/\/+$/, '');
+  return trimmed.length > 0 ? trimmed.toLowerCase() : undefined;
+}
+
+/**
+ * Normalizes a user-supplied domain, wildcard (`*.example.com`), `www.`
+ * variant, or full `http(s)` URL into a canonical lowercase domain and
+ * optional path prefix.
+ */
+export function normalizeDomainInput(raw: string): NormalizeDomainResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Enter a domain or URL (e.g. espn.com).' };
+  }
+
+  const lower = trimmed.toLowerCase();
+  for (const scheme of FORBIDDEN_SCHEMES) {
+    if (lower.startsWith(scheme)) {
+      return {
+        ok: false,
+        error: `Unsupported URL scheme "${scheme}". Use a web domain or http(s) URL.`,
+      };
+    }
+  }
+
+  if (lower.startsWith('//')) {
+    return {
+      ok: false,
+      error: 'Protocol-relative URLs are not allowed. Enter a domain like espn.com.',
+    };
+  }
+
+  if (/\s/.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'Domain must not contain spaces.',
+    };
+  }
+
+  const hasHttpScheme = /^https?:\/\//i.test(trimmed);
+  let hostname = '';
+  let pathPrefix: string | undefined;
+
+  if (hasHttpScheme) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return { ok: false, error: 'Invalid URL format.' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'Only http:// and https:// URLs are supported.' };
+    }
+    hostname = parsed.hostname.toLowerCase();
+    pathPrefix = normalizePathPrefix(parsed.pathname);
+  } else {
+    const withoutWildcard = trimmed.replace(/^\*\./, '');
+    const slashIndex = withoutWildcard.indexOf('/');
+    const queryIndex = withoutWildcard.indexOf('?');
+    const hashIndex = withoutWildcard.indexOf('#');
+    const indices = [slashIndex, queryIndex, hashIndex].filter((i) => i >= 0);
+    const splitAt = indices.length > 0 ? Math.min(...indices) : -1;
+
+    if (splitAt >= 0) {
+      hostname = withoutWildcard.slice(0, splitAt).toLowerCase();
+      const remainder = withoutWildcard.slice(splitAt);
+      if (remainder.startsWith('/')) {
+        pathPrefix = normalizePathPrefix(remainder);
+      }
+    } else {
+      hostname = withoutWildcard.toLowerCase();
+    }
+
+    // Strip optional port suffix when bare host:port was entered
+    hostname = hostname.replace(/:\d+$/, '');
+  }
+
+  hostname = hostname.replace(/\.+$/, '').replace(/^www\./, '');
+
+  if (!HOSTNAME_PATTERN.test(hostname)) {
+    return {
+      ok: false,
+      error: `"${trimmed}" is not a valid domain (example: espn.com or news.ycombinator.com).`,
+    };
+  }
+
+  return pathPrefix
+    ? { ok: true, domain: hostname, pathPrefix }
+    : { ok: true, domain: hostname };
+}
+
+/**
+ * Validates an arbitrary external redirect destination. Accepts only
+ * well-formed `http://` or `https://` URLs.
+ */
+export function validateExternalRedirectUrl(
+  raw: string,
+): ValidateRedirectUrlResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Enter an http:// or https:// redirect URL.' };
+  }
+
+  if (trimmed.startsWith('//')) {
+    return {
+      ok: false,
+      error: 'Protocol-relative redirect URLs are not allowed. Use https://...',
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      ok: false,
+      error: 'Redirect URL must be a valid URL starting with https:// or http://.',
+    };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return {
+      ok: false,
+      error: 'Redirect URL must start with https:// or http://.',
+    };
+  }
+
+  if (!parsed.hostname || !parsed.hostname.includes('.')) {
+    return {
+      ok: false,
+      error: 'Redirect URL must include a valid domain name.',
+    };
+  }
+
+  return { ok: true, url: parsed.href };
+}
+
+/**
+ * Extracts a lowercase hostname (stripping leading `www.`) from an `http:` or
+ * `https:` URL. Returns `null` for non-web or invalid URLs.
+ */
+export function extractRegistrableHost(
+  urlStr: string | null | undefined,
+): string | null {
+  if (!urlStr) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  const host = parsed.hostname.trim().toLowerCase().replace(/\.+$/, '').replace(/^www\./, '');
+  return host.length > 0 ? host : null;
+}
+
+/**
+ * Checks whether an `http:`/`https:` URL matches a domain rule.
+ */
+export function matchesDomainRule(
+  urlStr: string,
+  rule: {
+    domain: string;
+    matchSubdomains: boolean;
+    pathPrefix?: string;
+  },
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+
+  const host = parsed.hostname.trim().toLowerCase().replace(/\.+$/, '').replace(/^www\./, '');
+  const ruleDomain = rule.domain.trim().toLowerCase().replace(/\.+$/, '').replace(/^www\./, '');
+  if (!host || !ruleDomain) return false;
+
+  const hostMatches = rule.matchSubdomains
+    ? host === ruleDomain || host.endsWith(`.${ruleDomain}`)
+    : host === ruleDomain;
+
+  if (!hostMatches) return false;
+
+  if (rule.pathPrefix) {
+    const normalizedPrefix = normalizePathPrefix(rule.pathPrefix);
+    if (normalizedPrefix) {
+      const pathname = parsed.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+      if (
+        pathname !== normalizedPrefix &&
+        !pathname.startsWith(`${normalizedPrefix}/`)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function ruleSpecificityScore(entry: CustomBlockEntry): number {
+  let score = 0;
+  if (entry.pathPrefix) {
+    score += 1000 + entry.pathPrefix.length;
+  }
+  if (!entry.matchSubdomains) {
+    score += 100;
+  }
+  score += entry.domain.length;
+  return score;
+}
+
+function findMatchingBlockEntry(
+  urlStr: string,
+  blocklist: readonly CustomBlockEntry[],
+): CustomBlockEntry | undefined {
+  const matches = blocklist.filter(
+    (entry) => entry.enabled && matchesDomainRule(urlStr, entry),
+  );
+  if (matches.length === 0) return undefined;
+  matches.sort((a, b) => ruleSpecificityScore(b) - ruleSpecificityScore(a));
+  return matches[0];
+}
+
+/**
+ * Evaluates whether a URL is blocked by the custom blocklist after applying
+ * enabled domain exceptions and redirect loop protection.
+ */
+export function evaluateCustomBlockForUrl(
+  urlStr: string,
+  blocklist: readonly CustomBlockEntry[],
+  exceptions: readonly DomainExceptionEntry[],
+  isPaused: boolean = false,
+): CustomBlockEvaluation {
+  if (isPaused) {
+    return { blocked: false };
+  }
+
+  const host = extractRegistrableHost(urlStr);
+  if (!host) {
+    return { blocked: false };
+  }
+
+  const exemptedBy = exceptions.find(
+    (entry) => entry.enabled && matchesDomainRule(urlStr, entry),
+  );
+  if (exemptedBy) {
+    return { blocked: false, exemptedBy };
+  }
+
+  const matched = findMatchingBlockEntry(urlStr, blocklist);
+  if (!matched) {
+    return { blocked: false };
+  }
+
+  let effectiveRedirectUrl: string | null = null;
+  if (matched.redirectUrl) {
+    const validated = validateExternalRedirectUrl(matched.redirectUrl);
+    if (validated.ok) {
+      const targetUrl = validated.url;
+      // Loop guard: never redirect to a URL that is exempted-false and still blocked
+      const targetExempted = exceptions.some(
+        (entry) => entry.enabled && matchesDomainRule(targetUrl, entry),
+      );
+      const targetBlocked =
+        !targetExempted && findMatchingBlockEntry(targetUrl, blocklist) !== undefined;
+      if (!targetBlocked) {
+        effectiveRedirectUrl = targetUrl;
+      }
+    }
+  }
+
+  return {
+    blocked: true,
+    entry: matched,
+    effectiveRedirectUrl,
+  };
+}

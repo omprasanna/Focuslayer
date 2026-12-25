@@ -1,0 +1,235 @@
+import { useEffect, useState } from 'react';
+import { ArrowLeft, Lock, ShieldBan, Settings, X } from 'lucide-react';
+import { browser } from 'wxt/browser';
+import { storageStore } from '../../src/storage/store.ts';
+
+interface BlockedPageInfo {
+  domain: string;
+  pathPrefix: string | null;
+  label: string | null;
+  reason: string;
+  ruleId: string | null;
+}
+
+function readBlockedParams(): BlockedPageInfo {
+  const params = new URLSearchParams(
+    typeof window !== 'undefined' ? window.location.search : '',
+  );
+  const rawDomain = (params.get('domain') ?? '').trim();
+  const rawPath = (params.get('path') ?? '').trim();
+  const rawLabel = (params.get('label') ?? '').trim();
+  return {
+    domain: rawDomain || 'This website',
+    pathPrefix: rawPath || null,
+    label: rawLabel || null,
+    reason: params.get('reason') ?? 'blocklist',
+    ruleId: params.get('ruleId'),
+  };
+}
+
+export function BlockedApp() {
+  const [info] = useState<BlockedPageInfo>(() => readBlockedParams());
+  const [isFrictionLocked, setIsFrictionLocked] = useState(false);
+  const [ruleLabel, setRuleLabel] = useState<string | null>(info.label);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const state = await storageStore.getEffectiveState();
+        if (cancelled) return;
+        setIsFrictionLocked(state.isFrictionLocked);
+        if (info.ruleId && state.blocklist) {
+          const matched = state.blocklist.find((e) => e.id === info.ruleId);
+          if (matched?.label) {
+            setRuleLabel(matched.label);
+          }
+        }
+      } catch {
+        // Keep URL-parsed fallback metadata if storage is unavailable.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [info.ruleId]);
+
+  const handleCloseTab = async () => {
+    try {
+      const tab = await browser.tabs.getCurrent();
+      if (typeof tab?.id === 'number') {
+        await browser.tabs.remove(tab.id);
+        return;
+      }
+    } catch {
+      // Fallback to window.close() if tabs API is unavailable.
+    }
+    try {
+      window.close();
+    } catch {
+      // Ignore if window cannot be closed programmatically.
+    }
+  };
+
+  const handleGoBack = () => {
+    if (window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+    try {
+      window.close();
+    } catch {
+      // Ignore if window cannot be closed programmatically.
+    }
+  };
+
+  const handleManageBlocklist = async () => {
+    try {
+      const base = browser.runtime.getURL('/options.html');
+      await browser.tabs.create({ url: `${base}#blocklist` });
+    } catch {
+      try {
+        window.location.assign('/options.html#blocklist');
+      } catch {
+        // Ignore in non-browser environments.
+      }
+    }
+  };
+
+  const displayTarget = info.pathPrefix
+    ? `${info.domain}${info.pathPrefix}`
+    : info.domain;
+
+  return (
+    <main
+      className="flex min-h-screen items-center justify-center p-6"
+      style={{
+        backgroundColor: 'var(--fl-bg)',
+        color: 'var(--fl-text)',
+      }}
+    >
+      <section
+        aria-labelledby="fl-blocked-heading"
+        className="w-full max-w-md rounded-xl border p-6 shadow-sm"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="mb-4 flex items-center gap-3">
+          <div
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border"
+            style={{
+              backgroundColor: 'var(--fl-danger-subtle)',
+              borderColor: 'var(--fl-danger-border)',
+              color: 'var(--fl-danger)',
+            }}
+          >
+            <ShieldBan className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <h1
+              id="fl-blocked-heading"
+              className="text-lg font-semibold tracking-tight"
+            >
+              Website Blocked
+            </h1>
+            <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
+              FocusLayer · Custom Blocklist
+            </p>
+          </div>
+        </div>
+
+        {/* Dedicated slot reserved for Feature 2 (Blocked-Page Images) */}
+        <div
+          data-fl-blocked-media-slot="true"
+          className="mb-4 rounded-lg border px-4 py-3"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <span
+            className="inline-block rounded border px-2 py-0.5 font-mono text-xs font-medium"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text)',
+            }}
+          >
+            {displayTarget}
+          </span>
+          {ruleLabel ? (
+            <p
+              className="mt-2 text-xs font-medium"
+              style={{ color: 'var(--fl-text-secondary)' }}
+            >
+              Rule: {ruleLabel}
+            </p>
+          ) : null}
+          <p className="mt-2 text-sm" style={{ color: 'var(--fl-text-muted)' }}>
+            This website is on your FocusLayer Custom Blocklist. Close the tab
+            or head back to stay focused.
+          </p>
+        </div>
+
+        {isFrictionLocked ? (
+          <div
+            className="mb-4 flex items-center gap-2 rounded-md border px-3 py-2 text-xs"
+            style={{
+              backgroundColor: 'var(--fl-warning-subtle)',
+              borderColor: 'var(--fl-warning-border)',
+              color: 'var(--fl-warning)',
+            }}
+          >
+            <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Friction Lock is active. Unlock in Settings to edit rules.</span>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleCloseTab()}
+            className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-4 text-xs font-semibold"
+            style={{
+              backgroundColor: 'var(--fl-segment-active-bg)',
+              color: 'var(--fl-segment-active-text)',
+            }}
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            Close Tab
+          </button>
+          <button
+            type="button"
+            onClick={handleGoBack}
+            className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-3.5 text-xs font-medium"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-secondary)',
+            }}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Go Back
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleManageBlocklist()}
+            className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-3.5 text-xs font-medium"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-secondary)',
+            }}
+          >
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            Manage Blocklist
+          </button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+export default BlockedApp;

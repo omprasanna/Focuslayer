@@ -951,4 +951,161 @@ describe('background message router', () => {
       expect(replaceRedirectRes.error).toBe('LOCKED_BY_FRICTION');
     }
   });
+
+  it('enforces Friction Lock on custom blocklist loosening and exceptions while allowing new blocks friction-free', async () => {
+    mountRouter();
+    const pinHash = await sha256Hex('7777');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    // Adding a blocked site while locked is allowed (tightening)
+    const addBlockRes = await sendRequest('TOGGLE_QUICK_BLOCK_DOMAIN', {
+      domain: 'www.espn.com',
+      blocked: true,
+      redirectUrl: 'https://en.wikipedia.org/',
+    });
+    expect(addBlockRes.ok).toBe(true);
+    if (addBlockRes.ok) {
+      expect(addBlockRes.data.blocked).toBe(true);
+      expect(addBlockRes.data.entries[0]?.domain).toBe('espn.com');
+    }
+
+    // Unblocking while locked is rejected
+    const unblockRes = await sendRequest('TOGGLE_QUICK_BLOCK_DOMAIN', {
+      domain: 'espn.com',
+      blocked: false,
+    });
+    expect(unblockRes.ok).toBe(false);
+    if (!unblockRes.ok) {
+      expect(unblockRes.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Adding a domain exception while locked is rejected
+    const addExRes = await sendRequest('TOGGLE_QUICK_DOMAIN_EXCEPTION', {
+      domain: 'espn.com',
+      exempted: true,
+      pathPrefix: '/scores',
+    });
+    expect(addExRes.ok).toBe(false);
+    if (!addExRes.ok) {
+      expect(addExRes.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Unlock via valid PIN -> unblocking and adding exception succeed
+    const unlockRes = await sendRequest('VERIFY_FRICTION_UNLOCK', {
+      method: 'PIN',
+      value: '7777',
+    });
+    expect(unlockRes.ok).toBe(true);
+
+    const addExAfterUnlock = await sendRequest('TOGGLE_QUICK_DOMAIN_EXCEPTION', {
+      domain: 'espn.com',
+      exempted: true,
+      pathPrefix: '/scores',
+    });
+    expect(addExAfterUnlock.ok).toBe(true);
+
+    const unblockAfterUnlock = await sendRequest('TOGGLE_QUICK_BLOCK_DOMAIN', {
+      domain: 'espn.com',
+      blocked: false,
+    });
+    expect(unblockAfterUnlock.ok).toBe(true);
+  });
+
+  it('normalizes pathPrefix, rejects duplicate IDs, locks redirect edits via quick toggle, and unblocks by pathPrefix', async () => {
+    mountRouter();
+
+    // Normalizes pathPrefix ("/Scores/" -> "/scores")
+    const saveRes = await sendRequest('SAVE_BLOCKLIST', {
+      entries: [
+        {
+          id: 'blk-path',
+          domain: 'WWW.ESPN.COM',
+          pathPrefix: '/Scores/',
+          matchSubdomains: true,
+          redirectUrl: null,
+          enabled: true,
+          createdAt: fixedNow.toISOString(),
+        },
+      ],
+    });
+    expect(saveRes.ok).toBe(true);
+    if (saveRes.ok) {
+      expect(saveRes.data[0]?.domain).toBe('espn.com');
+      expect(saveRes.data[0]?.pathPrefix).toBe('/scores');
+    }
+
+    // Rejects duplicate IDs in SAVE_BLOCKLIST
+    const dupRes = await sendRequest('SAVE_BLOCKLIST', {
+      entries: [
+        {
+          id: 'dup-id',
+          domain: 'a.example.com',
+          matchSubdomains: true,
+          redirectUrl: null,
+          enabled: true,
+          createdAt: fixedNow.toISOString(),
+        },
+        {
+          id: 'dup-id',
+          domain: 'b.example.com',
+          matchSubdomains: true,
+          redirectUrl: null,
+          enabled: true,
+          createdAt: fixedNow.toISOString(),
+        },
+      ],
+    });
+    expect(dupRes.ok).toBe(false);
+    if (!dupRes.ok) {
+      expect(dupRes.error).toBe('INVALID_PAYLOAD');
+    }
+
+    // Lock active -> changing redirectUrl of active rule via TOGGLE_QUICK_BLOCK_DOMAIN is blocked
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash: await sha256Hex('7777'),
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+    const redirectEditLocked = await sendRequest('TOGGLE_QUICK_BLOCK_DOMAIN', {
+      domain: 'espn.com',
+      pathPrefix: '/scores',
+      blocked: true,
+      redirectUrl: 'https://en.wikipedia.org/',
+    });
+    expect(redirectEditLocked.ok).toBe(false);
+    if (!redirectEditLocked.ok) {
+      expect(redirectEditLocked.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Unlock and unblock specifically by pathPrefix
+    expect(
+      (
+        await sendRequest('VERIFY_FRICTION_UNLOCK', {
+          method: 'PIN',
+          value: '7777',
+        })
+      ).ok,
+    ).toBe(true);
+    const unblockPathRes = await sendRequest('TOGGLE_QUICK_BLOCK_DOMAIN', {
+      domain: 'espn.com',
+      pathPrefix: '/Scores/',
+      blocked: false,
+    });
+    expect(unblockPathRes.ok).toBe(true);
+    expect(await store.getBlocklist()).toHaveLength(0);
+  });
 });

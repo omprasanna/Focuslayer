@@ -1,7 +1,9 @@
 import type {
   AnalyticsMap,
   ContextProfile,
+  CustomBlockEntry,
   DailySiteLimitsMap,
+  DomainExceptionEntry,
   FocusSchedule,
   GlobalSettings,
   KeywordFilter,
@@ -20,6 +22,8 @@ export const STORAGE_KEYS = {
   KEYWORDS: 'fl:keywords',
   WHITELIST: 'fl:whitelist',
   ZAPPED: 'fl:zapped',
+  BLOCKLIST: 'fl:blocklist',
+  DOMAIN_EXCEPTIONS: 'fl:domain_exceptions',
   ANALYTICS: 'fl:analytics',
 } as const;
 
@@ -33,6 +37,8 @@ export interface StorageSchemaMap {
   [STORAGE_KEYS.KEYWORDS]: KeywordFilter[];
   [STORAGE_KEYS.WHITELIST]: WhitelistEntry[];
   [STORAGE_KEYS.ZAPPED]: ZappedElement[];
+  [STORAGE_KEYS.BLOCKLIST]: CustomBlockEntry[];
+  [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: DomainExceptionEntry[];
   [STORAGE_KEYS.ANALYTICS]: AnalyticsMap;
 }
 

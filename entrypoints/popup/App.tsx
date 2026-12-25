@@ -8,6 +8,7 @@ import {
   Layers,
   Lock,
   Settings,
+  ShieldBan,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -38,6 +39,10 @@ import {
   type GlobalSettings,
   type PlatformId,
 } from '../../src/types/index.ts';
+import {
+  evaluateCustomBlockForUrl,
+  extractRegistrableHost,
+} from '../../src/utils/domainMatcher.ts';
 import { Switch } from './components/Switch.tsx';
 import {
   PLATFORM_META,
@@ -584,7 +589,79 @@ export function PopupApp({
     }
   };
 
+  const handleQuickBlockDomain = async (
+    domain: string,
+    blocked: boolean,
+    pathPrefix?: string,
+  ) => {
+    setBusyKey('quick-block');
+    setNotice(null);
+    try {
+      const res = await sendRequest('TOGGLE_QUICK_BLOCK_DOMAIN', {
+        domain,
+        blocked,
+        ...(pathPrefix ? { pathPrefix } : {}),
+      });
+      if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          setUnlockModal({
+            open: true,
+            actionLabel: `Unblock ${pathPrefix ? `${domain}${pathPrefix}` : domain}`,
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleQuickBlockDomain(domain, blocked, pathPrefix);
+            },
+          });
+          return;
+        }
+        setNotice({ message: res.message, isFrictionLock: false });
+        return;
+      }
+      await loadSnapshot();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRemoveDomainException = async (
+    domain: string,
+    pathPrefix?: string,
+  ) => {
+    setBusyKey('quick-block');
+    setNotice(null);
+    try {
+      const res = await sendRequest('TOGGLE_QUICK_DOMAIN_EXCEPTION', {
+        domain,
+        ...(pathPrefix ? { pathPrefix } : {}),
+        exempted: false,
+      });
+      if (!res.ok) {
+        setNotice({ message: res.message, isFrictionLock: false });
+        return;
+      }
+      await loadSnapshot();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const isPaused = effectiveState?.isPaused === true;
+  const currentWebHost =
+    activeTab.platform === null ? extractRegistrableHost(activeTab.url) : null;
+  const currentBlockStatus =
+    activeTab.platform === null && activeTab.url && currentWebHost
+      ? evaluateCustomBlockForUrl(
+          activeTab.url,
+          effectiveState?.blocklist ?? [],
+          effectiveState?.domainExceptions ?? [],
+          false,
+        )
+      : null;
+  const isCurrentWebBlocked = currentBlockStatus?.blocked === true;
+  const isCurrentWebExempt =
+    currentBlockStatus !== null &&
+    !currentBlockStatus.blocked &&
+    currentBlockStatus.exemptedBy !== undefined;
   const activeMode = effectiveState?.activeMode ?? 'USER';
   const activePlatformMeta = PLATFORM_META[selectedPlatform];
   const platformRules = effectiveState?.rules[selectedPlatform] ?? {};
@@ -866,6 +943,119 @@ export function PopupApp({
             </select>
           </div>
         </section>
+
+        {/* Optional Quick-Block bar for arbitrary websites */}
+        {activeTab.platform === null && currentWebHost ? (
+          <section
+            aria-label="Current Website Blocklist"
+            className="flex items-center justify-between gap-2 rounded-md border px-3 py-2"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate font-mono text-[12px] font-medium">
+                  {currentWebHost}
+                </span>
+                <span
+                  className="shrink-0 rounded border px-1.5 py-0.5 text-[9.5px] font-medium"
+                  style={
+                    isCurrentWebBlocked
+                      ? {
+                          backgroundColor: 'var(--fl-danger-subtle)',
+                          borderColor: 'var(--fl-danger-border)',
+                          color: 'var(--fl-danger)',
+                        }
+                      : isCurrentWebExempt
+                        ? {
+                            backgroundColor: 'var(--fl-accent-subtle)',
+                            borderColor: 'var(--fl-accent-border)',
+                            color: 'var(--fl-accent)',
+                          }
+                        : {
+                            backgroundColor: 'var(--fl-surface-elevated)',
+                            borderColor: 'var(--fl-border)',
+                            color: 'var(--fl-text-muted)',
+                          }
+                  }
+                >
+                  {isCurrentWebBlocked
+                    ? 'Blocked'
+                    : isCurrentWebExempt
+                      ? 'Exempt'
+                      : 'Active'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void openOptions('blocklist')}
+                className="mt-0.5 cursor-pointer text-[10.5px] underline-offset-2 hover:underline"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Manage blocklist &amp; redirects
+              </button>
+            </div>
+            {isCurrentWebBlocked && currentBlockStatus?.blocked ? (
+              <button
+                type="button"
+                disabled={loading || busyKey === 'quick-block'}
+                onClick={() =>
+                  void handleQuickBlockDomain(
+                    currentBlockStatus.entry.domain,
+                    false,
+                    currentBlockStatus.entry.pathPrefix,
+                  )
+                }
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text-secondary)',
+                }}
+              >
+                <ShieldBan className="h-3 w-3" aria-hidden="true" />
+                Unblock
+              </button>
+            ) : isCurrentWebExempt && currentBlockStatus?.exemptedBy ? (
+              <button
+                type="button"
+                disabled={loading || busyKey === 'quick-block'}
+                onClick={() =>
+                  void handleRemoveDomainException(
+                    currentBlockStatus.exemptedBy!.domain,
+                    currentBlockStatus.exemptedBy!.pathPrefix,
+                  )
+                }
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text-secondary)',
+                }}
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+                Remove Exception
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={loading || busyKey === 'quick-block'}
+                onClick={() => void handleQuickBlockDomain(currentWebHost, true)}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--fl-danger-subtle)',
+                  borderColor: 'var(--fl-danger-border)',
+                  color: 'var(--fl-danger)',
+                }}
+              >
+                <ShieldBan className="h-3 w-3" aria-hidden="true" />
+                Block Site
+              </button>
+            )}
+          </section>
+        ) : null}
 
         {/* 3. Current-Site Quick Toggles (or 7-Platform Switcher on Unsupported Sites) */}
         <section

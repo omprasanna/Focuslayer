@@ -3,6 +3,7 @@ import type { PlatformId, SwitchCategory } from '../../src/types/index.ts';
 export type OptionsTabId =
   | 'controls'
   | 'profiles'
+  | 'blocklist'
   | 'keywords'
   | 'schedules'
   | 'friction'
@@ -21,6 +22,7 @@ export interface OptionsTabDefinition {
 export const OPTIONS_TABS: readonly OptionsTabDefinition[] = [
   { id: 'controls', label: 'Controls (100+)', hash: 'controls' },
   { id: 'profiles', label: 'Profiles & Presets', hash: 'profiles' },
+  { id: 'blocklist', label: 'Blocklist & Redirects', hash: 'blocklist' },
   { id: 'keywords', label: 'Keywords, Whitelist & Zapper', hash: 'keywords' },
   { id: 'schedules', label: 'Schedules & Limits', hash: 'schedules' },
   { id: 'friction', label: 'Friction Locks', hash: 'friction' },
@@ -39,6 +41,11 @@ export function resolveTabFromHash(rawHash: string): {
     case 'profiles':
     case 'presets':
       return { tab: 'profiles' };
+    case 'blocklist':
+    case 'websites':
+    case 'redirects':
+    case 'exceptions':
+      return { tab: 'blocklist' };
     case 'keywords':
       return { tab: 'keywords', subSection: 'all' };
     case 'whitelist':

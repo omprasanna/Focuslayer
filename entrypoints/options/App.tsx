@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Lock,
   Settings,
+  ShieldBan,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -25,6 +26,8 @@ import type {
   AnalyticsMap,
   AppMode,
   ContextProfile,
+  CustomBlockEntry,
+  DomainExceptionEntry,
   EffectiveState,
   FocusLayerExportV1,
   FocusSchedule,
@@ -37,6 +40,7 @@ import type {
   ZappedElement,
 } from '../../src/types/index.ts';
 import { BackupSettingsTab } from './components/BackupSettingsTab.tsx';
+import { BlocklistTab } from './components/BlocklistTab.tsx';
 import { ControlsTab } from './components/ControlsTab.tsx';
 import { FrictionLocksTab } from './components/FrictionLocksTab.tsx';
 import { ProfilesTab } from './components/ProfilesTab.tsx';
@@ -88,6 +92,8 @@ function getTabIcon(id: OptionsTabId) {
       return SlidersHorizontal;
     case 'profiles':
       return LayoutGrid;
+    case 'blocklist':
+      return ShieldBan;
     case 'keywords':
       return Crosshair;
     case 'schedules':
@@ -132,6 +138,10 @@ export function OptionsApp({
   const [keywords, setKeywords] = useState<KeywordFilter[]>([]);
   const [whitelist, setWhitelist] = useState<WhitelistEntry[]>([]);
   const [zapped, setZapped] = useState<ZappedElement[]>([]);
+  const [blocklist, setBlocklist] = useState<CustomBlockEntry[]>([]);
+  const [domainExceptions, setDomainExceptions] = useState<
+    DomainExceptionEntry[]
+  >([]);
   const [analytics, setAnalytics] = useState<AnalyticsMap>({});
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
@@ -169,6 +179,8 @@ export function OptionsApp({
       nextKeywords,
       nextWhitelist,
       nextZapped,
+      nextBlocklist,
+      nextDomainExceptions,
       nextAnalytics,
     ] = await Promise.all([
       storageStore.getSettings(),
@@ -177,6 +189,8 @@ export function OptionsApp({
       storageStore.getKeywords(),
       storageStore.getWhitelist(),
       storageStore.getZappedElements(),
+      storageStore.getBlocklist(),
+      storageStore.getDomainExceptions(),
       storageStore.getAnalytics(),
     ]);
 
@@ -195,6 +209,8 @@ export function OptionsApp({
     setKeywords(nextKeywords);
     setWhitelist(nextWhitelist);
     setZapped(nextZapped);
+    setBlocklist(nextBlocklist);
+    setDomainExceptions(nextDomainExceptions);
     setAnalytics(nextAnalytics);
     setEffectiveState(nextEffective);
 
@@ -222,6 +238,8 @@ export function OptionsApp({
         nextKeywords,
         nextWhitelist,
         nextZapped,
+        nextBlocklist,
+        nextDomainExceptions,
         nextAnalytics,
       });
       setStorageBytes(serialized.length);
@@ -672,6 +690,54 @@ export function OptionsApp({
       return false;
     }
     await loadSnapshot();
+    return true;
+  };
+
+  const handleSaveBlocklist = async (
+    next: CustomBlockEntry[],
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('SAVE_BLOCKLIST', { entries: next });
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify custom blocklist',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleSaveBlocklist(next);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({ kind: 'success', message: 'Saved custom blocklist.' });
+    return true;
+  };
+
+  const handleSaveDomainExceptions = async (
+    next: DomainExceptionEntry[],
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('SAVE_DOMAIN_EXCEPTIONS', { entries: next });
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify website exceptions',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleSaveDomainExceptions(next);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({ kind: 'success', message: 'Saved website exceptions.' });
     return true;
   };
 
@@ -1201,6 +1267,13 @@ export function OptionsApp({
               onCloneProfile={handleCloneProfile}
               onRenameProfile={handleRenameProfile}
               onDeleteProfile={handleDeleteProfile}
+            />
+          ) : activeTab === 'blocklist' ? (
+            <BlocklistTab
+              blocklist={blocklist}
+              domainExceptions={domainExceptions}
+              onSaveBlocklist={handleSaveBlocklist}
+              onSaveDomainExceptions={handleSaveDomainExceptions}
             />
           ) : activeTab === 'keywords' ? (
             <RulesZapperTab

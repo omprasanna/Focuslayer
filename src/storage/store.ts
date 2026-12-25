@@ -6,8 +6,10 @@ import {
   AnalyticsMapSchema,
   CURRENT_SCHEMA_VERSION,
   ContextProfileSchema,
+  CustomBlockEntrySchema,
   DailySiteLimitSchema,
   DailySiteLimitsMapSchema,
+  DomainExceptionEntrySchema,
   FocusLayerExportV1Schema,
   FocusScheduleSchema,
   FrictionLockConfigSchema,
@@ -27,8 +29,10 @@ import {
   type AppMode,
   type ContentType,
   type ContextProfile,
+  type CustomBlockEntry,
   type DailySiteLimit,
   type DailySiteLimitsMap,
+  type DomainExceptionEntry,
   type EffectiveState,
   type FocusLayerExportV1,
   type FocusSchedule,
@@ -118,6 +122,8 @@ const SchedulesArraySchema = z.array(FocusScheduleSchema);
 const KeywordsArraySchema = z.array(KeywordFilterSchema);
 const WhitelistArraySchema = z.array(WhitelistEntrySchema);
 const ZappedArraySchema = z.array(ZappedElementSchema);
+const BlocklistArraySchema = z.array(CustomBlockEntrySchema);
+const DomainExceptionsArraySchema = z.array(DomainExceptionEntrySchema);
 
 // Standard time-saved heuristic (seconds per blocked item)
 export const DEFAULT_TIME_SAVED_WEIGHTS: Readonly<Record<ContentType, number>> = {
@@ -478,6 +484,20 @@ export function migrateRawStorage(
   );
   if (zappedNorm.usedFallback) didMigrate = true;
 
+  const blocklistNorm = normalizeRecord(
+    raw[STORAGE_KEYS.BLOCKLIST],
+    BlocklistArraySchema,
+    defaults[STORAGE_KEYS.BLOCKLIST],
+  );
+  if (blocklistNorm.usedFallback) didMigrate = true;
+
+  const domainExceptionsNorm = normalizeRecord(
+    raw[STORAGE_KEYS.DOMAIN_EXCEPTIONS],
+    DomainExceptionsArraySchema,
+    defaults[STORAGE_KEYS.DOMAIN_EXCEPTIONS],
+  );
+  if (domainExceptionsNorm.usedFallback) didMigrate = true;
+
   // Analytics (prune entries older than 84 days)
   const analyticsNorm = normalizeRecord(
     raw[STORAGE_KEYS.ANALYTICS],
@@ -502,6 +522,8 @@ export function migrateRawStorage(
     [STORAGE_KEYS.KEYWORDS]: keywordsNorm.value,
     [STORAGE_KEYS.WHITELIST]: whitelistNorm.value,
     [STORAGE_KEYS.ZAPPED]: zappedNorm.value,
+    [STORAGE_KEYS.BLOCKLIST]: blocklistNorm.value,
+    [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: domainExceptionsNorm.value,
     [STORAGE_KEYS.ANALYTICS]: prunedAnalytics,
   };
 
@@ -955,6 +977,34 @@ export function createStorageStore(
     return readValidatedKey(STORAGE_KEYS.ZAPPED, ZappedArraySchema, []);
   }
 
+  async function getBlocklist(): Promise<CustomBlockEntry[]> {
+    return readValidatedKey(STORAGE_KEYS.BLOCKLIST, BlocklistArraySchema, []);
+  }
+
+  async function saveBlocklist(
+    entries: CustomBlockEntry[],
+  ): Promise<CustomBlockEntry[]> {
+    const parsed = BlocklistArraySchema.parse(entries);
+    await writeKey(STORAGE_KEYS.BLOCKLIST, parsed);
+    return parsed;
+  }
+
+  async function getDomainExceptions(): Promise<DomainExceptionEntry[]> {
+    return readValidatedKey(
+      STORAGE_KEYS.DOMAIN_EXCEPTIONS,
+      DomainExceptionsArraySchema,
+      [],
+    );
+  }
+
+  async function saveDomainExceptions(
+    entries: DomainExceptionEntry[],
+  ): Promise<DomainExceptionEntry[]> {
+    const parsed = DomainExceptionsArraySchema.parse(entries);
+    await writeKey(STORAGE_KEYS.DOMAIN_EXCEPTIONS, parsed);
+    return parsed;
+  }
+
   async function saveZappedElements(
     entries: ZappedElement[],
   ): Promise<ZappedElement[]> {
@@ -1058,16 +1108,27 @@ export function createStorageStore(
     now?: Date;
   }): Promise<EffectiveState> {
     const now = options?.now ?? new Date();
-    const [settings, profiles, schedules, keywords, whitelist, zapped, limits] =
-      await Promise.all([
-        getSettings(),
-        getProfiles(),
-        getSchedules(),
-        getKeywords(),
-        getWhitelist(),
-        getZappedElements(),
-        resetStaleDailyLimits(now),
-      ]);
+    const [
+      settings,
+      profiles,
+      schedules,
+      keywords,
+      whitelist,
+      zapped,
+      blocklist,
+      domainExceptions,
+      limits,
+    ] = await Promise.all([
+      getSettings(),
+      getProfiles(),
+      getSchedules(),
+      getKeywords(),
+      getWhitelist(),
+      getZappedElements(),
+      getBlocklist(),
+      getDomainExceptions(),
+      resetStaleDailyLimits(now),
+    ]);
 
     const matchingSchedule = schedules.find(
       (schedule) =>
@@ -1100,6 +1161,8 @@ export function createStorageStore(
       keywords,
       whitelist,
       zapped,
+      blocklist,
+      domainExceptions,
       limits,
       intentionality:
         matchingSchedule &&
@@ -1118,16 +1181,27 @@ export function createStorageStore(
     now?: Date;
   }): Promise<FocusLayerExportV1> {
     const now = options?.now ?? new Date();
-    const [settings, profiles, schedules, limits, keywords, whitelist, zapped] =
-      await Promise.all([
-        getSettings(),
-        getProfiles(),
-        getSchedules(),
-        getLimits(now),
-        getKeywords(),
-        getWhitelist(),
-        getZappedElements(),
-      ]);
+    const [
+      settings,
+      profiles,
+      schedules,
+      limits,
+      keywords,
+      whitelist,
+      zapped,
+      blocklist,
+      domainExceptions,
+    ] = await Promise.all([
+      getSettings(),
+      getProfiles(),
+      getSchedules(),
+      getLimits(now),
+      getKeywords(),
+      getWhitelist(),
+      getZappedElements(),
+      getBlocklist(),
+      getDomainExceptions(),
+    ]);
 
     const { frictionLock, ...settingsWithoutLock } = settings;
 
@@ -1189,6 +1263,8 @@ export function createStorageStore(
         keywords,
         whitelist,
         zapped,
+        blocklist,
+        domainExceptions,
         ...(options?.includeAnalytics
           ? { analytics: await getAnalytics() }
           : {}),
@@ -1265,6 +1341,8 @@ export function createStorageStore(
         [STORAGE_KEYS.KEYWORDS]: data.keywords,
         [STORAGE_KEYS.WHITELIST]: data.whitelist,
         [STORAGE_KEYS.ZAPPED]: data.zapped,
+        [STORAGE_KEYS.BLOCKLIST]: data.blocklist ?? [],
+        [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: data.domainExceptions ?? [],
       };
 
       if (data.analytics !== undefined) {
@@ -1312,6 +1390,10 @@ export function createStorageStore(
     getZappedElements,
     saveZappedElements,
     addZappedElement: exclusive(addZappedElement),
+    getBlocklist,
+    saveBlocklist: exclusive(saveBlocklist),
+    getDomainExceptions,
+    saveDomainExceptions: exclusive(saveDomainExceptions),
     getAnalytics,
     recordAnalyticsBatch: exclusive(recordAnalyticsBatch),
     pruneExpiredAnalytics: exclusive(pruneExpiredAnalytics),
