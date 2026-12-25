@@ -7,6 +7,7 @@ import type {
   FocusSchedule,
   GlobalSettings,
   KeywordFilter,
+  TrackerLogMap,
   WebUsageMap,
   WhitelistEntry,
   ZappedElement,
@@ -27,6 +28,7 @@ export const STORAGE_KEYS = {
   DOMAIN_EXCEPTIONS: 'fl:domain_exceptions',
   ANALYTICS: 'fl:analytics',
   WEB_USAGE: 'fl:web_usage',
+  TRACKER_LOG: 'fl:tracker_log',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
@@ -43,6 +45,7 @@ export interface StorageSchemaMap {
   [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: DomainExceptionEntry[];
   [STORAGE_KEYS.ANALYTICS]: AnalyticsMap;
   [STORAGE_KEYS.WEB_USAGE]: WebUsageMap;
+  [STORAGE_KEYS.TRACKER_LOG]: TrackerLogMap;
 }
 
 export const SUPPORTED_HOST_PATTERNS = [

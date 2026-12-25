@@ -29,6 +29,8 @@ import {
   STORAGE_KEYS,
   SiteAccessConfigSchema,
   TempSiteUnlockSchema,
+  TrackerLogMapSchema,
+  TrackingMonitorConfigSchema,
   WebUsageMapSchema,
   WhitelistEntrySchema,
   WhitelistOnlyModeConfigSchema,
@@ -54,6 +56,9 @@ import {
   type PlatformId,
   type StorageKey,
   type StorageSchemaMap,
+  type TrackerCategoryCounts,
+  type TrackerLogMap,
+  type TrackerSiteDailyEntry,
   type WebUsageMap,
   type WhitelistEntry,
   type ZappedElement,
@@ -71,6 +76,7 @@ import {
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
   createDefaultStorageState,
+  createDefaultTrackingMonitorConfig,
   createDefaultWhitelistOnlyModeConfig,
   getLocalDateKey,
 } from './defaults.ts';
@@ -198,6 +204,23 @@ function pruneWebUsageMap(
   const pruned: WebUsageMap = {};
 
   for (const [key, entry] of Object.entries(usage)) {
+    if (entry.dateKey >= cutoffKey) {
+      pruned[key] = entry;
+    }
+  }
+
+  return pruned;
+}
+
+function pruneTrackerLogMap(
+  log: TrackerLogMap,
+  now: Date = new Date(),
+  retentionDays: number = ANALYTICS_RETENTION_DAYS,
+): TrackerLogMap {
+  const cutoffKey = getCutoffDateKey(now, retentionDays);
+  const pruned: TrackerLogMap = {};
+
+  for (const [key, entry] of Object.entries(log)) {
     if (entry.dateKey >= cutoffKey) {
       pruned[key] = entry;
     }
@@ -396,6 +419,9 @@ export function migrateRawStorage(
       const parsedAdultContent = AdultContentConfigSchema.safeParse(
         legacy['adultContent'],
       );
+      const parsedTrackingMonitor = TrackingMonitorConfigSchema.safeParse(
+        legacy['trackingMonitor'],
+      );
       const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
@@ -422,6 +448,9 @@ export function migrateRawStorage(
         adultContent: parsedAdultContent.success
           ? parsedAdultContent.data
           : createDefaultAdultContentConfig(),
+        trackingMonitor: parsedTrackingMonitor.success
+          ? parsedTrackingMonitor.data
+          : createDefaultTrackingMonitorConfig(),
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
@@ -614,6 +643,22 @@ export function migrateRawStorage(
     didMigrate = true;
   }
 
+  // Online Tracker Log (prune entries older than 84 days)
+  const trackerLogNorm = normalizeRecord(
+    raw[STORAGE_KEYS.TRACKER_LOG],
+    TrackerLogMapSchema,
+    defaults[STORAGE_KEYS.TRACKER_LOG],
+  );
+  if (trackerLogNorm.usedFallback) didMigrate = true;
+
+  const prunedTrackerLog = pruneTrackerLogMap(trackerLogNorm.value, now);
+  if (
+    Object.keys(prunedTrackerLog).length !==
+    Object.keys(trackerLogNorm.value).length
+  ) {
+    didMigrate = true;
+  }
+
   let migrated: StorageSchemaMap = {
     [STORAGE_KEYS.SETTINGS]: settings,
     [STORAGE_KEYS.PROFILES]: profiles,
@@ -626,6 +671,7 @@ export function migrateRawStorage(
     [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: domainExceptionsNorm.value,
     [STORAGE_KEYS.ANALYTICS]: prunedAnalytics,
     [STORAGE_KEYS.WEB_USAGE]: prunedWebUsage,
+    [STORAGE_KEYS.TRACKER_LOG]: prunedTrackerLog,
   };
 
   for (const step of MIGRATIONS) {
@@ -1274,6 +1320,112 @@ export function createStorageStore(
     return pruned;
   }
 
+  // --- Online Tracker Log (12-week / 84-day rolling window) ---
+
+  async function getTrackerLog(): Promise<TrackerLogMap> {
+    return readValidatedKey(STORAGE_KEYS.TRACKER_LOG, TrackerLogMapSchema, {});
+  }
+
+  async function recordTrackerEventsBatch(
+    events: ReadonlyArray<{
+      siteDomain: string;
+      totalDetections: number;
+      blockedDetections: number;
+      trackingParamsDetected: number;
+      byCategory: TrackerCategoryCounts;
+      trackerDomains: readonly string[];
+    }>,
+    now: Date = new Date(),
+  ): Promise<TrackerLogMap> {
+    if (events.length === 0) return getTrackerLog();
+    const dateKey = getLocalDateKey(now);
+    const rawCurrent = await getTrackerLog();
+    const current = pruneTrackerLogMap(rawCurrent, now);
+    let changed =
+      Object.keys(current).length !== Object.keys(rawCurrent).length;
+
+    for (const evt of events) {
+      const cleanSite = evt.siteDomain.trim().toLowerCase().replace(/\.+$/, '');
+      if (
+        !cleanSite ||
+        cleanSite === '__proto__' ||
+        cleanSite === 'constructor' ||
+        cleanSite === 'prototype'
+      ) {
+        continue;
+      }
+      if (evt.totalDetections <= 0 && evt.trackingParamsDetected <= 0) {
+        continue;
+      }
+      changed = true;
+      const id = `${dateKey}:${cleanSite}`;
+      const existing: TrackerSiteDailyEntry = getOwn(current, id) ?? {
+        id,
+        dateKey,
+        siteDomain: cleanSite,
+        totalDetections: 0,
+        blockedDetections: 0,
+        trackingParamsDetected: 0,
+        byCategory: {
+          advertising: 0,
+          analytics: 0,
+          social: 0,
+          session_replay: 0,
+          fingerprinting: 0,
+        },
+        trackerDomains: [],
+      };
+      const mergedDomains = new Set(existing.trackerDomains);
+      for (const td of evt.trackerDomains) {
+        if (mergedDomains.size >= 50) break;
+        if (td) mergedDomains.add(td);
+      }
+
+      current[id] = {
+        ...existing,
+        totalDetections: existing.totalDetections + Math.max(0, evt.totalDetections),
+        blockedDetections:
+          existing.blockedDetections + Math.max(0, evt.blockedDetections),
+        trackingParamsDetected:
+          existing.trackingParamsDetected +
+          Math.max(0, evt.trackingParamsDetected),
+        byCategory: {
+          advertising:
+            existing.byCategory.advertising +
+            Math.max(0, evt.byCategory.advertising),
+          analytics:
+            existing.byCategory.analytics +
+            Math.max(0, evt.byCategory.analytics),
+          social:
+            existing.byCategory.social + Math.max(0, evt.byCategory.social),
+          session_replay:
+            existing.byCategory.session_replay +
+            Math.max(0, evt.byCategory.session_replay),
+          fingerprinting:
+            existing.byCategory.fingerprinting +
+            Math.max(0, evt.byCategory.fingerprinting),
+        },
+        trackerDomains: [...mergedDomains],
+      };
+    }
+
+    if (changed) {
+      await writeKey(STORAGE_KEYS.TRACKER_LOG, current);
+    }
+    return current;
+  }
+
+  async function pruneExpiredTrackerLog(
+    now: Date = new Date(),
+  ): Promise<TrackerLogMap> {
+    const current = await getTrackerLog();
+    const pruned = pruneTrackerLogMap(current, now);
+    if (Object.keys(pruned).length !== Object.keys(current).length) {
+      await writeKey(STORAGE_KEYS.TRACKER_LOG, pruned);
+    }
+    return pruned;
+  }
+
   // --- Effective State Resolver ---
 
   async function getEffectiveState(options?: {
@@ -1429,6 +1581,8 @@ export function createStorageStore(
       whitelistOnlyMode:
         settings.whitelistOnlyMode ?? createDefaultWhitelistOnlyModeConfig(),
       adultContent: settings.adultContent ?? createDefaultAdultContentConfig(),
+      trackingMonitor:
+        settings.trackingMonitor ?? createDefaultTrackingMonitorConfig(),
       pomodoroConfig,
       pomodoro,
       trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
@@ -1535,6 +1689,9 @@ export function createStorageStore(
           adultContent:
             settingsWithoutLock.adultContent ??
             createDefaultAdultContentConfig(),
+          trackingMonitor:
+            settingsWithoutLock.trackingMonitor ??
+            createDefaultTrackingMonitorConfig(),
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
           trackBrowserWideUsage:
@@ -1552,6 +1709,7 @@ export function createStorageStore(
           ? {
               analytics: await getAnalytics(),
               webUsage: await getWebUsage(),
+              trackerLog: await getTrackerLog(),
             }
           : {}),
       },
@@ -1629,6 +1787,8 @@ export function createStorageStore(
           createDefaultWhitelistOnlyModeConfig(),
         adultContent:
           data.settings.adultContent ?? createDefaultAdultContentConfig(),
+        trackingMonitor:
+          data.settings.trackingMonitor ?? createDefaultTrackingMonitorConfig(),
         pomodoro: sanitizedPomodoro,
         trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,
@@ -1668,6 +1828,13 @@ export function createStorageStore(
       if (data.webUsage !== undefined) {
         updates[STORAGE_KEYS.WEB_USAGE] = pruneWebUsageMap(
           data.webUsage,
+          now,
+        );
+      }
+
+      if (data.trackerLog !== undefined) {
+        updates[STORAGE_KEYS.TRACKER_LOG] = pruneTrackerLogMap(
+          data.trackerLog,
           now,
         );
       }
@@ -1723,10 +1890,17 @@ export function createStorageStore(
     clearWebUsage: exclusive(async (): Promise<void> => {
       await writeKey(STORAGE_KEYS.WEB_USAGE, {});
     }),
+    getTrackerLog,
+    recordTrackerEventsBatch: exclusive(recordTrackerEventsBatch),
+    pruneExpiredTrackerLog: exclusive(pruneExpiredTrackerLog),
+    clearTrackerLog: exclusive(async (): Promise<void> => {
+      await writeKey(STORAGE_KEYS.TRACKER_LOG, {});
+    }),
     clearAnalytics: exclusive(async (): Promise<void> => {
       await storageArea.set({
         [STORAGE_KEYS.ANALYTICS]: {},
         [STORAGE_KEYS.WEB_USAGE]: {},
+        [STORAGE_KEYS.TRACKER_LOG]: {},
       });
     }),
     getEffectiveState,

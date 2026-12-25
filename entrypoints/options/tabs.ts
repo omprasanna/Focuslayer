@@ -61,6 +61,7 @@ export function resolveTabFromHash(rawHash: string): {
       return { tab: 'friction' };
     case 'reports':
     case 'analytics':
+    case 'tracking':
       return { tab: 'reports' };
     case 'settings':
     case 'backup':

@@ -232,6 +232,26 @@ describe('contentEngine live toggling integration', () => {
     await store.recordDomainUsage('github.com', 60, true);
     await wait(40);
     expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
+
+    // fl:tracker_log flush must NOT trigger store.getEffectiveState()
+    await store.recordTrackerEventsBatch([
+      {
+        siteDomain: 'news.example.com',
+        totalDetections: 1,
+        blockedDetections: 0,
+        trackingParamsDetected: 0,
+        byCategory: {
+          advertising: 1,
+          analytics: 0,
+          social: 0,
+          session_replay: 0,
+          fingerprinting: 0,
+        },
+        trackerDomains: ['doubleclick.net'],
+      },
+    ]);
+    await wait(40);
+    expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
   });
 
   it('releases muted zapped media and avoids whitelist re-apply loops during Master Pause', async () => {

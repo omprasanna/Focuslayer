@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Clock,
   Crosshair,
+  Eye,
   Hourglass,
   Layers,
   Lock,
@@ -48,6 +49,7 @@ import {
   type FocusSchedule,
   type GlobalSettings,
   type PlatformId,
+  type TabTrackerSnapshot,
 } from '../../src/types/index.ts';
 import {
   evaluateCustomBlockForUrl,
@@ -176,6 +178,8 @@ export function PopupApp({
   const [selectedPlatform, setSelectedPlatform] =
     useState<PlatformId>('youtube');
   const [pageIdentity, setPageIdentity] = useState<PageIdentity | null>(null);
+  const [trackerSnapshot, setTrackerSnapshot] =
+    useState<TabTrackerSnapshot | null>(null);
   const [notice, setNotice] = useState<PopupNotice | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [unlockModal, setUnlockModal] = useState<UnlockModalState>({
@@ -260,6 +264,12 @@ export function PopupApp({
     const platform = resolvePlatformFromUrl(url);
 
     setActiveTab({ tabId, url, platform });
+    if (tabId !== null) {
+      const snapRes = await sendRequest('GET_TAB_TRACKER_SNAPSHOT', { tabId });
+      setTrackerSnapshot(snapRes.ok ? snapRes.data : null);
+    } else {
+      setTrackerSnapshot(null);
+    }
     if (platform) {
       setSelectedPlatform(platform);
       const urlIdentity = url
@@ -2005,6 +2015,52 @@ export function PopupApp({
                 type="button"
                 aria-label="Manage Adult Content Blocking"
                 onClick={() => void openOptions('blocklist')}
+                className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Manage
+              </button>
+            </div>
+          ) : null}
+
+          {/* Online Trackers (when monitoring enabled) */}
+          {effectiveState?.trackingMonitor?.enabled !== false ? (
+            <div
+              className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Eye
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{
+                    color:
+                      (trackerSnapshot?.totalRequests ?? 0) > 0
+                        ? 'var(--fl-warning)'
+                        : 'var(--fl-text-muted)',
+                  }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="truncate text-[11.5px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Trackers:{' '}
+                  <span
+                    className="tabular-nums"
+                    style={{ color: 'var(--fl-text)' }}
+                  >
+                    {trackerSnapshot && trackerSnapshot.totalRequests > 0
+                      ? trackerSnapshot.blockedRequests > 0
+                        ? `${trackerSnapshot.blockedRequests}/${trackerSnapshot.totalRequests} blocked`
+                        : `${trackerSnapshot.totalRequests} detected`
+                      : 'None on this page'}
+                  </span>
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Manage Online Tracking Monitoring"
+                onClick={() => void openOptions('tracking')}
                 className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
                 style={{ color: 'var(--fl-text-muted)' }}
               >

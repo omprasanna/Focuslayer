@@ -12,6 +12,7 @@ import {
   createFocusScheduler,
   createPomodoroEngine,
   createTimeTracker,
+  createTrackerMonitor,
   registerBackgroundMessageRouter,
 } from '../src/background/index.ts';
 import { broadcastEvent } from '../src/messaging/bus.ts';
@@ -27,6 +28,7 @@ export default defineBackground(() => {
   const analytics = createAnalyticsEngine({ store: storageStore });
   const blocklistEngine = createBlocklistEngine({ store: storageStore });
   const timeTracker = createTimeTracker({ store: storageStore });
+  const trackerMonitor = createTrackerMonitor({ store: storageStore });
   const scheduler = createFocusScheduler({
     store: storageStore,
     onSyncBlocklist: () => blocklistEngine.syncRules(),
@@ -46,6 +48,7 @@ export default defineBackground(() => {
     const now = new Date();
     await storageStore.initializeStorage(now);
     const results = await Promise.allSettled([
+      trackerMonitor.refreshConfig(),
       blocklistEngine.syncRules(),
       timeTracker.ensureAlarm(),
       timeTracker.syncFromBrowserState(now),
@@ -68,7 +71,18 @@ export default defineBackground(() => {
     timeTracker,
     blocklistEngine,
     pomodoro,
+    trackerMonitor,
   });
+
+  browser.webRequest?.onBeforeRequest?.addListener(
+    (details) => {
+      trackerMonitor.handleBeforeRequest(details);
+      return undefined;
+    },
+    { urls: ['<all_urls>'] },
+  );
+
+  runSafely('trackerMonitor init', () => trackerMonitor.refreshConfig());
 
   browser.runtime.onInstalled.addListener(() => {
     runSafely('onInstalled bootstrap', bootstrap);
@@ -144,6 +158,7 @@ export default defineBackground(() => {
   });
 
   browser.tabs.onRemoved.addListener((tabId) => {
+    trackerMonitor.handleTabRemoved(tabId);
     runSafely('tabs.onRemoved', () => timeTracker.handleTabRemoved(tabId));
   });
 

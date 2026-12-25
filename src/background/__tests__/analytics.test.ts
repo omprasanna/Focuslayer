@@ -5,6 +5,7 @@ import { createStorageStore } from '../../storage/store.ts';
 import {
   computeFilteredTwelveWeekReport,
   computeNextMidnightMs,
+  computeTrackerReport,
   computeWebUsageReport,
   createAnalyticsEngine,
 } from '../analytics.ts';
@@ -200,5 +201,69 @@ describe('analyticsEngine', () => {
     const engine = createAnalyticsEngine({ store });
     await engine.runMidnightMaintenance(now);
     expect((await store.getWebUsage())[expiredKey]).toBeUndefined();
+  });
+
+  it('computes tracker monitoring reports across categories/sites and prunes expired tracker logs', async () => {
+    const now = new Date(2026, 11, 20, 12, 0, 0);
+    const expiredDay = new Date(2026, 8, 20, 12, 0, 0);
+    const expiredKey = `${getLocalDateKey(expiredDay)}:old.example`;
+
+    await store.recordTrackerEventsBatch(
+      [
+        {
+          siteDomain: 'news.example.com',
+          totalDetections: 5,
+          blockedDetections: 2,
+          trackingParamsDetected: 3,
+          byCategory: {
+            advertising: 3,
+            analytics: 1,
+            social: 1,
+            session_replay: 0,
+            fingerprinting: 0,
+          },
+          trackerDomains: ['doubleclick.net', 'google-analytics.com'],
+        },
+      ],
+      now,
+    );
+
+    const curr = await store.getTrackerLog();
+    await fakeBrowser.storage.local.set({
+      'fl:tracker_log': {
+        ...curr,
+        [expiredKey]: {
+          id: expiredKey,
+          dateKey: getLocalDateKey(expiredDay),
+          siteDomain: 'old.example',
+          totalDetections: 10,
+          blockedDetections: 0,
+          trackingParamsDetected: 0,
+          byCategory: {
+            advertising: 10,
+            analytics: 0,
+            social: 0,
+            session_replay: 0,
+            fingerprinting: 0,
+          },
+          trackerDomains: ['doubleclick.net'],
+        },
+      },
+    });
+
+    const report = computeTrackerReport(await store.getTrackerLog(), {
+      range: '7d',
+      now,
+    });
+    expect(report.totalDetections).toBe(5);
+    expect(report.blockedDetections).toBe(2);
+    expect(report.trackingParamsDetected).toBe(3);
+    expect(report.sitesTracked).toBe(1);
+    expect(report.byCategory.advertising).toBe(3);
+    expect(report.topSites[0]?.siteDomain).toBe('news.example.com');
+
+    const engine = createAnalyticsEngine({ store });
+    await engine.runMidnightMaintenance(now);
+    expect((await store.getTrackerLog())[expiredKey]).toBeUndefined();
   });
 });

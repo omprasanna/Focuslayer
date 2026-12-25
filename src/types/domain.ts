@@ -306,6 +306,77 @@ export const AdultContentConfigSchema = z.object({
 });
 export type AdultContentConfig = z.infer<typeof AdultContentConfigSchema>;
 
+export const TRACKER_CATEGORIES = [
+  'advertising',
+  'analytics',
+  'social',
+  'session_replay',
+  'fingerprinting',
+] as const;
+export const TrackerCategorySchema = z.enum(TRACKER_CATEGORIES);
+export type TrackerCategory = z.infer<typeof TrackerCategorySchema>;
+
+export const TrackingMonitorConfigSchema = z.object({
+  enabled: z.boolean(),
+  blockDetectedTrackers: z.boolean(),
+  stripTrackingParams: z.boolean(),
+});
+export type TrackingMonitorConfig = z.infer<typeof TrackingMonitorConfigSchema>;
+
+export const TrackerCategoryCountsSchema = z.object({
+  advertising: z.number().int().nonnegative(),
+  analytics: z.number().int().nonnegative(),
+  social: z.number().int().nonnegative(),
+  session_replay: z.number().int().nonnegative(),
+  fingerprinting: z.number().int().nonnegative(),
+});
+export type TrackerCategoryCounts = z.infer<typeof TrackerCategoryCountsSchema>;
+
+export const TrackerSiteDailyEntrySchema = z.object({
+  id: SafeKeySchema,
+  dateKey: IsoDateSchema,
+  siteDomain: SafeKeySchema,
+  totalDetections: z.number().int().nonnegative(),
+  blockedDetections: z.number().int().nonnegative(),
+  trackingParamsDetected: z.number().int().nonnegative(),
+  byCategory: TrackerCategoryCountsSchema,
+  trackerDomains: z.array(z.string().min(1)).max(50),
+});
+export type TrackerSiteDailyEntry = z.infer<typeof TrackerSiteDailyEntrySchema>;
+
+export const TrackerLogMapSchema = createSafeRecordSchema(
+  TrackerSiteDailyEntrySchema,
+).superRefine((log, ctx) => {
+  for (const [key, entry] of Object.entries(log)) {
+    if (entry.id !== key) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key, 'id'],
+        message: `Tracker log id '${entry.id}' must match map key '${key}'`,
+      });
+    }
+  }
+});
+export type TrackerLogMap = z.infer<typeof TrackerLogMapSchema>;
+
+export const TabTrackerSnapshotSchema = z.object({
+  tabId: z.number().int(),
+  siteDomain: z.string(),
+  totalRequests: z.number().int().nonnegative(),
+  blockedRequests: z.number().int().nonnegative(),
+  trackingParamsFound: z.array(z.string()),
+  trackers: z.array(
+    z.object({
+      domain: z.string(),
+      owner: z.string(),
+      category: TrackerCategorySchema,
+      count: z.number().int().nonnegative(),
+      blocked: z.boolean(),
+    }),
+  ),
+});
+export type TabTrackerSnapshot = z.infer<typeof TabTrackerSnapshotSchema>;
+
 export const POMODORO_PHASES = [
   'IDLE',
   'WORK',
@@ -354,6 +425,7 @@ export const GlobalSettingsSchema = z.object({
   siteAccess: SiteAccessConfigSchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   adultContent: AdultContentConfigSchema.optional(),
+  trackingMonitor: TrackingMonitorConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -628,6 +700,7 @@ export const EffectiveStateSchema = z.object({
   siteAccess: EffectiveSiteAccessSummarySchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   adultContent: AdultContentConfigSchema.optional(),
+  trackingMonitor: TrackingMonitorConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
@@ -657,6 +730,7 @@ export const ExportedSettingsSchema = z.strictObject({
   siteAccess: ExportedSiteAccessConfigSchema.optional(),
   whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   adultContent: AdultContentConfigSchema.optional(),
+  trackingMonitor: TrackingMonitorConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -690,6 +764,7 @@ export const FocusLayerExportV1Schema = z
       domainExceptions: z.array(DomainExceptionEntrySchema).optional(),
       analytics: AnalyticsMapSchema.optional(),
       webUsage: WebUsageMapSchema.optional(),
+      trackerLog: TrackerLogMapSchema.optional(),
     }),
   })
   .superRefine((envelope, ctx) => {

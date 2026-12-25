@@ -10,6 +10,7 @@ import {
   createDefaultAdultContentConfig,
   createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
+  createDefaultTrackingMonitorConfig,
   createDefaultWhitelistOnlyModeConfig,
 } from '../storage/defaults.ts';
 import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
@@ -29,6 +30,7 @@ import type {
 import type { AnalyticsEngine } from './analytics.ts';
 import type { BlocklistEngine } from './blocklistEngine.ts';
 import { createPomodoroEngine, type PomodoroEngine } from './pomodoro.ts';
+import type { TrackerMonitor } from './trackerMonitor.ts';
 import { sha256Hex } from '../utils/crypto.ts';
 import {
   extractRegistrableHost,
@@ -88,6 +90,9 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPDATE_POMODORO_CONFIG',
   'POMODORO_CONTROL',
   'SET_WEB_USAGE_TRACKING',
+  'UPDATE_TRACKING_MONITOR_CONFIG',
+  'GET_TAB_TRACKER_SNAPSHOT',
+  'CLEAR_TRACKER_LOG',
   'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
@@ -137,6 +142,7 @@ export interface BackgroundRouterDeps {
   timeTracker: TimeTracker;
   blocklistEngine?: BlocklistEngine;
   pomodoro?: PomodoroEngine;
+  trackerMonitor?: TrackerMonitor;
   storageArea?: StorageAreaLike;
   now?: () => Date;
   broadcastState?: (effectiveState: EffectiveState) => Promise<void>;
@@ -453,6 +459,7 @@ export function registerBackgroundMessageRouter(
       }
 
       const updated = await deps.store.setPaused(paused);
+      await deps.trackerMonitor?.refreshConfig();
       await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: updated };
@@ -1016,6 +1023,7 @@ export function registerBackgroundMessageRouter(
 
     CLEAR_ANALYTICS: guard('CLEAR_ANALYTICS', async () => {
       await deps.store.clearAnalytics();
+      deps.trackerMonitor?.clearLiveState();
       await publishCurrentState();
       return { ok: true, data: undefined };
     }),
@@ -1309,6 +1317,7 @@ export function registerBackgroundMessageRouter(
 
       await deps.scheduler.evaluateSchedules(currentTime);
       await deps.analytics.scheduleMidnightAlarm(currentTime);
+      await deps.trackerMonitor?.refreshConfig();
       await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: result.data };
@@ -2410,6 +2419,49 @@ export function registerBackgroundMessageRouter(
       },
     ),
 
+    UPDATE_TRACKING_MONITOR_CONFIG: guard(
+      'UPDATE_TRACKING_MONITOR_CONFIG',
+      async (payload) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev =
+          settings.trackingMonitor ?? createDefaultTrackingMonitorConfig();
+        const next = {
+          enabled: payload.enabled ?? prev.enabled,
+          blockDetectedTrackers:
+            payload.blockDetectedTrackers ?? prev.blockDetectedTrackers,
+          stripTrackingParams:
+            payload.stripTrackingParams ?? prev.stripTrackingParams,
+        };
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          trackingMonitor: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.trackerMonitor?.refreshConfig();
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    GET_TAB_TRACKER_SNAPSHOT: guard(
+      'GET_TAB_TRACKER_SNAPSHOT',
+      async ({ tabId }) => {
+        return {
+          ok: true,
+          data: deps.trackerMonitor?.getTabSnapshot(tabId) ?? null,
+        };
+      },
+    ),
+
+    CLEAR_TRACKER_LOG: guard('CLEAR_TRACKER_LOG', async () => {
+      await deps.store.clearTrackerLog();
+      deps.trackerMonitor?.clearLiveState();
+      await publishCurrentState();
+      return { ok: true, data: undefined };
+    }),
+
     RESET_ALL_SETTINGS: guard('RESET_ALL_SETTINGS', async () => {
       const currentTime = now();
       const settings = await deps.store.getSettings();
@@ -2429,6 +2481,8 @@ export function registerBackgroundMessageRouter(
         await storageArea.remove(BG_POMODORO_STATE_KEY);
       }
       const resetSettings = await deps.store.resetAllSettings(currentTime);
+      deps.trackerMonitor?.clearLiveState();
+      await deps.trackerMonitor?.refreshConfig();
       await deps.timeTracker.resetMidnight(currentTime);
       await deps.scheduler.evaluateSchedules(currentTime);
       await deps.analytics.scheduleMidnightAlarm(currentTime);

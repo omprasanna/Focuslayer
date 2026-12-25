@@ -27,6 +27,7 @@ import {
   createDefaultPomodoroConfig,
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
+  createDefaultTrackingMonitorConfig,
   createDefaultWhitelistOnlyModeConfig,
 } from '../../src/storage/defaults.ts';
 import {
@@ -50,6 +51,8 @@ import type {
   KeywordFilter,
   PlatformId,
   PomodoroConfig,
+  TrackerLogMap,
+  TrackingMonitorConfig,
   VisualModifierKey,
   WebUsageMap,
   WhitelistEntry,
@@ -160,6 +163,7 @@ export function OptionsApp({
   >([]);
   const [analytics, setAnalytics] = useState<AnalyticsMap>({});
   const [webUsage, setWebUsage] = useState<WebUsageMap>({});
+  const [trackerLog, setTrackerLog] = useState<TrackerLogMap>({});
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
   );
@@ -200,6 +204,7 @@ export function OptionsApp({
       nextDomainExceptions,
       nextAnalytics,
       nextWebUsage,
+      nextTrackerLog,
     ] = await Promise.all([
       storageStore.getSettings(),
       storageStore.getProfiles(),
@@ -211,6 +216,7 @@ export function OptionsApp({
       storageStore.getDomainExceptions(),
       storageStore.getAnalytics(),
       storageStore.getWebUsage(),
+      storageStore.getTrackerLog(),
     ]);
 
     const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
@@ -232,6 +238,7 @@ export function OptionsApp({
     setDomainExceptions(nextDomainExceptions);
     setAnalytics(nextAnalytics);
     setWebUsage(nextWebUsage);
+    setTrackerLog(nextTrackerLog);
     setEffectiveState(nextEffective);
 
     const nextActiveId = nextEffective.effectiveProfileId;
@@ -262,6 +269,7 @@ export function OptionsApp({
         nextDomainExceptions,
         nextAnalytics,
         nextWebUsage,
+        nextTrackerLog,
       });
       setStorageBytes(serialized.length);
     } catch {
@@ -1111,6 +1119,23 @@ export function OptionsApp({
     return true;
   };
 
+  const handleUpdateTrackingMonitorConfig = async (
+    patch: Partial<TrackingMonitorConfig>,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_TRACKING_MONITOR_CONFIG', patch);
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Online Tracking Monitoring settings.',
+    });
+    return true;
+  };
+
   const handleExportJson = async (
     includeAnalytics: boolean,
   ): Promise<FocusLayerExportV1 | null> => {
@@ -1575,10 +1600,15 @@ export function OptionsApp({
             <ReportsTab
               analytics={analytics}
               webUsage={webUsage}
+              trackerLog={trackerLog}
               trackBrowserWideUsage={settings.trackBrowserWideUsage !== false}
+              trackingMonitor={
+                settings.trackingMonitor ?? createDefaultTrackingMonitorConfig()
+              }
               now={now}
               onClearAnalytics={handleClearAnalytics}
               onToggleWebUsageTracking={handleToggleWebUsageTracking}
+              onUpdateTrackingMonitorConfig={handleUpdateTrackingMonitorConfig}
             />
           ) : (
             <BackupSettingsTab

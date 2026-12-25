@@ -29,7 +29,9 @@ Install **FocusLayer** directly from the [Microsoft Edge Add-ons store](https://
 
 ### Mozilla Firefox (109+)
 
-Download **`focuslayer-0.1.3-firefox.zip`**, then choose one of the options below:
+Install FocusLayer directly from the [Firefox Add-ons store](https://addons.mozilla.org/en-US/firefox/addon/focuslayer/).
+
+For a manual install, download **`focuslayer-0.1.3-firefox.zip`**, then choose one of the options below:
 
 #### Option A: Standard Firefox (Temporary Add-on)
 

@@ -12,7 +12,13 @@ export default defineConfig({
     name: 'FocusLayer',
     description:
       'Local-first, cross-browser distraction blocker for YouTube, Facebook, Instagram, X, Reddit, LinkedIn, and TikTok Web.',
-    permissions: ['storage', 'tabs', 'alarms', 'declarativeNetRequest'],
+    permissions: [
+      'storage',
+      'tabs',
+      'alarms',
+      'declarativeNetRequest',
+      'webRequest',
+    ],
     host_permissions: [...SUPPORTED_HOST_PATTERNS, '<all_urls>'],
     web_accessible_resources: [
       {

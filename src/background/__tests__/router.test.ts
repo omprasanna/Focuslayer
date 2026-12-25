@@ -1675,4 +1675,56 @@ describe('background message router', () => {
       expect(updated.data.adultContent?.redirectUrl).toBe('https://en.wikipedia.org/');
     }
   });
+
+  it('handles UPDATE_TRACKING_MONITOR_CONFIG, GET_TAB_TRACKER_SNAPSHOT, CLEAR_TRACKER_LOG, and export round-trip', async () => {
+    mountRouter();
+
+    const cfgRes = await sendRequest('UPDATE_TRACKING_MONITOR_CONFIG', {
+      enabled: true,
+      blockDetectedTrackers: true,
+      stripTrackingParams: true,
+    });
+    expect(cfgRes.ok).toBe(true);
+    if (cfgRes.ok) {
+      expect(cfgRes.data.trackingMonitor).toEqual({
+        enabled: true,
+        blockDetectedTrackers: true,
+        stripTrackingParams: true,
+      });
+    }
+
+    await store.recordTrackerEventsBatch(
+      [
+        {
+          siteDomain: 'news.example.com',
+          totalDetections: 3,
+          blockedDetections: 3,
+          trackingParamsDetected: 1,
+          byCategory: {
+            advertising: 2,
+            analytics: 1,
+            social: 0,
+            session_replay: 0,
+            fingerprinting: 0,
+          },
+          trackerDomains: ['doubleclick.net'],
+        },
+      ],
+      fixedNow,
+    );
+
+    const exported = await store.exportConfig({
+      includeAnalytics: true,
+      now: fixedNow,
+    });
+    expect(exported.data.settings.trackingMonitor?.blockDetectedTrackers).toBe(true);
+    expect(exported.data.trackerLog?.['2026-12-20:news.example.com']?.totalDetections).toBe(3);
+
+    const snap = await sendRequest('GET_TAB_TRACKER_SNAPSHOT', { tabId: 99 });
+    expect(snap.ok).toBe(true);
+
+    const cleared = await sendRequest('CLEAR_TRACKER_LOG');
+    expect(cleared.ok).toBe(true);
+    expect(await store.getTrackerLog()).toEqual({});
+  });
 });

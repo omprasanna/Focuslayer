@@ -14,6 +14,7 @@ import {
   PlatformIdSchema,
   PomodoroConfigSchema,
   SiteAccessConfigSchema,
+  TrackingMonitorConfigSchema,
   WhitelistEntrySchema,
   ZappedElementSchema,
   type AppMode,
@@ -30,6 +31,7 @@ import {
   type KeywordFilter,
   type PlatformId,
   type PomodoroRuntimeState,
+  type TabTrackerSnapshot,
   type TempSiteUnlock,
   type WhitelistEntry,
   type ZappedElement,
@@ -197,6 +199,11 @@ export const RequestPayloadSchemas = {
   SET_WEB_USAGE_TRACKING: z.object({
     enabled: z.boolean(),
   }),
+  UPDATE_TRACKING_MONITOR_CONFIG: TrackingMonitorConfigSchema.partial(),
+  GET_TAB_TRACKER_SNAPSHOT: z.object({
+    tabId: z.number().int().nonnegative(),
+  }),
+  CLEAR_TRACKER_LOG: z.void(),
   UNLOCK_SITE_TEMPORARILY: z.object({
     domain: z.string().min(1),
     pathPrefix: z.string().optional(),
@@ -343,6 +350,15 @@ export interface RequestPayloadMap {
   SET_WEB_USAGE_TRACKING: {
     enabled: boolean;
   };
+  UPDATE_TRACKING_MONITOR_CONFIG: {
+    enabled?: boolean;
+    blockDetectedTrackers?: boolean;
+    stripTrackingParams?: boolean;
+  };
+  GET_TAB_TRACKER_SNAPSHOT: {
+    tabId: number;
+  };
+  CLEAR_TRACKER_LOG: void;
   UNLOCK_SITE_TEMPORARILY: {
     domain: string;
     pathPrefix?: string;
@@ -417,6 +433,9 @@ export interface RequestResponseMap {
   UPDATE_POMODORO_CONFIG: GlobalSettings;
   POMODORO_CONTROL: PomodoroRuntimeState;
   SET_WEB_USAGE_TRACKING: GlobalSettings;
+  UPDATE_TRACKING_MONITOR_CONFIG: GlobalSettings;
+  GET_TAB_TRACKER_SNAPSHOT: TabTrackerSnapshot | null;
+  CLEAR_TRACKER_LOG: void;
   UNLOCK_SITE_TEMPORARILY: {
     unlock: TempSiteUnlock;
     activeUnlocks: TempSiteUnlock[];

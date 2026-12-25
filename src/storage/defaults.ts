@@ -15,6 +15,7 @@ import {
   type PomodoroRuntimeState,
   type SiteAccessConfig,
   type StorageSchemaMap,
+  type TrackingMonitorConfig,
   type VisualModifiers,
   type WhitelistOnlyModeConfig,
 } from '../types/index.ts';
@@ -336,6 +337,14 @@ export function createDefaultAdultContentConfig(): AdultContentConfig {
   };
 }
 
+export function createDefaultTrackingMonitorConfig(): TrackingMonitorConfig {
+  return {
+    enabled: true,
+    blockDetectedTrackers: false,
+    stripTrackingParams: false,
+  };
+}
+
 export function createDefaultPomodoroConfig(): PomodoroConfig {
   return {
     workMinutes: 25,
@@ -400,6 +409,7 @@ export function createDefaultGlobalSettings(
     siteAccess: createDefaultSiteAccessConfig(),
     whitelistOnlyMode: createDefaultWhitelistOnlyModeConfig(),
     adultContent: createDefaultAdultContentConfig(),
+    trackingMonitor: createDefaultTrackingMonitorConfig(),
     pomodoro: createDefaultPomodoroConfig(),
     trackBrowserWideUsage: true,
     updatedAt: timestamp,
@@ -480,5 +490,6 @@ export function createDefaultStorageState(
     [STORAGE_KEYS.DOMAIN_EXCEPTIONS]: [],
     [STORAGE_KEYS.ANALYTICS]: {},
     [STORAGE_KEYS.WEB_USAGE]: {},
+    [STORAGE_KEYS.TRACKER_LOG]: {},
   };
 }

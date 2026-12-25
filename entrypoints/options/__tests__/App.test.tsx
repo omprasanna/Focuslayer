@@ -1302,4 +1302,58 @@ describe('OptionsApp', () => {
       redirectUrl: 'https://en.wikipedia.org/',
     });
   });
+
+  it('displays Online Tracking Monitoring KPIs, tracked sites, and toggles blocking/param stripping in #tracking', async () => {
+    await store.recordTrackerEventsBatch(
+      [
+        {
+          siteDomain: 'news.example.com',
+          totalDetections: 6,
+          blockedDetections: 2,
+          trackingParamsDetected: 3,
+          byCategory: {
+            advertising: 4,
+            analytics: 2,
+            social: 0,
+            session_replay: 0,
+            fingerprinting: 0,
+          },
+          trackerDomains: ['doubleclick.net', 'google-analytics.com'],
+        },
+      ],
+      fixedNow,
+    );
+
+    await renderOptions('#tracking');
+
+    expect(
+      container.querySelector('[data-fl-tracking-section="true"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-fl-tracker-kpi="detections"]')?.textContent,
+    ).toContain('6');
+    expect(
+      container.querySelector('[data-fl-tracker-kpi="params"]')?.textContent,
+    ).toContain('3');
+    expect(
+      container.querySelector('[data-fl-tracked-sites="true"]')?.textContent,
+    ).toContain('news.example.com');
+
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Block detected third-party trackers"]',
+      ) as HTMLButtonElement,
+    );
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Strip URL tracking parameters"]',
+      ) as HTMLButtonElement,
+    );
+
+    expect((await store.getSettings()).trackingMonitor).toEqual({
+      enabled: true,
+      blockDetectedTrackers: true,
+      stripTrackingParams: true,
+    });
+  });
 });

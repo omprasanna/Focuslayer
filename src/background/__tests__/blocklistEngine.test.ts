@@ -18,12 +18,16 @@ import {
   DNR_PRIORITY_SAFESEARCH,
   DNR_PRIORITY_SCHEDULED_BLOCK,
   DNR_PRIORITY_TEMP_UNLOCK,
+  DNR_PRIORITY_TRACKER_BLOCK,
+  DNR_PRIORITY_TRACKER_PARAMS,
   DNR_PRIORITY_WHITELIST_ONLY,
   DNR_PRIORITY_WHITELIST_ONLY_ALLOW,
   DNR_SAFESEARCH_ID_START,
   DNR_SCHEDULED_BLOCK_ID_END,
   DNR_SCHEDULED_BLOCK_ID_START,
   DNR_TEMP_UNLOCK_ID_START,
+  DNR_TRACKER_DOMAINS_RULE_ID,
+  DNR_TRACKER_PARAMS_RULE_ID,
   DNR_WHITELIST_ONLY_ALLOW_END,
   DNR_WHITELIST_ONLY_ALLOW_START,
   DNR_WHITELIST_ONLY_CATCHALL_ID,
@@ -839,5 +843,49 @@ describe('blocklistEngine', () => {
     });
     await engine.syncRules();
     expect(dnrRules).toHaveLength(0);
+  });
+
+  it('builds third-party tracker blocking and tracking-param stripping DNR rules in band 35_000', () => {
+    const rules = buildDnrRules(
+      [],
+      [],
+      false,
+      [],
+      Date.parse(NOW_ISO),
+      undefined,
+      undefined,
+      undefined,
+      {
+        enabled: true,
+        blockDetectedTrackers: true,
+        stripTrackingParams: true,
+      },
+    );
+
+    const blockRule = rules.find((r) => r.id === DNR_TRACKER_DOMAINS_RULE_ID)!;
+    const paramRule = rules.find((r) => r.id === DNR_TRACKER_PARAMS_RULE_ID)!;
+    expect(blockRule.priority).toBe(DNR_PRIORITY_TRACKER_BLOCK);
+    expect(blockRule.action.type).toBe('block');
+    expect(blockRule.condition.domainType).toBe('thirdParty');
+    expect(blockRule.condition.requestDomains?.length).toBeGreaterThanOrEqual(60);
+
+    expect(paramRule.priority).toBe(DNR_PRIORITY_TRACKER_PARAMS);
+    expect(DNR_PRIORITY_TRACKER_PARAMS).toBeLessThan(DNR_PRIORITY_CUSTOM_BLOCK);
+    expect(paramRule.condition.urlFilter).toBe('*?*');
+    expect(
+      paramRule.action.redirect?.transform?.queryTransform?.removeParams,
+    ).toContain('utm_source');
+    expect(
+      paramRule.action.redirect?.transform?.queryTransform?.removeParams,
+    ).toContain('fbclid');
+
+    // Disabled or paused emits none
+    expect(
+      buildDnrRules([], [], true, [], Date.parse(NOW_ISO), undefined, undefined, undefined, {
+        enabled: true,
+        blockDetectedTrackers: true,
+        stripTrackingParams: true,
+      }),
+    ).toEqual([]);
   });
 });

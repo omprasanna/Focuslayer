@@ -13,6 +13,9 @@ import {
   type AnalyticsMap,
   type ContentType,
   type PlatformId,
+  type TrackerCategory,
+  type TrackerCategoryCounts,
+  type TrackerLogMap,
   type WebUsageMap,
 } from '../types/index.ts';
 import {
@@ -558,6 +561,143 @@ export function computeWebUsageReport(
   };
 }
 
+export interface TrackerSiteSummary {
+  siteDomain: string;
+  totalDetections: number;
+  blockedDetections: number;
+  trackingParamsDetected: number;
+  trackerCount: number;
+  trackerDomains: string[];
+}
+
+export interface TrackerReport {
+  range: WebUsageRange;
+  startDateKey: string;
+  endDateKey: string;
+  totalDetections: number;
+  blockedDetections: number;
+  trackingParamsDetected: number;
+  sitesTracked: number;
+  byCategory: TrackerCategoryCounts;
+  topSites: TrackerSiteSummary[];
+  topTrackerDomains: Array<{ domain: string; sitesCount: number }>;
+}
+
+/**
+ * Aggregates local third-party tracker detections across `today`, `7d`, `30d`,
+ * or `84d` (12 weeks) windows.
+ */
+export function computeTrackerReport(
+  trackerLog: TrackerLogMap,
+  options: { range?: WebUsageRange; now?: Date } = {},
+): TrackerReport {
+  const range: WebUsageRange = options.range ?? '7d';
+  const now = options.now ?? new Date();
+  const windowDays = WEB_USAGE_RANGE_DAYS[range];
+  const endDateKey = getLocalDateKey(now);
+  const startDateKey = dateKeyDaysAgo(now, windowDays - 1);
+
+  const byCategory: TrackerCategoryCounts = {
+    advertising: 0,
+    analytics: 0,
+    social: 0,
+    session_replay: 0,
+    fingerprinting: 0,
+  };
+  const siteMap = new Map<
+    string,
+    {
+      totalDetections: number;
+      blockedDetections: number;
+      trackingParamsDetected: number;
+      trackerDomains: Set<string>;
+    }
+  >();
+  const trackerSites = new Map<string, Set<string>>();
+
+  let totalDetections = 0;
+  let blockedDetections = 0;
+  let trackingParamsDetected = 0;
+
+  for (const entry of Object.values(trackerLog)) {
+    if (entry.dateKey < startDateKey || entry.dateKey > endDateKey) continue;
+
+    totalDetections += entry.totalDetections;
+    blockedDetections += entry.blockedDetections;
+    trackingParamsDetected += entry.trackingParamsDetected;
+
+    const cats: readonly TrackerCategory[] = [
+      'advertising',
+      'analytics',
+      'social',
+      'session_replay',
+      'fingerprinting',
+    ];
+    for (const cat of cats) {
+      byCategory[cat] += entry.byCategory[cat];
+    }
+
+    const existingSite = siteMap.get(entry.siteDomain) ?? {
+      totalDetections: 0,
+      blockedDetections: 0,
+      trackingParamsDetected: 0,
+      trackerDomains: new Set<string>(),
+    };
+    existingSite.totalDetections += entry.totalDetections;
+    existingSite.blockedDetections += entry.blockedDetections;
+    existingSite.trackingParamsDetected += entry.trackingParamsDetected;
+    for (const td of entry.trackerDomains) {
+      existingSite.trackerDomains.add(td);
+      let sites = trackerSites.get(td);
+      if (!sites) {
+        sites = new Set<string>();
+        trackerSites.set(td, sites);
+      }
+      sites.add(entry.siteDomain);
+    }
+    siteMap.set(entry.siteDomain, existingSite);
+  }
+
+  const topSites: TrackerSiteSummary[] = [...siteMap.entries()]
+    .map(([siteDomain, stats]) => ({
+      siteDomain,
+      totalDetections: stats.totalDetections,
+      blockedDetections: stats.blockedDetections,
+      trackingParamsDetected: stats.trackingParamsDetected,
+      trackerCount: stats.trackerDomains.size,
+      trackerDomains: [...stats.trackerDomains].sort(),
+    }))
+    .sort((a, b) => {
+      if (b.totalDetections !== a.totalDetections) {
+        return b.totalDetections - a.totalDetections;
+      }
+      if (b.trackingParamsDetected !== a.trackingParamsDetected) {
+        return b.trackingParamsDetected - a.trackingParamsDetected;
+      }
+      return a.siteDomain.localeCompare(b.siteDomain);
+    });
+
+  const topTrackerDomains = [...trackerSites.entries()]
+    .map(([domain, sites]) => ({ domain, sitesCount: sites.size }))
+    .sort((a, b) => {
+      if (b.sitesCount !== a.sitesCount) return b.sitesCount - a.sitesCount;
+      return a.domain.localeCompare(b.domain);
+    });
+
+  return {
+    range,
+    startDateKey,
+    endDateKey,
+    totalDetections,
+    blockedDetections,
+    trackingParamsDetected,
+    sitesTracked: topSites.length,
+    byCategory,
+    topSites,
+    topTrackerDomains,
+  };
+}
+
 /**
  * 12-week local analytics engine managing `ITEMS_HIDDEN` / `BLOCKED_REDIRECT`
  * aggregation, weighted time-reclaimed heuristics, weekly summaries, and
@@ -629,6 +769,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}) {
     await store.resetStaleDailyLimits(now);
     const after = await store.pruneExpiredAnalytics(now);
     await store.pruneExpiredWebUsage(now);
+    await store.pruneExpiredTrackerLog(now);
     const nextAlarmMs = await scheduleMidnightAlarm(now);
 
     return {

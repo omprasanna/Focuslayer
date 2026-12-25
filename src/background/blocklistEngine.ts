@@ -10,6 +10,7 @@ import {
   type GlobalSettings,
   type ScheduledDomainRule,
   type TempSiteUnlock,
+  type TrackingMonitorConfig,
   type WhitelistOnlyModeConfig,
 } from '../types/index.ts';
 import {
@@ -18,6 +19,10 @@ import {
   ADULT_TLD_REGEX_FILTER,
   SAFESEARCH_DNR_SPECS,
 } from '../utils/adultContentFilter.ts';
+import {
+  TRACKER_DOMAINS,
+  TRACKING_QUERY_PARAMS,
+} from '../utils/trackerCatalog.ts';
 import {
   evaluateCustomBlockForUrl,
   extractRegistrableHost,
@@ -49,6 +54,10 @@ export const DNR_ADULT_DOMAINS_RULE_ID = 31_000 as const;
 export const DNR_ADULT_TLD_RULE_ID = 31_001 as const;
 export const DNR_ADULT_KEYWORD_RULE_ID = 31_002 as const;
 export const DNR_SAFESEARCH_ID_START = 31_100 as const;
+export const DNR_TRACKER_BLOCK_ID_START = 35_000 as const;
+export const DNR_TRACKER_BLOCK_ID_END = 35_999 as const;
+export const DNR_TRACKER_DOMAINS_RULE_ID = 35_000 as const;
+export const DNR_TRACKER_PARAMS_RULE_ID = 35_001 as const;
 export const DNR_MAX_RULES_PER_BAND = 5_000 as const;
 export const DNR_MAX_TOTAL_RULES = 5_000 as const;
 export const DNR_MAX_REGEX_RULES = 1_000 as const;
@@ -57,7 +66,9 @@ export const DNR_PRIORITY_WHITELIST_ONLY = 1 as const;
 export const DNR_PRIORITY_WHITELIST_ONLY_ALLOW = 5 as const;
 export const DNR_PRIORITY_CUSTOM_BLOCK = 10 as const;
 export const DNR_PRIORITY_SCHEDULED_BLOCK = 9 as const;
+export const DNR_PRIORITY_TRACKER_BLOCK = 20 as const;
 export const DNR_PRIORITY_ADULT_BLOCK = 25 as const;
+export const DNR_PRIORITY_TRACKER_PARAMS = 6 as const;
 export const DNR_PRIORITY_SAFESEARCH = 22 as const;
 export const DNR_PRIORITY_DOMAIN_EXCEPTION = 100 as const;
 export const DNR_PRIORITY_ADULT_STRICT = 120 as const;
@@ -131,7 +142,8 @@ function isManagedRuleId(id: number): boolean {
     (id >= DNR_TEMP_UNLOCK_ID_START && id <= DNR_TEMP_UNLOCK_ID_END) ||
     id === DNR_WHITELIST_ONLY_CATCHALL_ID ||
     (id >= DNR_WHITELIST_ONLY_ALLOW_START && id <= DNR_WHITELIST_ONLY_ALLOW_END) ||
-    (id >= DNR_ADULT_BLOCK_ID_START && id <= DNR_ADULT_BLOCK_ID_END)
+    (id >= DNR_ADULT_BLOCK_ID_START && id <= DNR_ADULT_BLOCK_ID_END) ||
+    (id >= DNR_TRACKER_BLOCK_ID_START && id <= DNR_TRACKER_BLOCK_ID_END)
   );
 }
 
@@ -248,6 +260,7 @@ export function buildDnrRules(
   whitelistOnlyMode?: WhitelistOnlyModeConfig,
   scheduledBlock?: ActiveScheduledBlockContext,
   adultContent?: AdultContentConfig,
+  trackingMonitor?: TrackingMonitorConfig,
 ): DnrRule[] {
   if (isPaused) return [];
 
@@ -565,6 +578,55 @@ export function buildDnrRules(
     scheduledIndex += 1;
   }
 
+  if (trackingMonitor?.enabled) {
+    if (
+      trackingMonitor.blockDetectedTrackers &&
+      rules.length < DNR_MAX_TOTAL_RULES
+    ) {
+      rules.push({
+        id: DNR_TRACKER_DOMAINS_RULE_ID,
+        priority: DNR_PRIORITY_TRACKER_BLOCK,
+        action: { type: 'block' },
+        condition: {
+          requestDomains: [...TRACKER_DOMAINS],
+          domainType: 'thirdParty',
+          resourceTypes: [
+            'script',
+            'xmlhttprequest',
+            'image',
+            'ping',
+            'sub_frame',
+            'other',
+          ],
+        },
+      });
+    }
+
+    if (
+      trackingMonitor.stripTrackingParams &&
+      rules.length < DNR_MAX_TOTAL_RULES
+    ) {
+      rules.push({
+        id: DNR_TRACKER_PARAMS_RULE_ID,
+        priority: DNR_PRIORITY_TRACKER_PARAMS,
+        action: {
+          type: 'redirect',
+          redirect: {
+            transform: {
+              queryTransform: {
+                removeParams: [...TRACKING_QUERY_PARAMS],
+              },
+            },
+          },
+        },
+        condition: {
+          urlFilter: '*?*',
+          resourceTypes: ['main_frame'],
+        },
+      });
+    }
+  }
+
   const enabledBlocks = blocklist.filter((entry) => entry.enabled);
   let blockIndex = 0;
   for (const entry of enabledBlocks) {
@@ -877,6 +939,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     );
     const whitelistOnlyMode = settings.whitelistOnlyMode;
     const adultContent = settings.adultContent;
+    const trackingMonitor = settings.trackingMonitor;
     const nextRules = buildDnrRules(
       blocklist,
       exceptions,
@@ -886,6 +949,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       whitelistOnlyMode,
       scheduledBlock,
       adultContent,
+      trackingMonitor,
     );
 
     if (dnrApi) {

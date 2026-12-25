@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   BarChart3,
   Clock,
+  Eye,
   Globe,
   Shield,
   Trash2,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   computeFilteredTwelveWeekReport,
+  computeTrackerReport,
   computeWebUsageReport,
   type WebUsageRange,
 } from '../../../src/background/analytics.ts';
@@ -17,9 +19,13 @@ import { Switch } from '../../../src/components/Switch.tsx';
 import {
   CONTENT_TYPES,
   PLATFORM_IDS,
+  TRACKER_CATEGORIES,
   type AnalyticsMap,
   type ContentType,
   type PlatformId,
+  type TrackerCategory,
+  type TrackerLogMap,
+  type TrackingMonitorConfig,
   type WebUsageMap,
 } from '../../../src/types/index.ts';
 import { PLATFORM_DISPLAY_NAMES } from '../tabs.ts';
@@ -27,11 +33,24 @@ import { PLATFORM_DISPLAY_NAMES } from '../tabs.ts';
 export interface ReportsTabProps {
   analytics: AnalyticsMap;
   webUsage: WebUsageMap;
+  trackerLog: TrackerLogMap;
   trackBrowserWideUsage: boolean;
+  trackingMonitor: TrackingMonitorConfig;
   now: () => Date;
   onClearAnalytics: () => Promise<boolean>;
   onToggleWebUsageTracking: (enabled: boolean) => Promise<boolean>;
+  onUpdateTrackingMonitorConfig: (
+    patch: Partial<TrackingMonitorConfig>,
+  ) => Promise<boolean>;
 }
+
+const TRACKER_CATEGORY_LABELS: Readonly<Record<TrackerCategory, string>> = {
+  advertising: 'Advertising',
+  analytics: 'Analytics',
+  social: 'Social Pixels',
+  session_replay: 'Session Replay',
+  fingerprinting: 'Fingerprinting',
+};
 
 const USAGE_RANGES: ReadonlyArray<{ id: WebUsageRange; label: string }> = [
   { id: 'today', label: 'Today' },
@@ -98,10 +117,13 @@ function formatShortDate(dateKey: string): string {
 export function ReportsTab({
   analytics,
   webUsage,
+  trackerLog,
   trackBrowserWideUsage,
+  trackingMonitor,
   now,
   onClearAnalytics,
   onToggleWebUsageTracking,
+  onUpdateTrackingMonitorConfig,
 }: ReportsTabProps) {
   const siteFilterId = useId();
   const typeFilterId = useId();
@@ -122,6 +144,15 @@ export function ReportsTab({
         now: now(),
       }),
     [webUsage, usageRange, now],
+  );
+
+  const trackerReport = useMemo(
+    () =>
+      computeTrackerReport(trackerLog, {
+        range: usageRange,
+        now: now(),
+      }),
+    [trackerLog, usageRange, now],
   );
 
   const maxDomainSeconds = useMemo(
@@ -1102,6 +1133,246 @@ export function ReportsTab({
         )}
       </section>
 
+      {/* Online Tracking Monitoring */}
+      <section
+        aria-label="Online Tracking Monitoring"
+        data-fl-tracking-section="true"
+        className="flex flex-col gap-4 rounded-lg border p-5"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Eye
+              className="h-4 w-4 shrink-0"
+              style={{ color: 'var(--fl-accent)' }}
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-sm font-semibold">
+                Online Tracking Monitoring
+              </h2>
+              <p
+                className="text-[11.5px]"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Detects third-party advertising, analytics, social, session-replay,
+                and fingerprinting trackers locally with optional DNR blocking.
+              </p>
+            </div>
+          </div>
+
+          <span
+            className="rounded border px-2 py-0.5 font-mono text-[10.5px] font-medium"
+            style={{
+              backgroundColor:
+                trackingMonitor.enabled && trackingMonitor.blockDetectedTrackers
+                  ? 'var(--fl-accent-subtle)'
+                  : 'var(--fl-surface-elevated)',
+              borderColor:
+                trackingMonitor.enabled && trackingMonitor.blockDetectedTrackers
+                  ? 'var(--fl-accent-border)'
+                  : 'var(--fl-border)',
+              color:
+                trackingMonitor.enabled && trackingMonitor.blockDetectedTrackers
+                  ? 'var(--fl-accent)'
+                  : 'var(--fl-text-muted)',
+            }}
+          >
+            {!trackingMonitor.enabled
+              ? 'Off'
+              : trackingMonitor.blockDetectedTrackers
+                ? 'Blocking Active'
+                : 'Monitoring'}
+          </span>
+        </div>
+
+        <div
+          className="grid grid-cols-1 gap-2.5 rounded-md border p-3 text-xs sm:grid-cols-3"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span>Monitor trackers</span>
+            <Switch
+              checked={trackingMonitor.enabled}
+              aria-label="Enable Online Tracking Monitoring"
+              onChange={(next) =>
+                void onUpdateTrackingMonitorConfig({ enabled: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Block trackers (DNR)</span>
+            <Switch
+              checked={trackingMonitor.blockDetectedTrackers}
+              aria-label="Block detected third-party trackers"
+              onChange={(next) =>
+                void onUpdateTrackingMonitorConfig({
+                  blockDetectedTrackers: next,
+                })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Strip tracking params</span>
+            <Switch
+              checked={trackingMonitor.stripTrackingParams}
+              aria-label="Strip URL tracking parameters"
+              onChange={(next) =>
+                void onUpdateTrackingMonitorConfig({
+                  stripTrackingParams: next,
+                })
+              }
+            />
+          </div>
+        </div>
+
+        {/* 4 Compact Tracker KPIs */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div
+            data-fl-tracker-kpi="detections"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Tracker Requests
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {trackerReport.totalDetections.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-tracker-kpi="blocked"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Blocked Trackers
+            </span>
+            <span
+              className="tabular-nums text-xl font-semibold"
+              style={{ color: 'var(--fl-accent)' }}
+            >
+              {trackerReport.blockedDetections.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-tracker-kpi="params"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Tracking Params
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {trackerReport.trackingParamsDetected.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-tracker-kpi="sites"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Sites Tracked
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {trackerReport.sitesTracked.toLocaleString()}
+            </span>
+          </div>
+        </div>
+
+        {/* Category Pills */}
+        <div className="flex flex-wrap gap-2">
+          {TRACKER_CATEGORIES.map((cat) => (
+            <span
+              key={cat}
+              className="tabular-nums rounded border px-2 py-1 font-mono text-[11px]"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color:
+                  trackerReport.byCategory[cat] > 0
+                    ? 'var(--fl-text)'
+                    : 'var(--fl-text-muted)',
+              }}
+            >
+              {TRACKER_CATEGORY_LABELS[cat]}:{' '}
+              {trackerReport.byCategory[cat].toLocaleString()}
+            </span>
+          ))}
+        </div>
+
+        {/* Top Tracked Sites */}
+        {trackerReport.topSites.length === 0 ? (
+          <div
+            className="rounded-md border border-dashed px-4 py-6 text-center text-xs"
+            style={{
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-muted)',
+            }}
+          >
+            No third-party trackers detected for this range yet.
+          </div>
+        ) : (
+          <ul
+            data-fl-tracked-sites="true"
+            className="flex flex-col gap-1.5"
+          >
+            {trackerReport.topSites.slice(0, 8).map((site) => (
+              <li
+                key={site.siteDomain}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                }}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate font-mono font-medium">
+                    {site.siteDomain}
+                  </span>
+                  <span
+                    className="shrink-0 text-[10.5px]"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    {site.trackerCount} tracker
+                    {site.trackerCount === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <span
+                  className="tabular-nums shrink-0 font-mono text-[11px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  <strong style={{ color: 'var(--fl-text)' }}>
+                    {site.totalDetections}
+                  </strong>{' '}
+                  req · {site.blockedDetections} blocked ·{' '}
+                  {site.trackingParamsDetected} params
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       {/* Clear History Confirmation Dialog */}
       <dialog
         ref={clearDialogRef}
@@ -1135,9 +1406,9 @@ export function ReportsTab({
                 style={{ color: 'var(--fl-text-muted)' }}
               >
                 This permanently removes your local 12-week count history,
-                estimated time reclaimed stats, and browser-wide usage
-                statistics. Your profiles, schedules, limits, and filters will
-                not be affected.
+                estimated time reclaimed stats, browser-wide usage statistics,
+                and tracker detection logs. Your profiles, schedules, limits,
+                and filters will not be affected.
               </p>
             </div>
           </div>
