@@ -21,6 +21,7 @@ import {
   BUILT_IN_PROFILE_IDS,
   createDefaultBlockedPageAppearance,
   createDefaultSiteAccessConfig,
+  createDefaultWhitelistOnlyModeConfig,
 } from '../../src/storage/defaults.ts';
 import {
   storageStore as defaultStorageStore,
@@ -799,6 +800,35 @@ export function OptionsApp({
     return true;
   };
 
+  const handleUpdateWhitelistOnlyMode = async (patch: {
+    enabled?: boolean;
+    allowLocalhost?: boolean;
+    redirectUrl?: string | null;
+  }): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_WHITELIST_ONLY_MODE', patch);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Modify Whitelist-Only Browsing Mode',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateWhitelistOnlyMode(patch);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Whitelist-Only Browsing Mode settings.',
+    });
+    return true;
+  };
+
   const handleRevokeSiteUnlock = async (
     domain: string,
     pathPrefix?: string,
@@ -1358,12 +1388,17 @@ export function OptionsApp({
               siteAccess={
                 settings.siteAccess ?? createDefaultSiteAccessConfig()
               }
+              whitelistOnlyMode={
+                settings.whitelistOnlyMode ??
+                createDefaultWhitelistOnlyModeConfig()
+              }
               frictionPinConfigured={settings.frictionLock.pinHash !== null}
               tempSiteUnlocks={effectiveState.tempSiteUnlocks ?? []}
               onSaveBlocklist={handleSaveBlocklist}
               onSaveDomainExceptions={handleSaveDomainExceptions}
               onUpdateBlockedPageAppearance={handleUpdateBlockedPageAppearance}
               onUpdateSiteAccess={handleUpdateSiteAccess}
+              onUpdateWhitelistOnlyMode={handleUpdateWhitelistOnlyMode}
               onRevokeSiteUnlock={handleRevokeSiteUnlock}
             />
           ) : activeTab === 'keywords' ? (

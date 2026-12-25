@@ -267,6 +267,23 @@ export const TempSiteUnlockSchema = z.object({
 });
 export type TempSiteUnlock = z.infer<typeof TempSiteUnlockSchema>;
 
+export const ExternalHttpUrlSchema = z
+  .string()
+  .url()
+  .refine(
+    (value) => /^https?:\/\//i.test(value),
+    'Expected an http:// or https:// URL',
+  );
+
+export const WhitelistOnlyModeConfigSchema = z.object({
+  enabled: z.boolean(),
+  allowLocalhost: z.boolean(),
+  redirectUrl: ExternalHttpUrlSchema.nullable(),
+});
+export type WhitelistOnlyModeConfig = z.infer<
+  typeof WhitelistOnlyModeConfigSchema
+>;
+
 export const GlobalSettingsSchema = z.object({
   schemaVersion: z.number().int().min(1),
   activeMode: AppModeSchema,
@@ -276,6 +293,7 @@ export const GlobalSettingsSchema = z.object({
   frictionLock: FrictionLockConfigSchema,
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: SiteAccessConfigSchema.optional(),
+  whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   updatedAt: IsoDateTimeSchema,
 });
 export type GlobalSettings = z.infer<typeof GlobalSettingsSchema>;
@@ -433,14 +451,6 @@ export type ZappedElement = z.infer<typeof ZappedElementSchema>;
 // 5b. Custom Website Blocklist & Arbitrary Domain Exceptions
 // ---------------------------------------------------------------------------
 
-export const ExternalHttpUrlSchema = z
-  .string()
-  .url()
-  .refine(
-    (value) => /^https?:\/\//i.test(value),
-    'Expected an http:// or https:// URL',
-  );
-
 export const CustomBlockEntrySchema = z.object({
   id: z.string().min(1),
   domain: z.string().min(1).max(253),
@@ -522,6 +532,7 @@ export const EffectiveStateSchema = z.object({
   intentionality: IntentionalityConfigSchema,
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: EffectiveSiteAccessSummarySchema.optional(),
+  whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   tempSiteUnlocks: z.array(TempSiteUnlockSchema).optional(),
   isFrictionLocked: z.boolean(),
   unlockedUntil: z.number().int().nonnegative().nullable(),
@@ -546,6 +557,7 @@ export const ExportedSettingsSchema = z.strictObject({
   frictionLock: ExportedFrictionLockSchema,
   blockedPageAppearance: BlockedPageAppearanceSchema.optional(),
   siteAccess: ExportedSiteAccessConfigSchema.optional(),
+  whitelistOnlyMode: WhitelistOnlyModeConfigSchema.optional(),
   updatedAt: IsoDateTimeSchema,
 });
 

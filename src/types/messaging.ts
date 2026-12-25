@@ -173,6 +173,11 @@ export const RequestPayloadSchemas = {
     defaultUnlockMinutes: z.number().int().min(1).max(240).optional(),
     allowedDurations: SiteAccessConfigSchema.shape.allowedDurations.optional(),
   }),
+  UPDATE_WHITELIST_ONLY_MODE: z.object({
+    enabled: z.boolean().optional(),
+    allowLocalhost: z.boolean().optional(),
+    redirectUrl: z.string().nullable().optional(),
+  }),
   UNLOCK_SITE_TEMPORARILY: z.object({
     domain: z.string().min(1),
     pathPrefix: z.string().optional(),
@@ -287,6 +292,11 @@ export interface RequestPayloadMap {
     defaultUnlockMinutes?: number;
     allowedDurations?: number[];
   };
+  UPDATE_WHITELIST_ONLY_MODE: {
+    enabled?: boolean;
+    allowLocalhost?: boolean;
+    redirectUrl?: string | null;
+  };
   UNLOCK_SITE_TEMPORARILY: {
     domain: string;
     pathPrefix?: string;
@@ -356,6 +366,7 @@ export interface RequestResponseMap {
   UPDATE_INTENTIONALITY: GlobalSettings;
   UPDATE_BLOCKED_PAGE_APPEARANCE: GlobalSettings;
   UPDATE_SITE_ACCESS: GlobalSettings;
+  UPDATE_WHITELIST_ONLY_MODE: GlobalSettings;
   UNLOCK_SITE_TEMPORARILY: {
     unlock: TempSiteUnlock;
     activeUnlocks: TempSiteUnlock[];

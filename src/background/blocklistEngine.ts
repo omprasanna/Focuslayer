@@ -6,9 +6,12 @@ import {
   type CustomBlockEntry,
   type DomainExceptionEntry,
   type TempSiteUnlock,
+  type WhitelistOnlyModeConfig,
 } from '../types/index.ts';
 import {
   evaluateCustomBlockForUrl,
+  extractRegistrableHost,
+  isLocalhostUrl,
   validateExternalRedirectUrl,
 } from '../utils/domainMatcher.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
@@ -23,10 +26,15 @@ export const DNR_DOMAIN_EXCEPTION_ID_START = 20_000 as const;
 export const DNR_DOMAIN_EXCEPTION_ID_END = 24_999 as const;
 export const DNR_TEMP_UNLOCK_ID_START = 25_000 as const;
 export const DNR_TEMP_UNLOCK_ID_END = 29_999 as const;
+export const DNR_WHITELIST_ONLY_CATCHALL_ID = 30_000 as const;
+export const DNR_WHITELIST_ONLY_ALLOW_START = 30_001 as const;
+export const DNR_WHITELIST_ONLY_ALLOW_END = 30_010 as const;
 export const DNR_MAX_RULES_PER_BAND = 5_000 as const;
 export const DNR_MAX_TOTAL_RULES = 5_000 as const;
 export const DNR_MAX_REGEX_RULES = 1_000 as const;
 
+export const DNR_PRIORITY_WHITELIST_ONLY = 1 as const;
+export const DNR_PRIORITY_WHITELIST_ONLY_ALLOW = 5 as const;
 export const DNR_PRIORITY_CUSTOM_BLOCK = 10 as const;
 export const DNR_PRIORITY_DOMAIN_EXCEPTION = 100 as const;
 export const DNR_PRIORITY_TEMP_UNLOCK = 150 as const;
@@ -84,7 +92,9 @@ function isManagedRuleId(id: number): boolean {
   return (
     (id >= DNR_CUSTOM_BLOCK_ID_START && id <= DNR_CUSTOM_BLOCK_ID_END) ||
     (id >= DNR_DOMAIN_EXCEPTION_ID_START && id <= DNR_DOMAIN_EXCEPTION_ID_END) ||
-    (id >= DNR_TEMP_UNLOCK_ID_START && id <= DNR_TEMP_UNLOCK_ID_END)
+    (id >= DNR_TEMP_UNLOCK_ID_START && id <= DNR_TEMP_UNLOCK_ID_END) ||
+    id === DNR_WHITELIST_ONLY_CATCHALL_ID ||
+    (id >= DNR_WHITELIST_ONLY_ALLOW_START && id <= DNR_WHITELIST_ONLY_ALLOW_END)
   );
 }
 
@@ -92,13 +102,19 @@ function isManagedRuleId(id: number): boolean {
  * Builds the relative extension path to the dedicated FocusLayer Blocked Page.
  */
 export function buildBlockedPageUrl(
-  entry: Pick<CustomBlockEntry, 'id' | 'domain' | 'label' | 'pathPrefix'>,
-  reason: 'blocklist' = 'blocklist',
+  entry:
+    | Pick<CustomBlockEntry, 'id' | 'domain' | 'label' | 'pathPrefix'>
+    | { id?: string; domain?: string; label?: string; pathPrefix?: string },
+  reason: 'blocklist' | 'whitelist_only' = 'blocklist',
 ): string {
   const params = new URLSearchParams();
-  params.set('domain', entry.domain);
+  if (entry.domain) {
+    params.set('domain', entry.domain);
+  }
   params.set('reason', reason);
-  params.set('ruleId', entry.id);
+  if (entry.id) {
+    params.set('ruleId', entry.id);
+  }
   if (entry.pathPrefix) {
     params.set('path', entry.pathPrefix);
   }
@@ -143,6 +159,9 @@ function resolveSafeRedirectUrl(
   entry: CustomBlockEntry,
   blocklist: readonly CustomBlockEntry[],
   exceptions: readonly DomainExceptionEntry[],
+  tempUnlocks?: readonly TempSiteUnlock[],
+  nowMs?: number,
+  whitelistOnlyMode?: WhitelistOnlyModeConfig,
 ): string | null {
   if (!entry.redirectUrl) return null;
   const validated = validateExternalRedirectUrl(entry.redirectUrl);
@@ -153,13 +172,17 @@ function resolveSafeRedirectUrl(
     blocklist,
     exceptions,
     false,
+    tempUnlocks,
+    nowMs,
+    whitelistOnlyMode,
   );
   return evalResult.blocked ? null : validated.url;
 }
 
 /**
- * Compiles enabled custom blocklist entries and domain exceptions into MV3
- * `declarativeNetRequest` dynamic rules with loop protection.
+ * Compiles enabled custom blocklist entries, domain exceptions, temporary site
+ * unlocks, and Whitelist-Only Mode rules into MV3 `declarativeNetRequest`
+ * dynamic rules with loop protection.
  */
 export function buildDnrRules(
   blocklist: readonly CustomBlockEntry[],
@@ -167,6 +190,7 @@ export function buildDnrRules(
   isPaused: boolean = false,
   tempUnlocks: readonly TempSiteUnlock[] = [],
   nowMs: number = Date.now(),
+  whitelistOnlyMode?: WhitelistOnlyModeConfig,
 ): DnrRule[] {
   if (isPaused) return [];
 
@@ -215,6 +239,102 @@ export function buildDnrRules(
     exceptionIndex += 1;
   }
 
+  // Reserve and emit Whitelist-Only Mode rules before blocklist so the
+  // catch-all is never starved by a large custom blocklist.
+  if (whitelistOnlyMode?.enabled) {
+    let allowId = DNR_WHITELIST_ONLY_ALLOW_START;
+    const pushAllow = (condition: DnrRuleCondition) => {
+      if (allowId > DNR_WHITELIST_ONLY_ALLOW_END) return;
+      if (rules.length >= DNR_MAX_TOTAL_RULES) return;
+      const isRegex = condition.regexFilter !== undefined;
+      if (isRegex && regexCount >= DNR_MAX_REGEX_RULES) return;
+      if (isRegex) regexCount += 1;
+      rules.push({
+        id: allowId,
+        priority: DNR_PRIORITY_WHITELIST_ONLY_ALLOW,
+        action: { type: 'allow' },
+        condition,
+      });
+      allowId += 1;
+    };
+
+    if (whitelistOnlyMode.allowLocalhost) {
+      pushAllow({
+        urlFilter: '||localhost^',
+        resourceTypes: ['main_frame'],
+        isUrlFilterCaseSensitive: false,
+      });
+      pushAllow({
+        urlFilter: '||127.0.0.1^',
+        resourceTypes: ['main_frame'],
+        isUrlFilterCaseSensitive: false,
+      });
+      pushAllow({
+        regexFilter: '^https?://\\[::1\\](:[0-9]+)?(/|\\?|#|$)',
+        resourceTypes: ['main_frame'],
+        isUrlFilterCaseSensitive: false,
+      });
+    }
+
+    let safeWlRedirectUrl: string | null = null;
+    if (whitelistOnlyMode.redirectUrl) {
+      const validated = validateExternalRedirectUrl(whitelistOnlyMode.redirectUrl);
+      if (validated.ok) {
+        const evalTarget = evaluateCustomBlockForUrl(
+          validated.url,
+          blocklist,
+          exceptions,
+          false,
+        );
+        if (!evalTarget.blocked) {
+          safeWlRedirectUrl = validated.url;
+          const redirectHost = extractRegistrableHost(validated.url);
+          if (
+            redirectHost &&
+            !(whitelistOnlyMode.allowLocalhost && isLocalhostUrl(validated.url))
+          ) {
+            if (redirectHost === '[::1]' || redirectHost === '::1') {
+              pushAllow({
+                regexFilter: '^https?://\\[::1\\](:[0-9]+)?(/|\\?|#|$)',
+                resourceTypes: ['main_frame'],
+                isUrlFilterCaseSensitive: false,
+              });
+            } else {
+              pushAllow(
+                buildRuleCondition({
+                  domain: redirectHost,
+                  matchSubdomains: false,
+                }),
+              );
+            }
+          }
+        }
+      }
+    }
+
+    if (
+      rules.length < DNR_MAX_TOTAL_RULES &&
+      regexCount < DNR_MAX_REGEX_RULES
+    ) {
+      regexCount += 1;
+      rules.push({
+        id: DNR_WHITELIST_ONLY_CATCHALL_ID,
+        priority: DNR_PRIORITY_WHITELIST_ONLY,
+        action: {
+          type: 'redirect',
+          redirect: safeWlRedirectUrl
+            ? { url: safeWlRedirectUrl }
+            : { extensionPath: buildBlockedPageUrl({}, 'whitelist_only') },
+        },
+        condition: {
+          regexFilter: '^https?://',
+          resourceTypes: ['main_frame'],
+          isUrlFilterCaseSensitive: false,
+        },
+      });
+    }
+  }
+
   const enabledBlocks = blocklist.filter((entry) => entry.enabled);
   let blockIndex = 0;
   for (const entry of enabledBlocks) {
@@ -225,7 +345,14 @@ export function buildDnrRules(
     const isRegex = condition.regexFilter !== undefined;
     if (isRegex && regexCount >= DNR_MAX_REGEX_RULES) continue;
     if (isRegex) regexCount += 1;
-    const safeExternalUrl = resolveSafeRedirectUrl(entry, blocklist, exceptions);
+    const safeExternalUrl = resolveSafeRedirectUrl(
+      entry,
+      blocklist,
+      exceptions,
+      tempUnlocks,
+      nowMs,
+      whitelistOnlyMode,
+    );
     rules.push({
       id: DNR_CUSTOM_BLOCK_ID_START + blockIndex,
       priority: computeDnrBlockPriority(entry),
@@ -359,11 +486,15 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
   }
 
   function resolveDestinationUrl(
-    entry: CustomBlockEntry,
-    effectiveRedirectUrl: string | null,
+    evaluation: Extract<ReturnType<typeof evaluateCustomBlockForUrl>, { blocked: true }>,
   ): string {
-    if (effectiveRedirectUrl) return effectiveRedirectUrl;
-    return getExtensionUrl(buildBlockedPageUrl(entry));
+    if (evaluation.effectiveRedirectUrl) return evaluation.effectiveRedirectUrl;
+    if (evaluation.reason === 'blocklist') {
+      return getExtensionUrl(buildBlockedPageUrl(evaluation.entry, 'blocklist'));
+    }
+    return getExtensionUrl(
+      buildBlockedPageUrl({ domain: evaluation.domain }, 'whitelist_only'),
+    );
   }
 
   async function enforceOpenTabs(
@@ -372,6 +503,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     isPaused: boolean,
     tempUnlocks: readonly TempSiteUnlock[] = [],
     nowMs: number = now().getTime(),
+    whitelistOnlyMode?: WhitelistOnlyModeConfig,
   ): Promise<number> {
     if (isPaused || !tabsApi) return 0;
 
@@ -392,13 +524,11 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
         false,
         tempUnlocks,
         nowMs,
+        whitelistOnlyMode,
       );
       if (!evaluation.blocked) continue;
 
-      const destination = resolveDestinationUrl(
-        evaluation.entry,
-        evaluation.effectiveRedirectUrl,
-      );
+      const destination = resolveDestinationUrl(evaluation);
       if (destination === tab.url) continue;
 
       try {
@@ -422,12 +552,14 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       getActiveTempUnlocks(currentNow),
     ]);
     const isPaused = settings.isPaused === true;
+    const whitelistOnlyMode = settings.whitelistOnlyMode;
     const nextRules = buildDnrRules(
       blocklist,
       exceptions,
       isPaused,
       tempUnlocks,
       nowMs,
+      whitelistOnlyMode,
     );
 
     if (dnrApi) {
@@ -446,7 +578,14 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     }
 
     await scheduleNextExpiryAlarm(tempUnlocks);
-    await enforceOpenTabs(blocklist, exceptions, isPaused, tempUnlocks, nowMs);
+    await enforceOpenTabs(
+      blocklist,
+      exceptions,
+      isPaused,
+      tempUnlocks,
+      nowMs,
+      whitelistOnlyMode,
+    );
   }
 
   const syncRules = enqueueSync(runSync);
@@ -552,13 +691,11 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       settings.isPaused === true,
       tempUnlocks,
       currentNow.getTime(),
+      settings.whitelistOnlyMode,
     );
     if (!evaluation.blocked) return false;
 
-    const destination = resolveDestinationUrl(
-      evaluation.entry,
-      evaluation.effectiveRedirectUrl,
-    );
+    const destination = resolveDestinationUrl(evaluation);
     if (destination === targetUrl) return false;
 
     try {

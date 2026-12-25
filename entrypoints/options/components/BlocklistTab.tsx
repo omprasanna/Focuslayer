@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Globe,
   Image as ImageIcon,
@@ -30,6 +31,7 @@ import {
   type DomainExceptionEntry,
   type SiteAccessConfig,
   type TempSiteUnlock,
+  type WhitelistOnlyModeConfig,
 } from '../../../src/types/index.ts';
 import {
   normalizeDomainInput,
@@ -41,6 +43,7 @@ export interface BlocklistTabProps {
   domainExceptions: readonly DomainExceptionEntry[];
   blockedPageAppearance: BlockedPageAppearance;
   siteAccess: SiteAccessConfig;
+  whitelistOnlyMode: WhitelistOnlyModeConfig;
   frictionPinConfigured: boolean;
   tempSiteUnlocks: readonly TempSiteUnlock[];
   onSaveBlocklist: (next: CustomBlockEntry[]) => Promise<boolean>;
@@ -54,6 +57,11 @@ export interface BlocklistTabProps {
     useFrictionPinFallback?: boolean;
     defaultUnlockMinutes?: number;
     allowedDurations?: number[];
+  }) => Promise<boolean>;
+  onUpdateWhitelistOnlyMode: (patch: {
+    enabled?: boolean;
+    allowLocalhost?: boolean;
+    redirectUrl?: string | null;
   }) => Promise<boolean>;
   onRevokeSiteUnlock: (domain: string, pathPrefix?: string) => Promise<boolean>;
 }
@@ -141,15 +149,21 @@ export function BlocklistTab({
   domainExceptions,
   blockedPageAppearance,
   siteAccess,
+  whitelistOnlyMode,
   frictionPinConfigured,
   tempSiteUnlocks,
   onSaveBlocklist,
   onSaveDomainExceptions,
   onUpdateBlockedPageAppearance,
   onUpdateSiteAccess,
+  onUpdateWhitelistOnlyMode,
   onRevokeSiteUnlock,
 }: BlocklistTabProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const [wlRedirectInput, setWlRedirectInput] = useState(
+    whitelistOnlyMode.redirectUrl ?? '',
+  );
+  const [wlError, setWlError] = useState<string | null>(null);
   const [imageUrlInput, setImageUrlInput] = useState(
     blockedPageAppearance.customImageUrl ?? '',
   );
@@ -163,6 +177,10 @@ export function BlocklistTab({
   const [newSitePassword, setNewSitePassword] = useState('');
   const [confirmSitePassword, setConfirmSitePassword] = useState('');
   const [siteAccessError, setSiteAccessError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setWlRedirectInput(whitelistOnlyMode.redirectUrl ?? '');
+  }, [whitelistOnlyMode.redirectUrl]);
 
   useEffect(() => {
     setImageUrlInput(blockedPageAppearance.customImageUrl ?? '');
@@ -451,6 +469,23 @@ export function BlocklistTab({
     }
   };
 
+  const handleSaveWhitelistRedirect = async () => {
+    setWlError(null);
+    const trimmed = wlRedirectInput.trim();
+    if (!trimmed) {
+      await onUpdateWhitelistOnlyMode({ redirectUrl: null });
+      return;
+    }
+    const checked = validateExternalRedirectUrl(trimmed);
+    if (!checked.ok) {
+      setWlError(checked.error);
+      return;
+    }
+    await onUpdateWhitelistOnlyMode({ redirectUrl: checked.url });
+  };
+
+  const activeExceptionCount = domainExceptions.filter((e) => e.enabled).length;
+
   return (
     <div className="flex flex-col gap-6">
       <header className="flex flex-col gap-1">
@@ -463,6 +498,187 @@ export function BlocklistTab({
           exceptions that always bypass blocks.
         </p>
       </header>
+
+      {/* Section 0: Whitelist-Only Browsing Mode */}
+      <section
+        aria-labelledby="fl-whitelist-only-heading"
+        className="overflow-hidden rounded-lg border"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: whitelistOnlyMode.enabled
+            ? 'var(--fl-accent-border)'
+            : 'var(--fl-border)',
+        }}
+      >
+        <div
+          className="flex items-center justify-between border-b px-4 py-3"
+          style={{
+            backgroundColor: whitelistOnlyMode.enabled
+              ? 'var(--fl-accent-subtle)'
+              : 'var(--fl-surface-low)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <ShieldCheck
+              className="h-4 w-4"
+              style={{
+                color: whitelistOnlyMode.enabled
+                  ? 'var(--fl-accent)'
+                  : 'var(--fl-text-muted)',
+              }}
+              aria-hidden="true"
+            />
+            <h2
+              id="fl-whitelist-only-heading"
+              className="text-sm font-semibold"
+            >
+              Whitelist-Only Browsing Mode
+            </h2>
+            <span
+              className="tabular-nums rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-medium"
+              style={
+                whitelistOnlyMode.enabled
+                  ? {
+                      backgroundColor: 'var(--fl-surface)',
+                      borderColor: 'var(--fl-accent-border)',
+                      color: 'var(--fl-accent)',
+                    }
+                  : {
+                      backgroundColor: 'var(--fl-surface-elevated)',
+                      borderColor: 'var(--fl-border)',
+                      color: 'var(--fl-text-muted)',
+                    }
+              }
+            >
+              {whitelistOnlyMode.enabled
+                ? `ON · ${activeExceptionCount} allowed`
+                : 'OFF'}
+            </span>
+          </div>
+          <Switch
+            checked={whitelistOnlyMode.enabled}
+            aria-label="Enable Whitelist-Only Browsing Mode"
+            onChange={(next) =>
+              void onUpdateWhitelistOnlyMode({ enabled: next })
+            }
+          />
+        </div>
+
+        <div className="flex flex-col gap-3 p-4">
+          <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
+            Block the entire web except websites in your{' '}
+            <strong style={{ color: 'var(--fl-text-secondary)' }}>
+              Website Exceptions
+            </strong>{' '}
+            list and active temporary unlocks. Browser internal pages and
+            FocusLayer settings are always accessible.
+          </p>
+
+          {whitelistOnlyMode.enabled && activeExceptionCount === 0 ? (
+            <div
+              role="status"
+              data-fl-whitelist-zero-warning="true"
+              className="flex items-start gap-2 rounded-md border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-warning-subtle)',
+                borderColor: 'var(--fl-warning-border)',
+                color: 'var(--fl-warning)',
+              }}
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                No Website Exceptions are currently enabled — nearly all{' '}
+                <code>http://</code> and <code>https://</code> websites will be
+                blocked until you add exceptions below.
+              </span>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <span>Allow localhost &amp; local dev servers (localhost, 127.0.0.1, ::1)</span>
+            <Switch
+              checked={whitelistOnlyMode.allowLocalhost}
+              aria-label="Allow localhost and local dev servers"
+              onChange={(next) =>
+                void onUpdateWhitelistOnlyMode({ allowLocalhost: next })
+              }
+            />
+          </div>
+
+          <div
+            className="flex flex-col gap-1.5 border-t pt-3"
+            style={{ borderColor: 'var(--fl-border)' }}
+          >
+            <label
+              htmlFor="fl-whitelist-redirect-url"
+              className="text-xs font-medium"
+            >
+              Redirect non-whitelisted sites to URL (optional)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id="fl-whitelist-redirect-url"
+                type="text"
+                name="whitelistRedirectUrl"
+                value={wlRedirectInput}
+                onChange={(e) => setWlRedirectInput(e.target.value)}
+                placeholder="Leave blank for FocusLayer Blocked Page, or https://..."
+                aria-label="Whitelist-Only redirect URL"
+                className="h-8 min-w-[220px] flex-1 rounded-md border px-2.5 font-mono text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text)',
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveWhitelistRedirect()}
+                className="h-8 cursor-pointer rounded-md px-3 text-xs font-semibold"
+                style={{
+                  backgroundColor: 'var(--fl-segment-active-bg)',
+                  color: 'var(--fl-segment-active-text)',
+                }}
+              >
+                Save Redirect
+              </button>
+              {whitelistOnlyMode.redirectUrl ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWlError(null);
+                    setWlRedirectInput('');
+                    void onUpdateWhitelistOnlyMode({ redirectUrl: null });
+                  }}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-xs"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-muted)',
+                  }}
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                  Clear
+                </button>
+              ) : null}
+            </div>
+            {wlError ? (
+              <p
+                role="alert"
+                className="rounded-md border px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-danger-subtle)',
+                  borderColor: 'var(--fl-danger-border)',
+                  color: 'var(--fl-danger)',
+                }}
+              >
+                {wlError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      </section>
 
       {/* Section 1: Custom Website Blocklist */}
       <section

@@ -1093,4 +1093,60 @@ describe('OptionsApp', () => {
     const rawUnlocks = await fakeBrowser.storage.local.get('fl_bg:site_unlocks');
     expect(rawUnlocks['fl_bg:site_unlocks']).toEqual([]);
   });
+
+  it('toggles Whitelist-Only Browsing Mode, warns when 0 exceptions exist, configures localhost and redirect URL', async () => {
+    await renderOptions('#blocklist');
+
+    expect(container.textContent).toContain('Whitelist-Only Browsing Mode');
+    expect(
+      container.querySelector('[data-fl-whitelist-zero-warning="true"]'),
+    ).toBeNull();
+
+    // Enable Whitelist-Only Mode -> zero-exceptions warning appears
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable Whitelist-Only Browsing Mode"]',
+      ) as HTMLButtonElement,
+    );
+    expect(
+      container.querySelector('[data-fl-whitelist-zero-warning="true"]'),
+    ).not.toBeNull();
+
+    // Toggle localhost off
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Allow localhost and local dev servers"]',
+      ) as HTMLButtonElement,
+    );
+
+    // Invalid redirect URL shows alert and does not save
+    const redirectInput = container.querySelector(
+      'input[name="whitelistRedirectUrl"]',
+    ) as HTMLInputElement;
+    await setInputValue(redirectInput, 'javascript:alert(1)');
+    await clickEl(findButton('Save Redirect'));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'https://',
+    );
+
+    // Valid redirect URL saves cleanly
+    await setInputValue(redirectInput, 'https://en.wikipedia.org/');
+    await clickEl(findButton('Save Redirect'));
+
+    expect((await store.getSettings()).whitelistOnlyMode).toEqual({
+      enabled: true,
+      allowLocalhost: false,
+      redirectUrl: 'https://en.wikipedia.org/',
+    });
+
+    // Adding a Website Exception clears the zero-exceptions warning
+    const exInput = container.querySelector(
+      'input[name="exceptionDomain"]',
+    ) as HTMLInputElement;
+    await setInputValue(exInput, 'wikipedia.org');
+    await clickEl(findButton('Add Exception'));
+    expect(
+      container.querySelector('[data-fl-whitelist-zero-warning="true"]'),
+    ).toBeNull();
+  });
 });

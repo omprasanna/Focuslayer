@@ -1297,4 +1297,89 @@ describe('background message router', () => {
     });
     expect(okUnlock.ok).toBe(true);
   });
+
+  it('enforces Friction Lock on Whitelist-Only Mode loosening, validates redirectUrl, and round-trips export/import', async () => {
+    mountRouter();
+
+    const pinHash = await sha256Hex('2468');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    // Rejects unsafe redirectUrl
+    const badRedirect = await sendRequest('UPDATE_WHITELIST_ONLY_MODE', {
+      redirectUrl: 'javascript:alert(1)',
+    });
+    expect(badRedirect.ok).toBe(false);
+    if (!badRedirect.ok) {
+      expect(badRedirect.error).toBe('INVALID_PAYLOAD');
+    }
+
+    // Enabling Whitelist-Only Mode while locked is allowed (tightening)
+    const enableRes = await sendRequest('UPDATE_WHITELIST_ONLY_MODE', {
+      enabled: true,
+      allowLocalhost: false,
+      redirectUrl: null,
+    });
+    expect(enableRes.ok).toBe(true);
+
+    // Disabling, enabling allowLocalhost, or changing redirectUrl while locked are blocked
+    const disableLocked = await sendRequest('UPDATE_WHITELIST_ONLY_MODE', {
+      enabled: false,
+    });
+    expect(disableLocked.ok).toBe(false);
+    if (!disableLocked.ok) expect(disableLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    const localhostLocked = await sendRequest('UPDATE_WHITELIST_ONLY_MODE', {
+      allowLocalhost: true,
+    });
+    expect(localhostLocked.ok).toBe(false);
+    if (!localhostLocked.ok) expect(localhostLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    const redirectLocked = await sendRequest('UPDATE_WHITELIST_ONLY_MODE', {
+      redirectUrl: 'https://en.wikipedia.org/',
+    });
+    expect(redirectLocked.ok).toBe(false);
+    if (!redirectLocked.ok) expect(redirectLocked.error).toBe('LOCKED_BY_FRICTION');
+
+    // Export/Import preserves whitelistOnlyMode cleanly
+    const exported = await store.exportConfig({ now: fixedNow });
+    expect(exported.data.settings.whitelistOnlyMode).toEqual({
+      enabled: true,
+      allowLocalhost: false,
+      redirectUrl: null,
+    });
+
+    // Unlock via PIN -> changing settings and disabling succeed
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    const updateUnlocked = await sendRequest('UPDATE_WHITELIST_ONLY_MODE', {
+      allowLocalhost: true,
+      redirectUrl: 'https://en.wikipedia.org/',
+    });
+    expect(updateUnlocked.ok).toBe(true);
+    if (updateUnlocked.ok) {
+      expect(updateUnlocked.data.whitelistOnlyMode).toEqual({
+        enabled: true,
+        allowLocalhost: true,
+        redirectUrl: 'https://en.wikipedia.org/',
+      });
+    }
+
+    const disableUnlocked = await sendRequest('UPDATE_WHITELIST_ONLY_MODE', {
+      enabled: false,
+    });
+    expect(disableUnlocked.ok).toBe(true);
+    if (disableUnlocked.ok) {
+      expect(disableUnlocked.data.whitelistOnlyMode?.enabled).toBe(false);
+    }
+  });
 });

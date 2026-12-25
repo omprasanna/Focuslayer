@@ -9,7 +9,12 @@ import {
   DNR_PRIORITY_CUSTOM_BLOCK,
   DNR_PRIORITY_DOMAIN_EXCEPTION,
   DNR_PRIORITY_TEMP_UNLOCK,
+  DNR_PRIORITY_WHITELIST_ONLY,
+  DNR_PRIORITY_WHITELIST_ONLY_ALLOW,
   DNR_TEMP_UNLOCK_ID_START,
+  DNR_WHITELIST_ONLY_ALLOW_END,
+  DNR_WHITELIST_ONLY_ALLOW_START,
+  DNR_WHITELIST_ONLY_CATCHALL_ID,
   buildDnrRules,
   createBlocklistEngine,
   type AlarmsApiLike,
@@ -348,5 +353,146 @@ describe('blocklistEngine', () => {
     expect(dnrRules.some((r) => r.id === DNR_TEMP_UNLOCK_ID_START)).toBe(false);
     expect(alarmsApi.clear).toHaveBeenCalledWith(ALARM_SITE_UNLOCK_EXPIRY);
     expect(tabsApi.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds Whitelist-Only DNR catch-all and allow rules, enforces open tabs, and cleans up on disable/pause', async () => {
+    const wlRules = buildDnrRules(
+      [],
+      [
+        {
+          id: 'e-wiki',
+          domain: 'wikipedia.org',
+          matchSubdomains: true,
+          enabled: true,
+          createdAt: NOW_ISO,
+        },
+      ],
+      false,
+      [],
+      Date.parse(NOW_ISO),
+      {
+        enabled: true,
+        allowLocalhost: true,
+        redirectUrl: 'https://focus.example.org/',
+      },
+    );
+
+    const catchAll = wlRules.find((r) => r.id === DNR_WHITELIST_ONLY_CATCHALL_ID)!;
+    expect(catchAll).toBeDefined();
+    expect(catchAll.priority).toBe(DNR_PRIORITY_WHITELIST_ONLY);
+    expect(catchAll.condition.regexFilter).toBe('^https?://');
+    expect(catchAll.action.redirect?.url).toBe('https://focus.example.org/');
+
+    const allowBand = wlRules.filter(
+      (r) =>
+        r.id >= DNR_WHITELIST_ONLY_ALLOW_START &&
+        r.id <= DNR_WHITELIST_ONLY_ALLOW_END,
+    );
+    expect(allowBand.every((r) => r.priority === DNR_PRIORITY_WHITELIST_ONLY_ALLOW)).toBe(true);
+    expect(allowBand.some((r) => r.condition.urlFilter === '||localhost^')).toBe(true);
+    expect(allowBand.some((r) => r.condition.urlFilter === '||127.0.0.1^')).toBe(true);
+    expect(allowBand.some((r) => r.condition.regexFilter?.includes('\\[::1\\]'))).toBe(true);
+    expect(allowBand.some((r) => r.condition.regexFilter?.includes('focus\\.example\\.org'))).toBe(true);
+
+    // Custom blocklist entry redirecting to a non-whitelisted URL falls back to blocked.html
+    const wlWithBlockRules = buildDnrRules(
+      [
+        {
+          id: 'b-reddit',
+          domain: 'reddit.com',
+          matchSubdomains: true,
+          redirectUrl: 'https://unlisted.example.com/',
+          enabled: true,
+          createdAt: NOW_ISO,
+        },
+      ],
+      [],
+      false,
+      [],
+      Date.parse(NOW_ISO),
+      {
+        enabled: true,
+        allowLocalhost: true,
+        redirectUrl: null,
+      },
+    );
+    const redditRule = wlWithBlockRules.find((r) => r.action.redirect?.extensionPath?.includes('reddit.com'));
+    expect(redditRule).toBeDefined();
+    expect(redditRule?.action.redirect?.url).toBeUndefined();
+
+    // Syncing and enforcing open tabs with no external redirectUrl sends ?domain=...&reason=whitelist_only
+    const dnrRules: Browser.declarativeNetRequest.Rule[] = [];
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => [...dnrRules]),
+      updateDynamicRules: vi.fn(async ({ removeRuleIds = [], addRules = [] }) => {
+        const removeSet = new Set(removeRuleIds);
+        const remaining = dnrRules.filter((r) => !removeSet.has(r.id));
+        dnrRules.length = 0;
+        dnrRules.push(...remaining, ...addRules);
+      }),
+    };
+    const tabsApi: TabsApiLike = {
+      query: vi.fn(async () => [
+        { id: 1, url: 'https://news.example.com/front' } as Browser.tabs.Tab,
+        { id: 2, url: 'https://en.wikipedia.org/wiki/Focus' } as Browser.tabs.Tab,
+        { id: 3, url: 'http://localhost:3000/' } as Browser.tabs.Tab,
+        { id: 4, url: 'chrome-extension://test-id/options.html' } as Browser.tabs.Tab,
+      ]),
+      update: vi.fn(async () => undefined),
+    };
+
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      whitelistOnlyMode: {
+        enabled: true,
+        allowLocalhost: true,
+        redirectUrl: null,
+      },
+    });
+    await store.saveDomainExceptions([
+      {
+        id: 'e-wiki',
+        domain: 'wikipedia.org',
+        matchSubdomains: true,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ]);
+
+    const engine = createBlocklistEngine({
+      store,
+      dnrApi,
+      tabsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(NOW_ISO),
+    });
+
+    await engine.syncRules();
+
+    expect(dnrRules.some((r) => r.id === DNR_WHITELIST_ONLY_CATCHALL_ID)).toBe(true);
+    expect(tabsApi.update).toHaveBeenCalledTimes(1);
+    expect(tabsApi.update).toHaveBeenCalledWith(1, {
+      url: 'chrome-extension://test-id/blocked.html?domain=news.example.com&reason=whitelist_only',
+    });
+
+    // Disabling Whitelist-Only Mode removes all 30_000..30_010 rules
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      whitelistOnlyMode: {
+        enabled: false,
+        allowLocalhost: true,
+        redirectUrl: null,
+      },
+    });
+    await engine.syncRules();
+    expect(
+      dnrRules.some(
+        (r) =>
+          r.id === DNR_WHITELIST_ONLY_CATCHALL_ID ||
+          (r.id >= DNR_WHITELIST_ONLY_ALLOW_START &&
+            r.id <= DNR_WHITELIST_ONLY_ALLOW_END),
+      ),
+    ).toBe(false);
   });
 });

@@ -46,6 +46,7 @@ import {
   evaluateCustomBlockForUrl,
   extractRegistrableHost,
   isHostTemporarilyUnlocked,
+  isLocalhostUrl,
 } from '../../src/utils/domainMatcher.ts';
 import { Switch } from './components/Switch.tsx';
 import {
@@ -627,6 +628,39 @@ export function PopupApp({
     }
   };
 
+  const handleAllowDomainException = async (
+    domain: string,
+    pathPrefix?: string,
+  ) => {
+    setBusyKey('quick-block');
+    setNotice(null);
+    try {
+      const res = await sendRequest('TOGGLE_QUICK_DOMAIN_EXCEPTION', {
+        domain,
+        ...(pathPrefix ? { pathPrefix } : {}),
+        exempted: true,
+      });
+      if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          setUnlockModal({
+            open: true,
+            actionLabel: `Allow ${pathPrefix ? `${domain}${pathPrefix}` : domain}`,
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleAllowDomainException(domain, pathPrefix);
+            },
+          });
+          return;
+        }
+        setNotice({ message: res.message, isFrictionLock: false });
+        return;
+      }
+      await loadSnapshot();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleRemoveDomainException = async (
     domain: string,
     pathPrefix?: string,
@@ -679,6 +713,7 @@ export function PopupApp({
           false,
           effectiveState?.tempSiteUnlocks,
           now().getTime(),
+          effectiveState?.whitelistOnlyMode,
         )
       : null;
   const activeTempUnlock =
@@ -693,6 +728,10 @@ export function PopupApp({
           now().getTime(),
         )
       : undefined;
+  const isCurrentWebLocalhost =
+    activeTab.platform === null &&
+    activeTab.url !== null &&
+    isLocalhostUrl(activeTab.url);
   const isCurrentWebBlocked = currentBlockStatus?.blocked === true;
   const isCurrentWebExempt =
     currentBlockStatus !== null &&
@@ -1024,12 +1063,17 @@ export function PopupApp({
                   }
                 >
                   {isCurrentWebBlocked
-                    ? 'Blocked'
+                    ? currentBlockStatus?.blocked &&
+                      currentBlockStatus.reason === 'whitelist_only'
+                      ? 'Whitelist-Only'
+                      : 'Blocked'
                     : activeTempUnlock
                       ? `Unlocked · ${Math.max(1, Math.ceil((activeTempUnlock.expiresAt - now().getTime()) / 60_000))}m left`
                       : isCurrentWebExempt
                         ? 'Exempt'
-                        : 'Active'}
+                        : isCurrentWebLocalhost
+                          ? 'Localhost'
+                          : 'Active'}
                 </span>
               </div>
               <button
@@ -1061,7 +1105,28 @@ export function PopupApp({
                 <Lock className="h-3 w-3" aria-hidden="true" />
                 Re-lock
               </button>
-            ) : isCurrentWebBlocked && currentBlockStatus?.blocked ? (
+            ) : isCurrentWebBlocked &&
+              currentBlockStatus?.blocked &&
+              currentBlockStatus.reason === 'whitelist_only' ? (
+              <button
+                type="button"
+                disabled={loading || busyKey === 'quick-block'}
+                onClick={() =>
+                  void handleAllowDomainException(currentBlockStatus.domain)
+                }
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--fl-accent-subtle)',
+                  borderColor: 'var(--fl-accent-border)',
+                  color: 'var(--fl-accent)',
+                }}
+              >
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                Allow Site
+              </button>
+            ) : isCurrentWebBlocked &&
+              currentBlockStatus?.blocked &&
+              currentBlockStatus.reason === 'blocklist' ? (
               <button
                 type="button"
                 disabled={loading || busyKey === 'quick-block'}
@@ -1102,7 +1167,7 @@ export function PopupApp({
                 <X className="h-3 w-3" aria-hidden="true" />
                 Remove Exception
               </button>
-            ) : (
+            ) : isCurrentWebLocalhost ? null : (
               <button
                 type="button"
                 disabled={loading || busyKey === 'quick-block'}
@@ -1567,6 +1632,40 @@ export function PopupApp({
               </div>
             ) : null}
           </div>
+
+          {/* Whitelist-Only Mode (when active) */}
+          {effectiveState?.whitelistOnlyMode?.enabled ? (
+            <div
+              className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldCheck
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: 'var(--fl-accent)' }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="truncate text-[11.5px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Whitelist-Only:{' '}
+                  <span style={{ color: 'var(--fl-text)' }}>
+                    {`ON · ${(effectiveState.domainExceptions ?? []).filter((e) => e.enabled).length} allowed`}
+                  </span>
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Manage Whitelist-Only Mode"
+                onClick={() => void openOptions('blocklist')}
+                className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Manage
+              </button>
+            </div>
+          ) : null}
 
           {/* Friction Lock */}
           <div

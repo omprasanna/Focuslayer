@@ -2,6 +2,7 @@ import type {
   CustomBlockEntry,
   DomainExceptionEntry,
   TempSiteUnlock,
+  WhitelistOnlyModeConfig,
 } from '../types/index.ts';
 
 const FORBIDDEN_SCHEMES = [
@@ -36,7 +37,15 @@ export type CustomBlockEvaluation =
     }
   | {
       blocked: true;
+      reason: 'blocklist';
       entry: CustomBlockEntry;
+      domain: string;
+      effectiveRedirectUrl: string | null;
+    }
+  | {
+      blocked: true;
+      reason: 'whitelist_only';
+      domain: string;
       effectiveRedirectUrl: string | null;
     };
 
@@ -295,9 +304,32 @@ export function isHostTemporarilyUnlocked(
 }
 
 /**
- * Evaluates whether a URL is blocked by the custom blocklist after applying
- * enabled domain exceptions, active temporary site unlocks, and redirect loop
- * protection.
+ * Returns `true` for `http:`/`https:` loopback URLs (`localhost`, `127.0.0.1`,
+ * `[::1]`, or `::1`).
+ */
+export function isLocalhostUrl(urlStr: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  const hostname = parsed.hostname.trim().toLowerCase().replace(/\.+$/, '');
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '[::1]' ||
+    hostname === '::1'
+  );
+}
+
+/**
+ * Evaluates whether a URL is blocked by the custom blocklist or Whitelist-Only
+ * Mode after applying enabled domain exceptions, active temporary site unlocks,
+ * localhost allowances, and redirect loop protection.
  */
 export function evaluateCustomBlockForUrl(
   urlStr: string,
@@ -306,6 +338,7 @@ export function evaluateCustomBlockForUrl(
   isPaused: boolean = false,
   tempUnlocks?: readonly TempSiteUnlock[],
   nowMs: number = Date.now(),
+  whitelistOnlyMode?: WhitelistOnlyModeConfig,
 ): CustomBlockEvaluation {
   if (isPaused) {
     return { blocked: false };
@@ -329,30 +362,93 @@ export function evaluateCustomBlockForUrl(
   }
 
   const matched = findMatchingBlockEntry(urlStr, blocklist);
-  if (!matched) {
-    return { blocked: false };
-  }
+  if (matched) {
+    let effectiveRedirectUrl: string | null = null;
+    if (matched.redirectUrl) {
+      const validated = validateExternalRedirectUrl(matched.redirectUrl);
+      if (validated.ok) {
+        const targetUrl = validated.url;
+        // Loop guard: never redirect to a URL that is still blocked by the
+        // blocklist or by Whitelist-Only Mode.
+        const targetTempUnlocked =
+          isHostTemporarilyUnlocked(targetUrl, tempUnlocks, nowMs) !== undefined;
+        const targetExempted = exceptions.some(
+          (entry) => entry.enabled && matchesDomainRule(targetUrl, entry),
+        );
+        const targetBlockedByList =
+          !targetExempted &&
+          !targetTempUnlocked &&
+          findMatchingBlockEntry(targetUrl, blocklist) !== undefined;
 
-  let effectiveRedirectUrl: string | null = null;
-  if (matched.redirectUrl) {
-    const validated = validateExternalRedirectUrl(matched.redirectUrl);
-    if (validated.ok) {
-      const targetUrl = validated.url;
-      // Loop guard: never redirect to a URL that is exempted-false and still blocked
-      const targetExempted = exceptions.some(
-        (entry) => entry.enabled && matchesDomainRule(targetUrl, entry),
-      );
-      const targetBlocked =
-        !targetExempted && findMatchingBlockEntry(targetUrl, blocklist) !== undefined;
-      if (!targetBlocked) {
-        effectiveRedirectUrl = targetUrl;
+        let targetBlockedByWl = false;
+        if (whitelistOnlyMode?.enabled && !targetExempted && !targetTempUnlocked) {
+          const allowedLocalhost =
+            whitelistOnlyMode.allowLocalhost && isLocalhostUrl(targetUrl);
+          let allowedWlRedirect = false;
+          if (whitelistOnlyMode.redirectUrl) {
+            const wlValidated = validateExternalRedirectUrl(
+              whitelistOnlyMode.redirectUrl,
+            );
+            if (wlValidated.ok) {
+              const targetHost = extractRegistrableHost(targetUrl);
+              const wlHost = extractRegistrableHost(wlValidated.url);
+              allowedWlRedirect = Boolean(
+                targetHost && wlHost && targetHost === wlHost,
+              );
+            }
+          }
+          targetBlockedByWl = !allowedLocalhost && !allowedWlRedirect;
+        }
+
+        if (!targetBlockedByList && !targetBlockedByWl) {
+          effectiveRedirectUrl = targetUrl;
+        }
       }
     }
+
+    return {
+      blocked: true,
+      reason: 'blocklist',
+      entry: matched,
+      domain: matched.domain,
+      effectiveRedirectUrl,
+    };
   }
 
-  return {
-    blocked: true,
-    entry: matched,
-    effectiveRedirectUrl,
-  };
+  if (whitelistOnlyMode?.enabled) {
+    if (whitelistOnlyMode.allowLocalhost && isLocalhostUrl(urlStr)) {
+      return { blocked: false };
+    }
+
+    let effectiveRedirectUrl: string | null = null;
+    if (whitelistOnlyMode.redirectUrl) {
+      const validated = validateExternalRedirectUrl(
+        whitelistOnlyMode.redirectUrl,
+      );
+      if (validated.ok) {
+        const redirectHost = extractRegistrableHost(validated.url);
+        if (redirectHost && host === redirectHost) {
+          return { blocked: false };
+        }
+        const targetExempted = exceptions.some(
+          (entry) => entry.enabled && matchesDomainRule(validated.url, entry),
+        );
+        const targetBlocked =
+          !targetExempted &&
+          findMatchingBlockEntry(validated.url, blocklist) !== undefined;
+        if (!targetBlocked) {
+          effectiveRedirectUrl = validated.url;
+        }
+      }
+    }
+
+    return {
+      blocked: true,
+      reason: 'whitelist_only',
+      domain: host,
+      effectiveRedirectUrl,
+    };
+  }
+
+  return { blocked: false };
 }

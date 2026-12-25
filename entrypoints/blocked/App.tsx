@@ -26,12 +26,15 @@ function readBlockedParams(): BlockedPageInfo {
   const rawDomain = (params.get('domain') ?? '').trim();
   const rawPath = (params.get('path') ?? '').trim();
   const rawLabel = (params.get('label') ?? '').trim();
+  const reason = params.get('reason') ?? 'blocklist';
   return {
-    domain: rawDomain || 'This website',
+    domain:
+      rawDomain ||
+      (reason === 'whitelist_only' ? 'Unlisted website' : 'This website'),
     hasDomain: rawDomain.length > 0,
     pathPrefix: rawPath || null,
     label: rawLabel || null,
-    reason: params.get('reason') ?? 'blocklist',
+    reason,
     ruleId: params.get('ruleId'),
   };
 }
@@ -46,6 +49,9 @@ export function BlockedApp() {
   const [siteAccess, setSiteAccess] =
     useState<EffectiveSiteAccessSummary | null>(null);
   const [unlockDuration, setUnlockDuration] = useState<number>(15);
+  const [unlockDomainInput, setUnlockDomainInput] = useState(
+    info.hasDomain ? info.domain : '',
+  );
   const [unlockPassword, setUnlockPassword] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
@@ -124,6 +130,11 @@ export function BlockedApp() {
   const handleUnlockSite = async (e: FormEvent) => {
     e.preventDefault();
     setUnlockError(null);
+    const targetDomain = info.hasDomain ? info.domain : unlockDomainInput.trim();
+    if (!targetDomain) {
+      setUnlockError('Enter the domain you want to unlock.');
+      return;
+    }
     if (!unlockPassword.trim()) {
       setUnlockError('Enter your password or PIN.');
       return;
@@ -131,7 +142,7 @@ export function BlockedApp() {
     setUnlocking(true);
     try {
       const res = await sendRequest('UNLOCK_SITE_TEMPORARILY', {
-        domain: info.domain,
+        domain: targetDomain,
         ...(info.pathPrefix ? { pathPrefix: info.pathPrefix } : {}),
         password: unlockPassword,
         durationMinutes: unlockDuration,
@@ -148,6 +159,7 @@ export function BlockedApp() {
     }
   };
 
+  const isWhitelistOnly = info.reason === 'whitelist_only';
   const displayTarget = info.pathPrefix
     ? `${info.domain}${info.pathPrefix}`
     : info.domain;
@@ -187,7 +199,9 @@ export function BlockedApp() {
               {appearance.customHeadline.trim() || 'Website Blocked'}
             </h1>
             <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
-              FocusLayer · Custom Blocklist
+              {isWhitelistOnly
+                ? 'FocusLayer · Whitelist-Only Mode'
+                : 'FocusLayer · Custom Blocklist'}
             </p>
           </div>
         </div>
@@ -225,12 +239,14 @@ export function BlockedApp() {
             ) : null}
             <p className="mt-2 text-sm" style={{ color: 'var(--fl-text-muted)' }}>
               {appearance.customMessage.trim() ||
-                'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.'}
+                (isWhitelistOnly
+                  ? 'Whitelist-Only Browsing Mode is active. Only websites in your Website Exceptions list are allowed right now.'
+                  : 'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.')}
             </p>
           </div>
         </div>
 
-        {info.hasDomain && siteAccess?.enabled && siteAccess.hasPassword ? (
+        {siteAccess?.enabled && siteAccess.hasPassword ? (
           <form
             onSubmit={(e) => void handleUnlockSite(e)}
             data-fl-site-unlock-form="true"
@@ -244,6 +260,25 @@ export function BlockedApp() {
               <KeyRound className="h-3.5 w-3.5" style={{ color: 'var(--fl-accent)' }} aria-hidden="true" />
               <span>Temporarily Unlock This Site</span>
             </div>
+
+            {!info.hasDomain ? (
+              <div className="mb-2.5">
+                <input
+                  type="text"
+                  name="siteUnlockDomain"
+                  value={unlockDomainInput}
+                  onChange={(e) => setUnlockDomainInput(e.target.value)}
+                  placeholder="Domain to unlock (e.g. wikipedia.org)"
+                  aria-label="Domain to unlock"
+                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs"
+                  style={{
+                    backgroundColor: 'var(--fl-surface)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text)',
+                  }}
+                />
+              </div>
+            ) : null}
 
             <div className="mb-2.5 flex flex-wrap gap-1.5">
               {siteAccess.allowedDurations.map((mins) => {

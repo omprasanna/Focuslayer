@@ -13,6 +13,7 @@ import {
   type SiteAccessConfig,
   type StorageSchemaMap,
   type VisualModifiers,
+  type WhitelistOnlyModeConfig,
 } from '../types/index.ts';
 import {
   PLATFORM_SWITCHES,
@@ -312,6 +313,14 @@ export function createDefaultSiteAccessConfig(): SiteAccessConfig {
   };
 }
 
+export function createDefaultWhitelistOnlyModeConfig(): WhitelistOnlyModeConfig {
+  return {
+    enabled: false,
+    allowLocalhost: true,
+    redirectUrl: null,
+  };
+}
+
 export function createDefaultGlobalSettings(
   timestamp: string = new Date().toISOString(),
 ): GlobalSettings {
@@ -344,6 +353,7 @@ export function createDefaultGlobalSettings(
     },
     blockedPageAppearance: createDefaultBlockedPageAppearance(),
     siteAccess: createDefaultSiteAccessConfig(),
+    whitelistOnlyMode: createDefaultWhitelistOnlyModeConfig(),
     updatedAt: timestamp,
   };
 }

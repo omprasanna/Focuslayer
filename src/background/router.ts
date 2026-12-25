@@ -5,7 +5,11 @@ import {
   sendEventToTab,
   type RequestHandler,
 } from '../messaging/bus.ts';
-import { BUILT_IN_PROFILE_IDS, createDefaultSiteAccessConfig } from '../storage/defaults.ts';
+import {
+  BUILT_IN_PROFILE_IDS,
+  createDefaultSiteAccessConfig,
+  createDefaultWhitelistOnlyModeConfig,
+} from '../storage/defaults.ts';
 import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
 import type {
   ApiResponse,
@@ -74,6 +78,7 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPDATE_INTENTIONALITY',
   'UPDATE_BLOCKED_PAGE_APPEARANCE',
   'UPDATE_SITE_ACCESS',
+  'UPDATE_WHITELIST_ONLY_MODE',
   'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
@@ -1804,6 +1809,66 @@ export function registerBackgroundMessageRouter(
       await publishCurrentState();
       return { ok: true, data: updated };
     }),
+
+    UPDATE_WHITELIST_ONLY_MODE: guard(
+      'UPDATE_WHITELIST_ONLY_MODE',
+      async (payload) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev =
+          settings.whitelistOnlyMode ?? createDefaultWhitelistOnlyModeConfig();
+
+        let nextRedirectUrl: string | null = prev.redirectUrl;
+        if (payload.redirectUrl !== undefined) {
+          if (
+            payload.redirectUrl === null ||
+            payload.redirectUrl.trim() === ''
+          ) {
+            nextRedirectUrl = null;
+          } else {
+            const checked = validateExternalRedirectUrl(payload.redirectUrl);
+            if (!checked.ok) {
+              return {
+                ok: false,
+                error: 'INVALID_PAYLOAD',
+                message: checked.error,
+              };
+            }
+            nextRedirectUrl = checked.url;
+          }
+        }
+
+        const next = {
+          enabled: payload.enabled ?? prev.enabled,
+          allowLocalhost: payload.allowLocalhost ?? prev.allowLocalhost,
+          redirectUrl: nextRedirectUrl,
+        };
+
+        const isLoosening =
+          (prev.enabled && !next.enabled) ||
+          (prev.enabled && !prev.allowLocalhost && next.allowLocalhost) ||
+          (prev.enabled &&
+            (prev.redirectUrl ?? null) !== (next.redirectUrl ?? null));
+
+        if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before disabling or loosening Whitelist-Only Browsing Mode.',
+          };
+        }
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          whitelistOnlyMode: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
 
     UNLOCK_SITE_TEMPORARILY: frictionExclusive(async (payload, sender) => {
         const currentTime = now();

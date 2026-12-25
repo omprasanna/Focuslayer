@@ -3,6 +3,7 @@ import type { CustomBlockEntry, DomainExceptionEntry } from '../../types/index.t
 import {
   evaluateCustomBlockForUrl,
   extractRegistrableHost,
+  isLocalhostUrl,
   matchesDomainRule,
   normalizeDomainInput,
   validateExternalRedirectUrl,
@@ -204,6 +205,96 @@ describe('domainMatcher', () => {
 
     expect(
       evaluateCustomBlockForUrl('https://nba.espn.com/', blocklist, [], false, [expiredUnlock], nowMs),
-    ).toMatchObject({ blocked: true, entry: { id: 'b-espn' } });
+    ).toMatchObject({ blocked: true, reason: 'blocklist', entry: { id: 'b-espn' } });
+  });
+
+  it('detects localhost loopback URLs strictly for http(s)', () => {
+    expect(isLocalhostUrl('http://localhost:3000/app')).toBe(true);
+    expect(isLocalhostUrl('https://localhost/')).toBe(true);
+    expect(isLocalhostUrl('http://127.0.0.1:8080/')).toBe(true);
+    expect(isLocalhostUrl('http://[::1]:5173/')).toBe(true);
+    expect(isLocalhostUrl('http://localhost.example.com/')).toBe(false);
+    expect(isLocalhostUrl('https://example.com/localhost')).toBe(false);
+    expect(isLocalhostUrl('chrome://localhost')).toBe(false);
+  });
+
+  it('enforces Whitelist-Only Mode with exceptions, temp unlocks, localhost toggle, pause, and redirect loop guard', () => {
+    const blocklist: CustomBlockEntry[] = [
+      makeBlock({ id: 'b-x', domain: 'x.com', redirectUrl: null }),
+    ];
+    const exceptions: DomainExceptionEntry[] = [
+      makeException({ id: 'e-wiki', domain: 'wikipedia.org' }),
+    ];
+    const nowMs = Date.parse(NOW_ISO);
+    const activeUnlock = {
+      domain: 'github.com',
+      unlockedAt: NOW_ISO,
+      expiresAt: nowMs + 60_000,
+    };
+    const wlConfig = {
+      enabled: true,
+      allowLocalhost: true,
+      redirectUrl: 'https://focus.example.org/home',
+    };
+
+    // Unlisted site blocked with reason whitelist_only and redirect URL
+    expect(
+      evaluateCustomBlockForUrl('https://news.example.com/', blocklist, exceptions, false, [activeUnlock], nowMs, wlConfig),
+    ).toEqual({
+      blocked: true,
+      reason: 'whitelist_only',
+      domain: 'news.example.com',
+      effectiveRedirectUrl: 'https://focus.example.org/home',
+    });
+
+    // Redirect target host itself is allowed to prevent infinite redirect loop
+    expect(
+      evaluateCustomBlockForUrl('https://focus.example.org/home', blocklist, exceptions, false, [], nowMs, wlConfig),
+    ).toEqual({ blocked: false });
+
+    // Exception and active temp unlock bypass Whitelist-Only Mode
+    expect(
+      evaluateCustomBlockForUrl('https://en.wikipedia.org/wiki/Focus', blocklist, exceptions, false, [], nowMs, wlConfig),
+    ).toMatchObject({ blocked: false, exemptedBy: { id: 'e-wiki' } });
+    expect(
+      evaluateCustomBlockForUrl('https://github.com/org/repo', blocklist, exceptions, false, [activeUnlock], nowMs, wlConfig),
+    ).toMatchObject({ blocked: false, tempUnlock: { domain: 'github.com' } });
+
+    // Localhost allowed when allowLocalhost=true, blocked when false
+    expect(
+      evaluateCustomBlockForUrl('http://localhost:5173/', blocklist, exceptions, false, [], nowMs, wlConfig),
+    ).toEqual({ blocked: false });
+    expect(
+      evaluateCustomBlockForUrl('http://localhost:5173/', blocklist, exceptions, false, [], nowMs, {
+        ...wlConfig,
+        allowLocalhost: false,
+      }),
+    ).toMatchObject({ blocked: true, reason: 'whitelist_only', domain: 'localhost' });
+
+    // Explicit blocklist entry still wins over whitelist_only reason
+    expect(
+      evaluateCustomBlockForUrl('https://x.com/home', blocklist, exceptions, false, [], nowMs, wlConfig),
+    ).toMatchObject({ blocked: true, reason: 'blocklist', entry: { id: 'b-x' } });
+
+    // Blocklist redirect to a non-whitelisted host falls back to null; whitelisted target is preserved
+    const blockWithUnlistedRedirect: CustomBlockEntry[] = [
+      makeBlock({ id: 'b-r1', domain: 'reddit.com', redirectUrl: 'https://unlisted.example.net/' }),
+      makeBlock({ id: 'b-r2', domain: 'hn.example.com', redirectUrl: 'https://en.wikipedia.org/wiki/Main_Page' }),
+    ];
+    expect(
+      evaluateCustomBlockForUrl('https://reddit.com/', blockWithUnlistedRedirect, exceptions, false, [], nowMs, wlConfig),
+    ).toMatchObject({ blocked: true, reason: 'blocklist', effectiveRedirectUrl: null });
+    expect(
+      evaluateCustomBlockForUrl('https://hn.example.com/', blockWithUnlistedRedirect, exceptions, false, [], nowMs, wlConfig),
+    ).toMatchObject({
+      blocked: true,
+      reason: 'blocklist',
+      effectiveRedirectUrl: 'https://en.wikipedia.org/wiki/Main_Page',
+    });
+
+    // Paused bypasses Whitelist-Only Mode
+    expect(
+      evaluateCustomBlockForUrl('https://news.example.com/', blocklist, exceptions, true, [], nowMs, wlConfig),
+    ).toEqual({ blocked: false });
   });
 });

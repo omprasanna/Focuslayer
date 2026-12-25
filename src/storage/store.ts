@@ -24,6 +24,7 @@ import {
   SiteAccessConfigSchema,
   TempSiteUnlockSchema,
   WhitelistEntrySchema,
+  WhitelistOnlyModeConfigSchema,
   ZappedElementSchema,
   createSafeRecordSchema,
   type AnalyticsBatchEvent,
@@ -58,6 +59,7 @@ import {
   createDefaultGlobalSettings,
   createDefaultSiteAccessConfig,
   createDefaultStorageState,
+  createDefaultWhitelistOnlyModeConfig,
   getLocalDateKey,
 } from './defaults.ts';
 import {
@@ -359,6 +361,9 @@ export function migrateRawStorage(
       const parsedSiteAccess = SiteAccessConfigSchema.safeParse(
         legacy['siteAccess'],
       );
+      const parsedWhitelistOnlyMode = WhitelistOnlyModeConfigSchema.safeParse(
+        legacy['whitelistOnlyMode'],
+      );
 
       settings = {
         ...defaults[STORAGE_KEYS.SETTINGS],
@@ -378,6 +383,9 @@ export function migrateRawStorage(
         siteAccess: parsedSiteAccess.success
           ? parsedSiteAccess.data
           : createDefaultSiteAccessConfig(),
+        whitelistOnlyMode: parsedWhitelistOnlyMode.success
+          ? parsedWhitelistOnlyMode.data
+          : createDefaultWhitelistOnlyModeConfig(),
         updatedAt: timestamp,
       };
     } else {
@@ -1210,6 +1218,8 @@ export function createStorageStore(
         defaultUnlockMinutes: siteAccessConfig.defaultUnlockMinutes,
         allowedDurations: siteAccessConfig.allowedDurations,
       },
+      whitelistOnlyMode:
+        settings.whitelistOnlyMode ?? createDefaultWhitelistOnlyModeConfig(),
       tempSiteUnlocks,
       isFrictionLocked: isFrictionCurrentlyLocked(settings, nowMs),
       unlockedUntil: settings.frictionLock.unlockedUntil,
@@ -1307,6 +1317,9 @@ export function createStorageStore(
             defaultUnlockMinutes: (settingsWithoutLock.siteAccess ?? createDefaultSiteAccessConfig()).defaultUnlockMinutes,
             allowedDurations: (settingsWithoutLock.siteAccess ?? createDefaultSiteAccessConfig()).allowedDurations,
           },
+          whitelistOnlyMode:
+            settingsWithoutLock.whitelistOnlyMode ??
+            createDefaultWhitelistOnlyModeConfig(),
         },
         profiles,
         schedules,
@@ -1365,6 +1378,9 @@ export function createStorageStore(
               passwordHash: existingSettings.siteAccess?.passwordHash ?? null,
             }
           : (existingSettings.siteAccess ?? createDefaultSiteAccessConfig()),
+        whitelistOnlyMode:
+          data.settings.whitelistOnlyMode ??
+          createDefaultWhitelistOnlyModeConfig(),
         updatedAt: importedAt,
       };
 
