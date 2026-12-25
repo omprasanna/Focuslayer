@@ -36,6 +36,7 @@ export interface FocusSchedulerOptions {
   store?: StorageStore;
   storageArea?: StorageAreaLike;
   onScheduleChanged?: (event: ScheduleTransitionEvent) => Promise<void>;
+  onSyncBlocklist?: () => Promise<void>;
 }
 
 const DEFAULT_SCHEDULER_STATE: SchedulerState = {
@@ -349,6 +350,10 @@ export function createFocusScheduler(options: FocusSchedulerOptions = {}) {
         });
         transitioned = true;
       }
+    }
+
+    if (transitioned && options.onSyncBlocklist) {
+      await options.onSyncBlocklist();
     }
 
     const nextBoundaryMs = await rescheduleAlarm(now);

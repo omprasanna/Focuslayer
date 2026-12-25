@@ -275,6 +275,17 @@ export const ExternalHttpUrlSchema = z
     'Expected an http:// or https:// URL',
   );
 
+export const ScheduledDomainRuleSchema = z.object({
+  domain: z.string().min(1).max(253),
+  pathPrefix: z
+    .string()
+    .regex(/^\/(?!\/)/, 'Expected a path prefix starting with /')
+    .optional(),
+  matchSubdomains: z.boolean(),
+  redirectUrl: ExternalHttpUrlSchema.nullable().optional(),
+});
+export type ScheduledDomainRule = z.infer<typeof ScheduledDomainRuleSchema>;
+
 export const WhitelistOnlyModeConfigSchema = z.object({
   enabled: z.boolean(),
   allowLocalhost: z.boolean(),
@@ -351,6 +362,8 @@ export const FocusScheduleSchema = z
     startTime: Time24hSchema,
     endTime: Time24hSchema,
     enabled: z.boolean(),
+    blockedDomains: z.array(ScheduledDomainRuleSchema).max(200).optional(),
+    enableWhitelistOnly: z.boolean().optional(),
   })
   .superRefine((schedule, ctx) => {
     const uniqueDays = new Set(schedule.daysOfWeek);
@@ -519,6 +532,8 @@ export const EffectiveStateSchema = z.object({
   activeProfileId: SafeKeySchema.nullable(),
   effectiveProfileId: SafeKeySchema,
   activeScheduleName: z.string().min(1).nullable(),
+  activeScheduleBlockedDomains: z.array(ScheduledDomainRuleSchema).optional(),
+  activeScheduleWhitelistOnly: z.boolean().optional(),
   isPaused: z.boolean().optional(),
   visualModifiers: VisualModifiersSchema,
   defaultRedirects: DefaultRedirectsSchema,

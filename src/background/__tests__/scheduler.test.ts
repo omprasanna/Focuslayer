@@ -197,4 +197,50 @@ describe('focusScheduler', () => {
       }),
     );
   });
+
+  it('invokes onSyncBlocklist whenever a schedule starts, switches, or ends', async () => {
+    const onSyncBlocklist = vi.fn(async () => {});
+    await store.upsertSchedule({
+      id: 'bw-1',
+      name: 'Block A',
+      profileId: BUILT_IN_PROFILE_IDS.USER_MODE,
+      daysOfWeek: [0],
+      startTime: '09:00',
+      endTime: '10:00',
+      enabled: true,
+      blockedDomains: [{ domain: 'espn.com', matchSubdomains: true }],
+    });
+    await store.upsertSchedule({
+      id: 'bw-2',
+      name: 'Block B',
+      profileId: BUILT_IN_PROFILE_IDS.NO_NUMBERS,
+      daysOfWeek: [0],
+      startTime: '10:00',
+      endTime: '11:00',
+      enabled: true,
+      enableWhitelistOnly: true,
+    });
+
+    const scheduler = createFocusScheduler({
+      store,
+      storageArea: fakeBrowser.storage.local,
+      onSyncBlocklist,
+    });
+
+    await scheduler.evaluateSchedules(new Date(2026, 11, 20, 8, 30, 0));
+    expect(onSyncBlocklist).toHaveBeenCalledTimes(0);
+
+    await scheduler.evaluateSchedules(new Date(2026, 11, 20, 9, 0, 0));
+    expect(onSyncBlocklist).toHaveBeenCalledTimes(1);
+
+    // No transition mid-block
+    await scheduler.evaluateSchedules(new Date(2026, 11, 20, 9, 30, 0));
+    expect(onSyncBlocklist).toHaveBeenCalledTimes(1);
+
+    await scheduler.evaluateSchedules(new Date(2026, 11, 20, 10, 0, 0));
+    expect(onSyncBlocklist).toHaveBeenCalledTimes(2);
+
+    await scheduler.evaluateSchedules(new Date(2026, 11, 20, 11, 0, 0));
+    expect(onSyncBlocklist).toHaveBeenCalledTimes(3);
+  });
 });

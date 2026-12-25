@@ -297,4 +297,96 @@ describe('domainMatcher', () => {
       evaluateCustomBlockForUrl('https://news.example.com/', blocklist, exceptions, true, [], nowMs, wlConfig),
     ).toEqual({ blocked: false });
   });
+
+  it('enforces scheduled browser-wide blocks and scheduled Whitelist-Only Mode with proper precedence and loop guards', () => {
+    const blocklist: CustomBlockEntry[] = [
+      makeBlock({ id: 'b-x', domain: 'x.com', redirectUrl: null }),
+    ];
+    const exceptions: DomainExceptionEntry[] = [
+      makeException({ id: 'e-docs', domain: 'docs.espn.com' }),
+    ];
+    const nowMs = Date.parse(NOW_ISO);
+    const activeUnlock = {
+      domain: 'netflix.com',
+      unlockedAt: NOW_ISO,
+      expiresAt: nowMs + 60_000,
+    };
+    const scheduled = {
+      scheduleName: 'Deep Work',
+      blockedDomains: [
+        {
+          domain: 'espn.com',
+          matchSubdomains: true,
+          redirectUrl: 'https://en.wikipedia.org/',
+        },
+        {
+          domain: 'netflix.com',
+          matchSubdomains: true,
+          redirectUrl: 'https://www.netflix.com/browse',
+        },
+        {
+          domain: 'x.com',
+          matchSubdomains: true,
+          redirectUrl: 'https://en.wikipedia.org/',
+        },
+      ],
+      enableWhitelistOnly: false,
+    };
+
+    // Scheduled domain match returns scheduled_block + scheduleName + redirect
+    expect(
+      evaluateCustomBlockForUrl('https://www.espn.com/nba', blocklist, exceptions, false, [activeUnlock], nowMs, undefined, scheduled),
+    ).toEqual({
+      blocked: true,
+      reason: 'scheduled_block',
+      entry: scheduled.blockedDomains[0],
+      scheduleName: 'Deep Work',
+      domain: 'espn.com',
+      effectiveRedirectUrl: 'https://en.wikipedia.org/',
+    });
+
+    // Website exception & active temp unlock bypass scheduled block
+    expect(
+      evaluateCustomBlockForUrl('https://docs.espn.com/', blocklist, exceptions, false, [activeUnlock], nowMs, undefined, scheduled),
+    ).toMatchObject({ blocked: false, exemptedBy: { id: 'e-docs' } });
+    expect(
+      evaluateCustomBlockForUrl('https://netflix.com/watch', blocklist, exceptions, false, [activeUnlock], nowMs, undefined, scheduled),
+    ).toMatchObject({ blocked: false, tempUnlock: { domain: 'netflix.com' } });
+
+    // Self-loop redirect on scheduled rule falls back to null (FocusLayer Blocked Page)
+    expect(
+      evaluateCustomBlockForUrl('https://netflix.com/watch', blocklist, exceptions, false, [], nowMs, undefined, scheduled),
+    ).toMatchObject({
+      blocked: true,
+      reason: 'scheduled_block',
+      scheduleName: 'Deep Work',
+      effectiveRedirectUrl: null,
+    });
+
+    // Explicit custom blocklist entry wins over scheduled_block
+    expect(
+      evaluateCustomBlockForUrl('https://x.com/home', blocklist, exceptions, false, [], nowMs, undefined, scheduled),
+    ).toMatchObject({
+      blocked: true,
+      reason: 'blocklist',
+      entry: { id: 'b-x' },
+    });
+
+    // Scheduled Whitelist-Only Mode blocks unlisted sites with scheduleName while keeping localhost allowed
+    const scheduledWl = {
+      scheduleName: 'Study Sprint',
+      enableWhitelistOnly: true,
+    };
+    expect(
+      evaluateCustomBlockForUrl('https://reddit.com/', [], exceptions, false, [], nowMs, undefined, scheduledWl),
+    ).toMatchObject({
+      blocked: true,
+      reason: 'whitelist_only',
+      scheduleName: 'Study Sprint',
+      domain: 'reddit.com',
+    });
+    expect(
+      evaluateCustomBlockForUrl('http://localhost:3000/', [], exceptions, false, [], nowMs, undefined, scheduledWl),
+    ).toEqual({ blocked: false });
+  });
 });

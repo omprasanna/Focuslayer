@@ -714,6 +714,11 @@ export function PopupApp({
           effectiveState?.tempSiteUnlocks,
           now().getTime(),
           effectiveState?.whitelistOnlyMode,
+          {
+            scheduleName: effectiveState?.activeScheduleName ?? undefined,
+            blockedDomains: effectiveState?.activeScheduleBlockedDomains,
+            enableWhitelistOnly: effectiveState?.activeScheduleWhitelistOnly,
+          },
         )
       : null;
   const activeTempUnlock =
@@ -1066,7 +1071,10 @@ export function PopupApp({
                     ? currentBlockStatus?.blocked &&
                       currentBlockStatus.reason === 'whitelist_only'
                       ? 'Whitelist-Only'
-                      : 'Blocked'
+                      : currentBlockStatus?.blocked &&
+                          currentBlockStatus.reason === 'scheduled_block'
+                        ? 'Scheduled Block'
+                        : 'Blocked'
                     : activeTempUnlock
                       ? `Unlocked · ${Math.max(1, Math.ceil((activeTempUnlock.expiresAt - now().getTime()) / 60_000))}m left`
                       : isCurrentWebExempt
@@ -1104,6 +1112,22 @@ export function PopupApp({
               >
                 <Lock className="h-3 w-3" aria-hidden="true" />
                 Re-lock
+              </button>
+            ) : isCurrentWebBlocked &&
+              currentBlockStatus?.blocked &&
+              currentBlockStatus.reason === 'scheduled_block' ? (
+              <button
+                type="button"
+                onClick={() => void openOptions('schedules')}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                  color: 'var(--fl-text-secondary)',
+                }}
+              >
+                <Clock className="h-3 w-3" aria-hidden="true" />
+                Schedules
               </button>
             ) : isCurrentWebBlocked &&
               currentBlockStatus?.blocked &&
@@ -1633,8 +1657,9 @@ export function PopupApp({
             ) : null}
           </div>
 
-          {/* Whitelist-Only Mode (when active) */}
-          {effectiveState?.whitelistOnlyMode?.enabled ? (
+          {/* Whitelist-Only Mode (global or scheduled) */}
+          {effectiveState?.whitelistOnlyMode?.enabled ||
+          effectiveState?.activeScheduleWhitelistOnly ? (
             <div
               className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
               style={{ borderColor: 'var(--fl-border)' }}
@@ -1651,14 +1676,26 @@ export function PopupApp({
                 >
                   Whitelist-Only:{' '}
                   <span style={{ color: 'var(--fl-text)' }}>
-                    {`ON · ${(effectiveState.domainExceptions ?? []).filter((e) => e.enabled).length} allowed`}
+                    {`${
+                      !effectiveState?.whitelistOnlyMode?.enabled &&
+                      effectiveState?.activeScheduleWhitelistOnly
+                        ? 'ON (Scheduled)'
+                        : 'ON'
+                    } · ${(effectiveState.domainExceptions ?? []).filter((e) => e.enabled).length} allowed`}
                   </span>
                 </span>
               </div>
               <button
                 type="button"
                 aria-label="Manage Whitelist-Only Mode"
-                onClick={() => void openOptions('blocklist')}
+                onClick={() =>
+                  void openOptions(
+                    !effectiveState?.whitelistOnlyMode?.enabled &&
+                      effectiveState?.activeScheduleWhitelistOnly
+                      ? 'schedules'
+                      : 'blocklist',
+                  )
+                }
                 className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
                 style={{ color: 'var(--fl-text-muted)' }}
               >

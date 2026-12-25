@@ -1149,4 +1149,42 @@ describe('OptionsApp', () => {
       container.querySelector('[data-fl-whitelist-zero-warning="true"]'),
     ).toBeNull();
   });
+
+  it('creates a Focus Schedule with browser-wide blocked domains and Whitelist-Only Mode badges', async () => {
+    await renderOptions('#schedules');
+
+    await clickEl(findButton('New Schedule'));
+    await setInputValue(
+      container.querySelector('input[name="scheduleName"]') as HTMLInputElement,
+      'Deep Study Block',
+    );
+    await setInputValue(
+      container.querySelector(
+        'input[name="scheduleBlockedDomain"]',
+      ) as HTMLInputElement,
+      'espn.com',
+    );
+    await clickEl(findButton('Add Site'));
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable Whitelist-Only Mode during schedule"]',
+      ) as HTMLButtonElement,
+    );
+    await clickEl(findButton('Save Schedule'));
+
+    const schedules = await store.getSchedules();
+    expect(schedules).toHaveLength(1);
+    expect(schedules[0]).toMatchObject({
+      name: 'Deep Study Block',
+      enableWhitelistOnly: true,
+      blockedDomains: [{ domain: 'espn.com', matchSubdomains: true }],
+    });
+
+    expect(
+      container.querySelector('[data-fl-schedule-sites-badge="true"]')?.textContent,
+    ).toContain('1 blocked site');
+    expect(
+      container.querySelector('[data-fl-schedule-wl-badge="true"]')?.textContent,
+    ).toContain('Whitelist-Only');
+  });
 });

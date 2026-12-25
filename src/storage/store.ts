@@ -1191,6 +1191,9 @@ export function createStorageStore(
       activeProfileId: settings.activeProfileId,
       effectiveProfileId: effectiveProfile.id,
       activeScheduleName: matchingSchedule?.name ?? null,
+      activeScheduleBlockedDomains: matchingSchedule?.blockedDomains ?? [],
+      activeScheduleWhitelistOnly:
+        matchingSchedule?.enableWhitelistOnly === true,
       isPaused: settings.isPaused === true,
       visualModifiers: effectiveProfile.visualModifiers,
       defaultRedirects: effectiveProfile.defaultRedirects,

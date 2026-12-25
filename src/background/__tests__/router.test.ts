@@ -1382,4 +1382,98 @@ describe('background message router', () => {
       expect(disableUnlocked.data.whitelistOnlyMode?.enabled).toBe(false);
     }
   });
+
+  it('normalizes scheduled browser-wide blockedDomains, blocks tampering under Friction Lock, and round-trips export', async () => {
+    mountRouter();
+
+    // Rejects invalid scheduled domain / redirect URL
+    const badDomain = await sendRequest('UPSERT_SCHEDULE', {
+      schedule: {
+        id: 'sched-bad',
+        name: 'Bad',
+        profileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+        daysOfWeek: [1],
+        startTime: '09:00',
+        endTime: '10:00',
+        enabled: false,
+        blockedDomains: [{ domain: 'chrome://extensions', matchSubdomains: true }],
+      },
+    });
+    expect(badDomain.ok).toBe(false);
+
+    // Valid disabled schedule with normalized domain + pathPrefix + redirectUrl
+    const saved = await sendRequest('UPSERT_SCHEDULE', {
+      schedule: {
+        id: 'sched-bw',
+        name: 'Work Block',
+        profileId: BUILT_IN_PROFILE_IDS.DEFAULT,
+        daysOfWeek: [1, 2],
+        startTime: '09:00',
+        endTime: '12:00',
+        enabled: false,
+        blockedDomains: [
+          {
+            domain: 'WWW.ESPN.COM/NBA/',
+            matchSubdomains: true,
+            redirectUrl: 'https://en.wikipedia.org',
+          },
+          {
+            domain: 'espn.com',
+            pathPrefix: '/nba/',
+            matchSubdomains: true,
+          },
+        ],
+        enableWhitelistOnly: true,
+      },
+    });
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+    expect(saved.data[0]?.blockedDomains).toEqual([
+      {
+        domain: 'espn.com',
+        pathPrefix: '/nba',
+        matchSubdomains: true,
+        redirectUrl: 'https://en.wikipedia.org/',
+      },
+    ]);
+    expect(saved.data[0]?.enableWhitelistOnly).toBe(true);
+
+    // Round-trip via JSON export
+    const exported = await store.exportConfig({ now: fixedNow });
+    expect(exported.data.schedules[0]?.blockedDomains?.[0]?.domain).toBe('espn.com');
+    expect(exported.data.schedules[0]?.enableWhitelistOnly).toBe(true);
+
+    // Arm Friction Lock -> enabling while stripping blockedDomains or enableWhitelistOnly is blocked
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      frictionLock: {
+        pinHash: await sha256Hex('2468'),
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    const tamperEnable = await sendRequest('UPSERT_SCHEDULE', {
+      schedule: {
+        ...saved.data[0]!,
+        enabled: true,
+        blockedDomains: [],
+      },
+    });
+    expect(tamperEnable.ok).toBe(false);
+    if (!tamperEnable.ok) {
+      expect(tamperEnable.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Pure enable keeping identical browser-wide rules succeeds
+    const pureEnable = await sendRequest('UPSERT_SCHEDULE', {
+      schedule: {
+        ...saved.data[0]!,
+        enabled: true,
+      },
+    });
+    expect(pureEnable.ok).toBe(true);
+  });
 });

@@ -21,6 +21,7 @@ import type {
   GlobalSettings,
   PlatformId,
   RequestType,
+  ScheduledDomainRule,
   TempSiteUnlock,
 } from '../types/index.ts';
 import type { AnalyticsEngine } from './analytics.ts';
@@ -551,19 +552,101 @@ export function registerBackgroundMessageRouter(
         deps.store.getSettings(),
         deps.store.getSchedules(),
       ]);
-      const existing = existingSchedules.find((s) => s.id === schedule.id);
+
+      // Normalize & validate optional browser-wide blockedDomains
+      let normalizedBlockedDomains: ScheduledDomainRule[] | undefined;
+      if (schedule.blockedDomains !== undefined) {
+        const deduped: ScheduledDomainRule[] = [];
+        const seenKeys = new Set<string>();
+        for (const item of schedule.blockedDomains) {
+          const domainResult = normalizeDomainInput(item.domain);
+          if (!domainResult.ok) {
+            return {
+              ok: false,
+              error: 'INVALID_PAYLOAD',
+              message: domainResult.error,
+            };
+          }
+          const normalizedPath = item.pathPrefix
+            ? normalizePathPrefix(item.pathPrefix)
+            : domainResult.pathPrefix;
+          let redirectUrl: string | null = null;
+          if (item.redirectUrl) {
+            const redirectResult = validateExternalRedirectUrl(item.redirectUrl);
+            if (!redirectResult.ok) {
+              return {
+                ok: false,
+                error: 'INVALID_PAYLOAD',
+                message: redirectResult.error,
+              };
+            }
+            redirectUrl = redirectResult.url;
+          }
+          const dedupeKey = `${domainResult.domain}|${normalizedPath ?? ''}`;
+          if (seenKeys.has(dedupeKey)) continue;
+          seenKeys.add(dedupeKey);
+          deduped.push({
+            domain: domainResult.domain,
+            ...(normalizedPath ? { pathPrefix: normalizedPath } : {}),
+            matchSubdomains: item.matchSubdomains,
+            ...(redirectUrl !== null ? { redirectUrl } : {}),
+          });
+        }
+        normalizedBlockedDomains = deduped;
+      }
+
+      const normalizedSchedule = {
+        ...schedule,
+        ...(normalizedBlockedDomains !== undefined
+          ? { blockedDomains: normalizedBlockedDomains }
+          : {}),
+        enableWhitelistOnly: schedule.enableWhitelistOnly === true,
+      };
+
+      const areBlockedDomainsEqual = (
+        a: readonly ScheduledDomainRule[] | undefined,
+        b: readonly ScheduledDomainRule[] | undefined,
+      ): boolean => {
+        const listA = a ?? [];
+        const listB = b ?? [];
+        if (listA.length !== listB.length) return false;
+        return listA.every((itemA, idx) => {
+          const itemB = listB[idx];
+          if (!itemB) return false;
+          return (
+            itemA.domain === itemB.domain &&
+            (itemA.pathPrefix ?? '') === (itemB.pathPrefix ?? '') &&
+            itemA.matchSubdomains === itemB.matchSubdomains &&
+            (itemA.redirectUrl ?? null) === (itemB.redirectUrl ?? null)
+          );
+        });
+      };
+
+      const existing = existingSchedules.find(
+        (s) => s.id === normalizedSchedule.id,
+      );
       if (existing && isSettingsLocked(settings, currentTime.getTime())) {
         const sameDays =
-          existing.daysOfWeek.length === schedule.daysOfWeek.length &&
-          existing.daysOfWeek.every((d) => schedule.daysOfWeek.includes(d));
+          existing.daysOfWeek.length === normalizedSchedule.daysOfWeek.length &&
+          existing.daysOfWeek.every((d) =>
+            normalizedSchedule.daysOfWeek.includes(d),
+          );
+        const sameBrowserWide =
+          (existing.enableWhitelistOnly === true) ===
+            (normalizedSchedule.enableWhitelistOnly === true) &&
+          areBlockedDomainsEqual(
+            existing.blockedDomains,
+            normalizedSchedule.blockedDomains,
+          );
         const isPureEnable =
           !existing.enabled &&
-          schedule.enabled &&
-          existing.name === schedule.name &&
-          existing.profileId === schedule.profileId &&
-          existing.startTime === schedule.startTime &&
-          existing.endTime === schedule.endTime &&
-          sameDays;
+          normalizedSchedule.enabled &&
+          existing.name === normalizedSchedule.name &&
+          existing.profileId === normalizedSchedule.profileId &&
+          existing.startTime === normalizedSchedule.startTime &&
+          existing.endTime === normalizedSchedule.endTime &&
+          sameDays &&
+          sameBrowserWide;
         if (!isPureEnable) {
           return {
             ok: false,
@@ -574,16 +657,21 @@ export function registerBackgroundMessageRouter(
         }
       }
 
-      const targetProfile = await deps.store.getProfile(schedule.profileId);
+      const targetProfile = await deps.store.getProfile(
+        normalizedSchedule.profileId,
+      );
       if (!targetProfile) {
         return {
           ok: false,
           error: 'PROFILE_NOT_FOUND',
-          message: `Profile '${schedule.profileId}' was not found.`,
+          message: `Profile '${normalizedSchedule.profileId}' was not found.`,
         };
       }
 
-      if (schedule.enabled && isSettingsLocked(settings, currentTime.getTime())) {
+      if (
+        normalizedSchedule.enabled &&
+        isSettingsLocked(settings, currentTime.getTime())
+      ) {
         const activeProfile = await deps.store.getProfile(
           settings.activeProfileId ?? BUILT_IN_PROFILE_IDS.DEFAULT,
         );
@@ -597,7 +685,10 @@ export function registerBackgroundMessageRouter(
         }
       }
 
-      const conflict = findOverlappingSchedule(schedule, existingSchedules);
+      const conflict = findOverlappingSchedule(
+        normalizedSchedule,
+        existingSchedules,
+      );
       if (conflict) {
         return {
           ok: false,
@@ -606,8 +697,10 @@ export function registerBackgroundMessageRouter(
         };
       }
 
-      const updatedSchedules = await deps.store.upsertSchedule(schedule);
+      const updatedSchedules =
+        await deps.store.upsertSchedule(normalizedSchedule);
       await deps.scheduler.evaluateSchedules(currentTime);
+      await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: updatedSchedules };
     }),
@@ -633,6 +726,7 @@ export function registerBackgroundMessageRouter(
 
       const updatedSchedules = await deps.store.deleteSchedule(scheduleId);
       await deps.scheduler.evaluateSchedules(currentTime);
+      await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: updatedSchedules };
     }),

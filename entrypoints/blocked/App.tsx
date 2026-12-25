@@ -17,6 +17,7 @@ interface BlockedPageInfo {
   label: string | null;
   reason: string;
   ruleId: string | null;
+  scheduleName: string | null;
 }
 
 function readBlockedParams(): BlockedPageInfo {
@@ -26,6 +27,7 @@ function readBlockedParams(): BlockedPageInfo {
   const rawDomain = (params.get('domain') ?? '').trim();
   const rawPath = (params.get('path') ?? '').trim();
   const rawLabel = (params.get('label') ?? '').trim();
+  const rawSchedule = (params.get('schedule') ?? '').trim();
   const reason = params.get('reason') ?? 'blocklist';
   return {
     domain:
@@ -36,6 +38,7 @@ function readBlockedParams(): BlockedPageInfo {
     label: rawLabel || null,
     reason,
     ruleId: params.get('ruleId'),
+    scheduleName: rawSchedule || null,
   };
 }
 
@@ -115,12 +118,13 @@ export function BlockedApp() {
   };
 
   const handleManageBlocklist = async () => {
+    const hash = info.reason === 'scheduled_block' ? 'schedules' : 'blocklist';
     try {
       const base = browser.runtime.getURL('/options.html');
-      await browser.tabs.create({ url: `${base}#blocklist` });
+      await browser.tabs.create({ url: `${base}#${hash}` });
     } catch {
       try {
-        window.location.assign('/options.html#blocklist');
+        window.location.assign(`/options.html#${hash}`);
       } catch {
         // Ignore in non-browser environments.
       }
@@ -160,9 +164,28 @@ export function BlockedApp() {
   };
 
   const isWhitelistOnly = info.reason === 'whitelist_only';
+  const isScheduledBlock = info.reason === 'scheduled_block';
   const displayTarget = info.pathPrefix
     ? `${info.domain}${info.pathPrefix}`
     : info.domain;
+  const subtitle = isScheduledBlock
+    ? info.scheduleName
+      ? `FocusLayer · Scheduled Block (${info.scheduleName})`
+      : 'FocusLayer · Scheduled Block'
+    : isWhitelistOnly
+      ? info.scheduleName
+        ? `FocusLayer · Whitelist-Only (${info.scheduleName})`
+        : 'FocusLayer · Whitelist-Only Mode'
+      : 'FocusLayer · Custom Blocklist';
+  const defaultBlockedMessage = isScheduledBlock
+    ? `This website is blocked by your active Focus Schedule${
+        info.scheduleName ? ` ("${info.scheduleName}")` : ''
+      }. It will automatically unlock when the schedule ends.`
+    : isWhitelistOnly
+      ? `Whitelist-Only Browsing Mode is active${
+          info.scheduleName ? ` under "${info.scheduleName}"` : ''
+        }. Only websites in your Website Exceptions list are allowed right now.`
+      : 'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.';
 
   return (
     <main
@@ -199,9 +222,7 @@ export function BlockedApp() {
               {appearance.customHeadline.trim() || 'Website Blocked'}
             </h1>
             <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
-              {isWhitelistOnly
-                ? 'FocusLayer · Whitelist-Only Mode'
-                : 'FocusLayer · Custom Blocklist'}
+              {subtitle}
             </p>
           </div>
         </div>
@@ -238,10 +259,7 @@ export function BlockedApp() {
               </p>
             ) : null}
             <p className="mt-2 text-sm" style={{ color: 'var(--fl-text-muted)' }}>
-              {appearance.customMessage.trim() ||
-                (isWhitelistOnly
-                  ? 'Whitelist-Only Browsing Mode is active. Only websites in your Website Exceptions list are allowed right now.'
-                  : 'This website is on your FocusLayer Custom Blocklist. Close the tab or head back to stay focused.')}
+              {appearance.customMessage.trim() || defaultBlockedMessage}
             </p>
           </div>
         </div>
@@ -401,7 +419,7 @@ export function BlockedApp() {
             }}
           >
             <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-            Manage Blocklist
+            {isScheduledBlock ? 'Manage Schedules' : 'Manage Blocklist'}
           </button>
         </div>
       </section>

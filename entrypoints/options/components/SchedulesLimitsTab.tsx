@@ -1,11 +1,16 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Clock,
+  Globe,
   Hourglass,
   Pencil,
   Plus,
+  ShieldBan,
+  ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { Switch } from '../../../src/components/Switch.tsx';
 import { BUILT_IN_PROFILE_IDS } from '../../../src/storage/defaults.ts';
@@ -15,7 +20,12 @@ import {
   type DailySiteLimitsMap,
   type FocusSchedule,
   type PlatformId,
+  type ScheduledDomainRule,
 } from '../../../src/types/index.ts';
+import {
+  normalizeDomainInput,
+  validateExternalRedirectUrl,
+} from '../../../src/utils/domainMatcher.ts';
 import { findOverlappingSchedule } from '../../../src/utils/scheduleOverlap.ts';
 import { PLATFORM_DISPLAY_NAMES } from '../tabs.ts';
 
@@ -63,6 +73,8 @@ interface ScheduleDraft {
   startTime: string;
   endTime: string;
   enabled: boolean;
+  blockedDomains: ScheduledDomainRule[];
+  enableWhitelistOnly: boolean;
   isNew: boolean;
 }
 
@@ -75,6 +87,8 @@ function createEmptyDraft(defaultProfileId: string): ScheduleDraft {
     startTime: '09:00',
     endTime: '17:00',
     enabled: true,
+    blockedDomains: [],
+    enableWhitelistOnly: false,
     isNew: true,
   };
 }
@@ -113,6 +127,9 @@ export function SchedulesLimitsTab({
   const [draft, setDraft] = useState<ScheduleDraft | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const [domainInput, setDomainInput] = useState('');
+  const [redirectInput, setRedirectInput] = useState('');
+  const [matchSubdomains, setMatchSubdomains] = useState(true);
   const [customMinutes, setCustomMinutes] = useState<Record<PlatformId, string>>(
     () => {
       const initial = {} as Record<PlatformId, string>;
@@ -164,6 +181,10 @@ export function SchedulesLimitsTab({
       startTime: draft.startTime,
       endTime: draft.endTime,
       enabled: draft.enabled,
+      ...(draft.blockedDomains.length > 0
+        ? { blockedDomains: draft.blockedDomains }
+        : {}),
+      enableWhitelistOnly: draft.enableWhitelistOnly,
     };
   }, [draft]);
 
@@ -181,12 +202,18 @@ export function SchedulesLimitsTab({
   const openNewEditor = () => {
     setFormError(null);
     setListError(null);
+    setDomainInput('');
+    setRedirectInput('');
+    setMatchSubdomains(true);
     setDraft(createEmptyDraft(defaultProfileId));
   };
 
   const openEditEditor = (schedule: FocusSchedule) => {
     setFormError(null);
     setListError(null);
+    setDomainInput('');
+    setRedirectInput('');
+    setMatchSubdomains(true);
     setDraft({
       id: schedule.id,
       name: schedule.name,
@@ -195,7 +222,94 @@ export function SchedulesLimitsTab({
       startTime: schedule.startTime,
       endTime: schedule.endTime,
       enabled: schedule.enabled,
+      blockedDomains: schedule.blockedDomains
+        ? [...schedule.blockedDomains]
+        : [],
+      enableWhitelistOnly: schedule.enableWhitelistOnly === true,
       isNew: false,
+    });
+  };
+
+  const parseAndAppendScheduledDomains = (
+    currentList: ScheduledDomainRule[],
+    rawDomains: string,
+    rawRedirect: string,
+    includeSubdomains: boolean,
+  ):
+    | { ok: true; next: ScheduledDomainRule[]; added: number }
+    | { ok: false; error: string } => {
+    const items = rawDomains
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (items.length === 0) {
+      return { ok: false, error: 'Enter at least one domain (e.g. espn.com).' };
+    }
+    let validatedRedirect: string | null = null;
+    if (rawRedirect.trim()) {
+      const check = validateExternalRedirectUrl(rawRedirect);
+      if (!check.ok) {
+        return { ok: false, error: check.error };
+      }
+      validatedRedirect = check.url;
+    }
+    const next = [...currentList];
+    let added = 0;
+    for (const raw of items) {
+      const parsed = normalizeDomainInput(raw);
+      if (!parsed.ok) {
+        return { ok: false, error: parsed.error };
+      }
+      const duplicate = next.some(
+        (existing) =>
+          existing.domain === parsed.domain &&
+          (existing.pathPrefix ?? '') === (parsed.pathPrefix ?? ''),
+      );
+      if (duplicate) continue;
+      if (next.length >= 200) {
+        return {
+          ok: false,
+          error: 'Maximum 200 blocked domains per schedule.',
+        };
+      }
+      next.push({
+        domain: parsed.domain,
+        ...(parsed.pathPrefix ? { pathPrefix: parsed.pathPrefix } : {}),
+        matchSubdomains: includeSubdomains,
+        ...(validatedRedirect !== null ? { redirectUrl: validatedRedirect } : {}),
+      });
+      added += 1;
+    }
+    return { ok: true, next, added };
+  };
+
+  const handleAddScheduledDomain = () => {
+    if (!draft) return;
+    setFormError(null);
+    const result = parseAndAppendScheduledDomains(
+      draft.blockedDomains,
+      domainInput,
+      redirectInput,
+      matchSubdomains,
+    );
+    if (!result.ok) {
+      setFormError(result.error);
+      return;
+    }
+    if (result.added === 0) {
+      setFormError('All entered domains are already in this schedule.');
+      return;
+    }
+    setDraft({ ...draft, blockedDomains: result.next });
+    setDomainInput('');
+    setRedirectInput('');
+  };
+
+  const handleRemoveScheduledDomain = (idx: number) => {
+    if (!draft) return;
+    setDraft({
+      ...draft,
+      blockedDomains: draft.blockedDomains.filter((_, i) => i !== idx),
     });
   };
 
@@ -229,13 +343,32 @@ export function SchedulesLimitsTab({
       return;
     }
 
+    let finalBlockedDomains = draft.blockedDomains;
+    if (domainInput.trim()) {
+      const pending = parseAndAppendScheduledDomains(
+        finalBlockedDomains,
+        domainInput,
+        redirectInput,
+        matchSubdomains,
+      );
+      if (!pending.ok) {
+        setFormError(pending.error);
+        return;
+      }
+      finalBlockedDomains = pending.next;
+    }
+
     setFormError(null);
     const ok = await onUpsertSchedule({
       ...draftCandidate,
       name: trimmedName,
+      blockedDomains: finalBlockedDomains,
+      enableWhitelistOnly: draft.enableWhitelistOnly,
     });
     if (ok) {
       setDraft(null);
+      setDomainInput('');
+      setRedirectInput('');
     }
   };
 
@@ -288,8 +421,9 @@ export function SchedulesLimitsTab({
             className="mt-1 text-xs leading-relaxed"
             style={{ color: 'var(--fl-text-muted)' }}
           >
-            Automatically activate focus profiles during recurring hours and cap
-            daily browsing time per platform.
+            Automatically activate focus profiles, block arbitrary websites
+            browser-wide during recurring hours, and cap daily browsing time per
+            platform.
           </p>
         </div>
         {isFrictionLocked ? (
@@ -325,7 +459,8 @@ export function SchedulesLimitsTab({
             <div>
               <h2 className="text-sm font-semibold">Recurring Focus Schedules</h2>
               <p className="text-[11.5px]" style={{ color: 'var(--fl-text-muted)' }}>
-                Switch modes or custom profiles automatically on a weekly cadence.
+                Switch modes, block arbitrary websites browser-wide, or trigger
+                Whitelist-Only Mode automatically on a weekly cadence.
               </p>
             </div>
           </div>
@@ -606,6 +741,184 @@ export function SchedulesLimitsTab({
               </p>
             ) : null}
 
+            {/* Browser-Wide Website Blocking (Optional) */}
+            <div
+              className="flex flex-col gap-3 rounded-md border p-3.5"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Globe
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: 'var(--fl-accent)' }}
+                    aria-hidden="true"
+                  />
+                  <span className="text-xs font-semibold">
+                    Browser-Wide Website Blocking (Optional)
+                  </span>
+                </div>
+                <span
+                  className="tabular-nums rounded border px-1.5 py-0.5 font-mono text-[10px]"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-muted)',
+                  }}
+                >
+                  {draft.blockedDomains.length} site
+                  {draft.blockedDomains.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  name="scheduleBlockedDomain"
+                  value={domainInput}
+                  onChange={(e) => {
+                    setDomainInput(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder="espn.com, netflix.com/browse"
+                  aria-label="Scheduled blocked domain or URL"
+                  className="h-8 rounded-md border px-2.5 font-mono text-xs"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text)',
+                  }}
+                />
+                <input
+                  type="text"
+                  name="scheduleBlockedRedirect"
+                  value={redirectInput}
+                  onChange={(e) => {
+                    setRedirectInput(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder="Optional https:// redirect URL"
+                  aria-label="Scheduled redirect URL"
+                  className="h-8 rounded-md border px-2.5 font-mono text-xs"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text)',
+                  }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex cursor-pointer items-center gap-2 text-[11.5px]">
+                  <input
+                    type="checkbox"
+                    checked={matchSubdomains}
+                    onChange={(e) => setMatchSubdomains(e.target.checked)}
+                  />
+                  <span>Include subdomains (*.domain)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAddScheduledDomain}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded border px-2.5 text-[11px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-secondary)',
+                  }}
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  Add Site
+                </button>
+              </div>
+
+              {draft.blockedDomains.length > 0 ? (
+                <ul
+                  className="flex flex-col gap-1.5 border-t pt-2.5"
+                  style={{ borderColor: 'var(--fl-border)' }}
+                >
+                  {draft.blockedDomains.map((rule, idx) => {
+                    const target = rule.pathPrefix
+                      ? `${rule.domain}${rule.pathPrefix}`
+                      : rule.domain;
+                    return (
+                      <li
+                        key={`${target}-${idx}`}
+                        className="flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-xs"
+                        style={{
+                          backgroundColor: 'var(--fl-surface-elevated)',
+                          borderColor: 'var(--fl-border)',
+                        }}
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-medium">{target}</span>
+                          <span
+                            className="rounded border px-1 py-0.5 text-[9.5px]"
+                            style={{
+                              backgroundColor: 'var(--fl-surface)',
+                              borderColor: 'var(--fl-border)',
+                              color: 'var(--fl-text-muted)',
+                            }}
+                          >
+                            {rule.matchSubdomains ? '+ subdomains' : 'exact'}
+                          </span>
+                          {rule.redirectUrl ? (
+                            <span
+                              className="inline-flex items-center gap-1 font-mono text-[10.5px]"
+                              style={{ color: 'var(--fl-text-muted)' }}
+                            >
+                              <ArrowRight className="h-2.5 w-2.5" aria-hidden="true" />
+                              {rule.redirectUrl}
+                            </span>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Remove scheduled site ${target}`}
+                          onClick={() => handleRemoveScheduledDomain(idx)}
+                          className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border"
+                          style={{
+                            backgroundColor: 'var(--fl-surface)',
+                            borderColor: 'var(--fl-border)',
+                            color: 'var(--fl-text-muted)',
+                          }}
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 border-t pt-2.5 text-xs"
+                style={{ borderColor: 'var(--fl-border)' }}
+              >
+                <div className="flex items-center gap-2">
+                  <ShieldCheck
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{
+                      color: draft.enableWhitelistOnly
+                        ? 'var(--fl-accent)'
+                        : 'var(--fl-text-muted)',
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span>Activate Whitelist-Only Mode during this schedule</span>
+                </div>
+                <Switch
+                  checked={draft.enableWhitelistOnly}
+                  aria-label="Enable Whitelist-Only Mode during schedule"
+                  onChange={(next) =>
+                    setDraft({ ...draft, enableWhitelistOnly: next })
+                  }
+                />
+              </div>
+            </div>
+
             {draftOverlap || formError ? (
               <div
                 id={overlapErrorId}
@@ -725,6 +1038,37 @@ export function SchedulesLimitsTab({
                             }}
                           >
                             Overnight
+                          </span>
+                        ) : null}
+                        {schedule.blockedDomains &&
+                        schedule.blockedDomains.length > 0 ? (
+                          <span
+                            data-fl-schedule-sites-badge="true"
+                            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--fl-danger-subtle)',
+                              borderColor: 'var(--fl-danger-border)',
+                              color: 'var(--fl-danger)',
+                            }}
+                          >
+                            <ShieldBan className="h-2.5 w-2.5" aria-hidden="true" />
+                            {`${schedule.blockedDomains.length} blocked site${
+                              schedule.blockedDomains.length === 1 ? '' : 's'
+                            }`}
+                          </span>
+                        ) : null}
+                        {schedule.enableWhitelistOnly ? (
+                          <span
+                            data-fl-schedule-wl-badge="true"
+                            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{
+                              backgroundColor: 'var(--fl-accent-subtle)',
+                              borderColor: 'var(--fl-accent-border)',
+                              color: 'var(--fl-accent)',
+                            }}
+                          >
+                            <ShieldCheck className="h-2.5 w-2.5" aria-hidden="true" />
+                            Whitelist-Only
                           </span>
                         ) : null}
                       </div>

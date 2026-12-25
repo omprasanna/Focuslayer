@@ -8,9 +8,12 @@ import {
   DNR_DOMAIN_EXCEPTION_ID_START,
   DNR_PRIORITY_CUSTOM_BLOCK,
   DNR_PRIORITY_DOMAIN_EXCEPTION,
+  DNR_PRIORITY_SCHEDULED_BLOCK,
   DNR_PRIORITY_TEMP_UNLOCK,
   DNR_PRIORITY_WHITELIST_ONLY,
   DNR_PRIORITY_WHITELIST_ONLY_ALLOW,
+  DNR_SCHEDULED_BLOCK_ID_END,
+  DNR_SCHEDULED_BLOCK_ID_START,
   DNR_TEMP_UNLOCK_ID_START,
   DNR_WHITELIST_ONLY_ALLOW_END,
   DNR_WHITELIST_ONLY_ALLOW_START,
@@ -492,6 +495,131 @@ describe('blocklistEngine', () => {
           r.id === DNR_WHITELIST_ONLY_CATCHALL_ID ||
           (r.id >= DNR_WHITELIST_ONLY_ALLOW_START &&
             r.id <= DNR_WHITELIST_ONLY_ALLOW_END),
+      ),
+    ).toBe(false);
+  });
+
+  it('emits scheduled browser-wide DNR rules during active schedule window and removes them when the window ends', async () => {
+    const built = buildDnrRules(
+      [],
+      [
+        {
+          id: 'e-wiki',
+          domain: 'wikipedia.org',
+          matchSubdomains: true,
+          enabled: true,
+          createdAt: NOW_ISO,
+        },
+      ],
+      false,
+      [],
+      Date.parse(NOW_ISO),
+      undefined,
+      {
+        scheduleName: 'Deep Work',
+        blockedDomains: [
+          {
+            domain: 'espn.com',
+            matchSubdomains: true,
+            redirectUrl: null,
+          },
+          {
+            domain: 'netflix.com',
+            pathPrefix: '/browse',
+            matchSubdomains: true,
+            redirectUrl: 'https://en.wikipedia.org/',
+          },
+          {
+            domain: 'reddit.com',
+            matchSubdomains: true,
+            redirectUrl: 'https://unlisted.example.org/',
+          },
+        ],
+        enableWhitelistOnly: true,
+      },
+    );
+
+    const sched0 = built.find((r) => r.id === DNR_SCHEDULED_BLOCK_ID_START)!;
+    const sched1 = built.find((r) => r.id === DNR_SCHEDULED_BLOCK_ID_START + 1)!;
+    const sched2 = built.find((r) => r.id === DNR_SCHEDULED_BLOCK_ID_START + 2)!;
+    expect(sched0).toBeDefined();
+    expect(sched0.priority).toBe(DNR_PRIORITY_SCHEDULED_BLOCK);
+    expect(sched0.action.redirect?.extensionPath).toContain('reason=scheduled_block');
+    expect(sched0.action.redirect?.extensionPath).toContain('schedule=Deep+Work');
+    expect(sched1.action.redirect?.url).toBe('https://en.wikipedia.org/');
+    expect(sched2.action.redirect?.url).toBeUndefined();
+    expect(sched2.action.redirect?.extensionPath).toContain('reason=scheduled_block');
+
+    const catchAll = built.find((r) => r.id === DNR_WHITELIST_ONLY_CATCHALL_ID)!;
+    expect(catchAll.action.redirect?.extensionPath).toContain('reason=whitelist_only');
+    expect(catchAll.action.redirect?.extensionPath).toContain('schedule=Deep+Work');
+
+    // End-to-end sync during and after schedule window (Sunday 09:00-11:00)
+    let clockDate = new Date(2026, 11, 20, 9, 30, 0);
+    const dnrRules: Browser.declarativeNetRequest.Rule[] = [];
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => [...dnrRules]),
+      updateDynamicRules: vi.fn(async ({ removeRuleIds = [], addRules = [] }) => {
+        const removeSet = new Set(removeRuleIds);
+        const remaining = dnrRules.filter((r) => !removeSet.has(r.id));
+        dnrRules.length = 0;
+        dnrRules.push(...remaining, ...addRules);
+      }),
+    };
+    const tabsApi: TabsApiLike = {
+      query: vi.fn(async () => [
+        { id: 1, url: 'https://www.espn.com/nba' } as Browser.tabs.Tab,
+        { id: 2, url: 'https://en.wikipedia.org/' } as Browser.tabs.Tab,
+      ]),
+      update: vi.fn(async () => undefined),
+    };
+
+    await store.upsertSchedule({
+      id: 'sched-bw',
+      name: 'Deep Work',
+      profileId: 'default',
+      daysOfWeek: [0],
+      startTime: '09:00',
+      endTime: '11:00',
+      enabled: true,
+      blockedDomains: [
+        {
+          domain: 'espn.com',
+          matchSubdomains: true,
+        },
+      ],
+      enableWhitelistOnly: false,
+    });
+
+    const engine = createBlocklistEngine({
+      store,
+      dnrApi,
+      tabsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => clockDate,
+    });
+
+    await engine.syncRules();
+    expect(
+      dnrRules.some(
+        (r) =>
+          r.id >= DNR_SCHEDULED_BLOCK_ID_START &&
+          r.id <= DNR_SCHEDULED_BLOCK_ID_END,
+      ),
+    ).toBe(true);
+    expect(tabsApi.update).toHaveBeenCalledTimes(1);
+    expect(tabsApi.update).toHaveBeenCalledWith(1, {
+      url: 'chrome-extension://test-id/blocked.html?domain=espn.com&reason=scheduled_block&schedule=Deep+Work',
+    });
+
+    // Advance past schedule end -> scheduled DNR rules removed automatically
+    clockDate = new Date(2026, 11, 20, 11, 5, 0);
+    await engine.syncRules();
+    expect(
+      dnrRules.some(
+        (r) =>
+          r.id >= DNR_SCHEDULED_BLOCK_ID_START &&
+          r.id <= DNR_SCHEDULED_BLOCK_ID_END,
       ),
     ).toBe(false);
   });

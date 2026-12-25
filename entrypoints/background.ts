@@ -24,7 +24,10 @@ export default defineBackground(() => {
   const analytics = createAnalyticsEngine({ store: storageStore });
   const blocklistEngine = createBlocklistEngine({ store: storageStore });
   const timeTracker = createTimeTracker({ store: storageStore });
-  const scheduler = createFocusScheduler({ store: storageStore });
+  const scheduler = createFocusScheduler({
+    store: storageStore,
+    onSyncBlocklist: () => blocklistEngine.syncRules(),
+  });
 
   async function bootstrap(): Promise<void> {
     const now = new Date();
