@@ -475,6 +475,7 @@ export function migrateRawStorage(
           ? {
               ...parsedAdultContent.data,
               blockIncognito: parsedAdultContent.data.blockIncognito ?? false,
+              scanPageContent: parsedAdultContent.data.scanPageContent ?? true,
             }
           : createDefaultAdultContentConfig(),
         trackingMonitor: parsedTrackingMonitor.success
@@ -1690,6 +1691,7 @@ export function createStorageStore(
         ? {
             ...settings.adultContent,
             blockIncognito: settings.adultContent.blockIncognito ?? false,
+            scanPageContent: settings.adultContent.scanPageContent ?? true,
           }
         : createDefaultAdultContentConfig(),
       trackingMonitor:
@@ -1804,6 +1806,8 @@ export function createStorageStore(
                 ...settingsWithoutLock.adultContent,
                 blockIncognito:
                   settingsWithoutLock.adultContent.blockIncognito ?? false,
+                scanPageContent:
+                  settingsWithoutLock.adultContent.scanPageContent ?? true,
               }
             : createDefaultAdultContentConfig(),
           trackingMonitor:
@@ -1910,6 +1914,7 @@ export function createStorageStore(
           ? {
               ...data.settings.adultContent,
               blockIncognito: data.settings.adultContent.blockIncognito ?? false,
+              scanPageContent: data.settings.adultContent.scanPageContent ?? true,
             }
           : createDefaultAdultContentConfig(),
         trackingMonitor:

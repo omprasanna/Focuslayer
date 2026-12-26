@@ -2036,6 +2036,8 @@ export function registerBackgroundMessageRouter(
             payload.enforceSafeSearch ?? prev.enforceSafeSearch,
           allowExceptions: payload.allowExceptions ?? prev.allowExceptions,
           blockIncognito: payload.blockIncognito ?? prev.blockIncognito ?? false,
+          scanPageContent:
+            payload.scanPageContent ?? prev.scanPageContent ?? true,
           redirectUrl: nextRedirectUrl,
         };
 
@@ -2048,6 +2050,7 @@ export function registerBackgroundMessageRouter(
               (prev.enforceSafeSearch && !next.enforceSafeSearch) ||
               (!prev.allowExceptions && next.allowExceptions) ||
               (prev.blockIncognito === true && !next.blockIncognito) ||
+              (prev.scanPageContent !== false && !next.scanPageContent) ||
               (prev.redirectUrl ?? null) !== (next.redirectUrl ?? null)));
 
         if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
@@ -2069,6 +2072,23 @@ export function registerBackgroundMessageRouter(
         return { ok: true, data: updated };
       },
     ),
+
+    REPORT_ADULT_PAGE_DETECTED: async (payload, sender) => {
+      const tabId = sender.tab?.id;
+      if (typeof tabId !== 'number') {
+        return { ok: true, data: { blocked: false, redirectUrl: null } };
+      }
+      const targetUrl = sender.tab?.url ?? payload.url;
+      if (!deps.blocklistEngine) {
+        return { ok: true, data: { blocked: false, redirectUrl: null } };
+      }
+      const result = await deps.blocklistEngine.handleContentAdultDetected(
+        tabId,
+        targetUrl,
+        payload.signals,
+      );
+      return { ok: true, data: result };
+    },
 
     GET_INCOGNITO_STATUS: guard('GET_INCOGNITO_STATUS', async () => {
       const settings = await deps.store.getSettings();

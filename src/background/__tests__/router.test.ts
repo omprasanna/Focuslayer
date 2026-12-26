@@ -1859,6 +1859,16 @@ describe('background message router', () => {
     if (unlockedOff.ok) {
       expect(unlockedOff.data.adultContent?.blockIncognito).toBe(false);
     }
+
+    // Disabling scanPageContent while locked is also blocked by Friction Lock
+    await sendRequest('LOCK_FRICTION_NOW');
+    const scanLocked = await sendRequest('UPDATE_ADULT_CONTENT_CONFIG', {
+      scanPageContent: false,
+    });
+    expect(scanLocked.ok).toBe(false);
+    if (!scanLocked.ok) {
+      expect(scanLocked.error).toBe('LOCKED_BY_FRICTION');
+    }
   });
 
   it('reports whether OPEN_EXTENSION_SETTINGS succeeded or returns a manualHint on failure', async () => {

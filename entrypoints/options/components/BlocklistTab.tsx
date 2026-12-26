@@ -812,6 +812,25 @@ export function BlocklistTab({
             />
           </div>
           <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col gap-0.5">
+              <span>
+                Smart Page Content &amp; RTA Detection (blocks unlisted adult
+                sites automatically)
+              </span>
+              <span style={{ color: 'var(--fl-text-muted)' }}>
+                Locally checks RTA meta tags, age gates, page titles, and
+                headings — zero external API calls.
+              </span>
+            </div>
+            <Switch
+              checked={adultContent.scanPageContent !== false}
+              aria-label="Enable smart adult page content detection"
+              onChange={(next) =>
+                void onUpdateAdultContentConfig({ scanPageContent: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-3">
             <span>
               Enforce SafeSearch (Google, Bing, DuckDuckGo, Yahoo, Yandex)
             </span>

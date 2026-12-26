@@ -303,6 +303,7 @@ export const AdultContentConfigSchema = z.object({
   enforceSafeSearch: z.boolean(),
   allowExceptions: z.boolean(),
   blockIncognito: z.boolean().optional(),
+  scanPageContent: z.boolean().optional(),
   redirectUrl: ExternalHttpUrlSchema.nullable(),
 });
 export type AdultContentConfig = z.infer<typeof AdultContentConfigSchema>;

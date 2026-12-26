@@ -39,8 +39,9 @@ FocusLayer requests only the minimum Manifest V3 permissions required for its fe
 - **`declarativeNetRequest`:** Compiles your local Custom Website Blocklist and domain exception rules into on-device MV3 network redirect/allow rules with zero remote servers.
 - **`webRequest`:** Performs read-only, strictly on-device observation of network requests to detect and count third-party trackers and URL tracking parameters, and to inspect URLs locally for phishing, malware, browser cryptominer, and scam protection in **Options → Reports** and the Popup. FocusLayer never modifies request payloads or transmits browsing, tracker, or threat data off your device.
 - **Host permissions (`youtube.com`, `facebook.com`, `instagram.com`, `x.com`, `twitter.com`, `reddit.com`, `linkedin.com`, `tiktok.com` and `<all_urls>`):**
-  - Content scripts (CSS/DOM hiding, media muting, Element Zapper, and Intentionality/Limit overlays) run **exclusively** on the 7 supported social media platforms listed above.
-  - `<all_urls>` is used strictly so your optional Custom Website Blocklist can enforce local MV3 `declarativeNetRequest` redirects (to the local FocusLayer Blocked Page or a URL you choose) on websites you explicitly add. FocusLayer never collects or transmits browsing activity from any website.
+  - The main distraction-blocking content script (`content.js`: CSS/DOM hiding, media muting, Element Zapper, and Intentionality/Limit overlays) runs **exclusively** on the 7 supported social media platforms listed above.
+  - A lightweight, 100% local `adult-guard` content script runs on `http(s)` pages only when **Adult Content Blocking → Smart Page Content & RTA Detection** is enabled to check RTA meta tags, age gates, page titles, and headings on-device with zero network requests and zero data stored or transmitted.
+  - `<all_urls>` is used strictly for those local-only features and so your optional Custom Website Blocklist, Adult Content Blocking, and Threat Protection can enforce local MV3 `declarativeNetRequest` redirects (to the local FocusLayer Blocked Page or a URL you choose). FocusLayer never collects or transmits browsing activity from any website.
 
 ## 4. User Control & Data Deletion
 

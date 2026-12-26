@@ -16,10 +16,15 @@ import {
 } from '../types/index.ts';
 import {
   ADULT_BLOCK_DOMAINS,
+  ADULT_COMPOUND_HOST_REGEX_FILTERS,
   ADULT_KEYWORD_REGEX_FILTERS,
+  ADULT_SAFE_EXCLUDED_DOMAINS,
   ADULT_TLD_REGEX_FILTER,
   SAFESEARCH_DNR_SPECS,
   applySafeSearchToUrl,
+  classifyAdultPageContent,
+  isPrivateOrLoopbackHost,
+  isSafeContentScanHost,
 } from '../utils/adultContentFilter.ts';
 import {
   KNOWN_CRYPTOMINER_DOMAINS,
@@ -37,7 +42,9 @@ import {
 import {
   evaluateCustomBlockForUrl,
   extractRegistrableHost,
+  isHostTemporarilyUnlocked,
   isLocalhostUrl,
+  matchesDomainRule,
   validateExternalRedirectUrl,
 } from '../utils/domainMatcher.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
@@ -567,6 +574,29 @@ export function buildDnrRules(
           },
         });
       });
+
+      const compoundStartId =
+        DNR_ADULT_KEYWORD_RULE_ID + ADULT_KEYWORD_REGEX_FILTERS.length;
+      ADULT_COMPOUND_HOST_REGEX_FILTERS.forEach((pattern, idx) => {
+        if (
+          rules.length >= DNR_MAX_TOTAL_RULES ||
+          regexCount >= DNR_MAX_REGEX_RULES
+        ) {
+          return;
+        }
+        regexCount += 1;
+        rules.push({
+          id: compoundStartId + idx,
+          priority: adultPriority,
+          action: adultRedirectAction,
+          condition: {
+            regexFilter: pattern,
+            excludedRequestDomains: [...ADULT_SAFE_EXCLUDED_DOMAINS],
+            resourceTypes: ['main_frame'],
+            isUrlFilterCaseSensitive: false,
+          },
+        });
+      });
     }
 
     if (adultContent.enforceSafeSearch) {
@@ -971,6 +1001,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
   const enqueueSync = createSerialQueue();
   const enqueueUnlockMutation = createSerialQueue();
   const TempUnlocksArraySchema = z.array(TempSiteUnlockSchema);
+  const detectedAdultHosts = new Set<string>();
 
   async function getActiveTempUnlocks(
     nowDate: Date = now(),
@@ -1111,6 +1142,45 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
         adultContent,
         threatProtection,
       );
+      const host = extractRegistrableHost(tab.url);
+      if (
+        !evaluation.blocked &&
+        !evaluation.tempUnlock &&
+        !(evaluation.exemptedBy && adultContent?.allowExceptions) &&
+        host &&
+        adultContent?.enabled &&
+        adultContent.scanPageContent !== false &&
+        detectedAdultHosts.has(host)
+      ) {
+        const safeAdultRedirect = resolveSafeRedirectUrl(
+          adultContent.redirectUrl,
+          blocklist,
+          exceptions,
+          tempUnlocks,
+          nowMs,
+          whitelistOnlyMode,
+          scheduledBlock,
+          adultContent,
+          threatProtection,
+        );
+        const dest =
+          safeAdultRedirect ??
+          getExtensionUrl(
+            buildBlockedPageUrl(
+              { domain: host, label: 'Smart Page Content Filter' },
+              'adult_content',
+            ),
+          );
+        if (dest !== tab.url) {
+          try {
+            await tabsApi.update(tab.id, { url: dest });
+            redirected += 1;
+          } catch {
+            // Tab may have closed between query and update.
+          }
+        }
+        continue;
+      }
       if (!evaluation.blocked) {
         const safeUrl = applySafeSearchToUrl(tab.url, adultContent);
         if (safeUrl && safeUrl !== tab.url) {
@@ -1321,6 +1391,20 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     const adultContent = settings.adultContent;
     const trackingMonitor = settings.trackingMonitor;
     const threatProtection = settings.threatProtection;
+    if (!adultContent?.enabled || adultContent.scanPageContent === false) {
+      detectedAdultHosts.clear();
+    } else if (adultContent.allowExceptions) {
+      const enabledExceptions = exceptions.filter((exc) => exc.enabled);
+      for (const detectedHost of detectedAdultHosts) {
+        if (
+          enabledExceptions.some((exc) =>
+            matchesDomainRule(`https://${detectedHost}/`, exc),
+          )
+        ) {
+          detectedAdultHosts.delete(detectedHost);
+        }
+      }
+    }
     const nextRules = buildDnrRules(
       blocklist,
       exceptions,
@@ -1490,9 +1574,96 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     return active;
   }
 
+  async function handleContentAdultDetected(
+    tabId: number,
+    urlStr: string,
+    _signals: readonly string[] = [],
+  ): Promise<{ blocked: boolean; redirectUrl: string | null }> {
+    const host = extractRegistrableHost(urlStr);
+    if (
+      !host ||
+      !/^https?:\/\//i.test(urlStr) ||
+      isPrivateOrLoopbackHost(host) ||
+      isSafeContentScanHost(host)
+    ) {
+      return { blocked: false, redirectUrl: null };
+    }
+
+    const currentNow = now();
+    const nowMs = currentNow.getTime();
+    const [settings, blocklist, exceptions, tempUnlocks, baseScheduledBlock] =
+      await Promise.all([
+        store.getSettings(),
+        store.getBlocklist(),
+        store.getDomainExceptions(),
+        getActiveTempUnlocks(currentNow),
+        resolveActiveScheduledBlock(currentNow),
+      ]);
+    const { isPaused, scheduledBlock } = await resolvePomodoroOverlay(
+      settings,
+      nowMs,
+      baseScheduledBlock,
+    );
+    const adultContent = settings.adultContent;
+    if (
+      isPaused ||
+      !adultContent?.enabled ||
+      adultContent.scanPageContent === false
+    ) {
+      return { blocked: false, redirectUrl: null };
+    }
+
+    // Respect active temporary site unlocks and exceptions (when allowed)
+    if (isHostTemporarilyUnlocked(urlStr, tempUnlocks, nowMs) !== undefined) {
+      return { blocked: false, redirectUrl: null };
+    }
+    if (adultContent.allowExceptions) {
+      const evalExc = evaluateCustomBlockForUrl(
+        urlStr,
+        [],
+        exceptions,
+        false,
+        tempUnlocks,
+        nowMs,
+      );
+      if (!evalExc.blocked && evalExc.exemptedBy) {
+        return { blocked: false, redirectUrl: null };
+      }
+    }
+
+    detectedAdultHosts.add(host);
+    const safeAdultRedirect = resolveSafeRedirectUrl(
+      adultContent.redirectUrl,
+      blocklist,
+      exceptions,
+      tempUnlocks,
+      nowMs,
+      settings.whitelistOnlyMode,
+      scheduledBlock,
+      adultContent,
+      settings.threatProtection,
+    );
+    const destination =
+      safeAdultRedirect ??
+      getExtensionUrl(
+        buildBlockedPageUrl(
+          { domain: host, label: 'Smart Page Content Filter' },
+          'adult_content',
+        ),
+      );
+    if (tabsApi) {
+      try {
+        await tabsApi.update(tabId, { url: destination });
+      } catch {
+        // Tab may have closed before redirect.
+      }
+    }
+    return { blocked: true, redirectUrl: destination };
+  }
+
   async function handleTabUpdated(
     tabId: number,
-    changeInfo: { url?: string; status?: string },
+    changeInfo: { url?: string; status?: string; title?: string },
     tab?: Browser.tabs.Tab,
   ): Promise<boolean> {
     if (tab?.incognito) {
@@ -1508,7 +1679,29 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     }
 
     const targetUrl =
-      changeInfo.url ?? (changeInfo.status === 'loading' ? tab?.url : undefined);
+      changeInfo.url ??
+      (changeInfo.status === 'loading' ? tab?.url : undefined);
+    const titleUrl =
+      !targetUrl && changeInfo.title && tab?.url ? tab.url : undefined;
+
+    // Fast path for title-only updates: run pure local classifier FIRST so
+    // benign pages cause zero storage reads.
+    if (titleUrl && /^https?:\/\//i.test(titleUrl)) {
+      const classification = classifyAdultPageContent({
+        url: titleUrl,
+        title: changeInfo.title,
+      });
+      if (!classification.isAdult) {
+        return false;
+      }
+      const res = await handleContentAdultDetected(
+        tabId,
+        titleUrl,
+        classification.signals,
+      );
+      return res.blocked;
+    }
+
     if (!targetUrl || !/^https?:\/\//i.test(targetUrl) || !tabsApi) {
       return false;
     }
@@ -1542,6 +1735,19 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       settings.threatProtection,
     );
     if (!evaluation.blocked) {
+      const host = extractRegistrableHost(targetUrl);
+      if (
+        !isPaused &&
+        host &&
+        settings.adultContent?.enabled &&
+        settings.adultContent.scanPageContent !== false &&
+        detectedAdultHosts.has(host)
+      ) {
+        const cachedRes = await handleContentAdultDetected(tabId, targetUrl, [
+          'cached_host',
+        ]);
+        if (cachedRes.blocked) return true;
+      }
       if (!isPaused) {
         const safeUrl = applySafeSearchToUrl(targetUrl, settings.adultContent);
         if (safeUrl && safeUrl !== targetUrl) {
@@ -1584,6 +1790,7 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     enforceIncognitoBlock,
     handleIncognitoWindowCreated,
     handleIncognitoTabCreated,
+    handleContentAdultDetected,
     handleTabUpdated,
     getActiveTempUnlocks,
     grantTempUnlock,

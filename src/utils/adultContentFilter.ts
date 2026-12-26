@@ -241,6 +241,115 @@ export const ADULT_SEARCH_QUERY_KEYWORDS = [
   'lewd',
 ] as const;
 
+/**
+ * High-precision explicit stems that frequently appear concatenated inside
+ * unlisted adult hostnames (e.g., `xanimeporn.com`, `besthentai.tv`).
+ */
+export const ADULT_COMPOUND_HOST_STEMS = [
+  'porn',
+  'hentai',
+  'xvideos',
+  'xnxx',
+  'xhamster',
+  'redtube',
+  'youporn',
+  'chaturbate',
+  'stripchat',
+  'bongacams',
+  'onlyfans',
+  'fansly',
+  'spankbang',
+  'livejasmin',
+  'brazzers',
+  'rule34',
+  'nhentai',
+  'hanime',
+  'blowjob',
+  'handjob',
+  'cumshot',
+  'creampie',
+  'gangbang',
+  'pussy',
+  'dildo',
+  'camgirl',
+  'sexchat',
+  'sextape',
+  'sexvid',
+  'bigtits',
+  'bigboobs',
+  'fapello',
+  'redgifs',
+  'pornhub',
+  'erome',
+  'bdsm',
+  'deepthroat',
+  'cuckold',
+  'pegging',
+  'fisting',
+  'shemale',
+  'femdom',
+  'ahegao',
+  'nsfw',
+  'xxx',
+] as const;
+
+export const BENIGN_COMPOUND_WORDS = [
+  'foodporn',
+  'earthporn',
+  'designporn',
+  'mapporn',
+  'bookporn',
+  'carporn',
+  'wordporn',
+  'spaceporn',
+  'natureporn',
+  'cityporn',
+  'artporn',
+  'historyporn',
+  'powerwashingporn',
+  'notporn',
+] as const;
+
+const BENIGN_COMPOUND_WORD_RE = new RegExp(
+  `(${BENIGN_COMPOUND_WORDS.join('|')})`,
+  'gi',
+);
+
+const ADULT_COMPOUND_HOST_RE = new RegExp(
+  `(${ADULT_COMPOUND_HOST_STEMS.join('|')})`,
+  'i',
+);
+
+export const ADULT_SAFE_EXCLUDED_DOMAINS: readonly string[] = [
+  'localhost',
+  '127.0.0.1',
+  'reddit.com',
+  'wikipedia.org',
+  'wikimedia.org',
+  'github.com',
+  'gitlab.com',
+  'stackoverflow.com',
+  'google.com',
+  'google.co.in',
+  'google.co.uk',
+  'bing.com',
+  'duckduckgo.com',
+  'youtube.com',
+  'foodporn.com',
+  'earthporn.com',
+  'designporn.com',
+  'mapporn.com',
+  'bookporn.com',
+  'carporn.com',
+  'wordporn.com',
+  'spaceporn.com',
+  'natureporn.com',
+  'cityporn.com',
+  'artporn.com',
+  'historyporn.com',
+  'notporn.com',
+];
+
 export const ADULT_TLD_REGEX_FILTER =
   '^https?://[^/?#]+\\.(xxx|porn|sex|adult)(:[0-9]+)?(/|\\?|#|$)';
 
@@ -255,6 +364,15 @@ export const ADULT_KEYWORD_REGEX_FILTERS: readonly string[] = [
   '[^a-z0-9](vibrator|fap|masturbate|orgasm|camgirl|sexchat|sextape|sexvideos?|bigtits|bigboobs|busty|nudes?)([^a-z0-9]|$)',
   '[^a-z0-9](naked|hardcore|deepthroat|cuckold|fetish|stripclub|porntube|erotica|horny|slut|whore|anal)([^a-z0-9]|$)',
   '[^a-z0-9](shemale|femdom|pegging|fisting|upskirt|ahegao|ecchi|jav)([^a-z0-9]|$)',
+];
+
+/**
+ * Compact RE2-safe DNR patterns matching concatenated adult stems inside
+ * unlisted hostnames (e.g., `xanimeporn.com`, `besthentai.tv`).
+ */
+export const ADULT_COMPOUND_HOST_REGEX_FILTERS: readonly string[] = [
+  '^https?://[^/?#]*(porn|hentai|xvideos|xnxx|xhamster|redtube|youporn|chaturbate|stripchat|onlyfans|spankbang|brazzers)',
+  '^https?://[^/?#]*(rule34|nhentai|hanime|blowjob|cumshot|creampie|gangbang|pussy|camgirl|sexchat|sextape|sexvid|bigtits|bigboobs|fapello|nsfw|xxx)',
 ];
 
 /**
@@ -297,6 +415,38 @@ const SEARCH_ENGINE_HOSTS = [
   'youtube.com',
   'reddit.com',
   'x.com',
+] as const;
+
+const SAFE_CONTENT_SCAN_HOSTS = [
+  'wikipedia.org',
+  'wikimedia.org',
+  'britannica.com',
+  'github.com',
+  'gitlab.com',
+  'stackoverflow.com',
+  'developer.mozilla.org',
+  'npmjs.com',
+  'webmd.com',
+  'mayoclinic.org',
+  'nih.gov',
+  'cdc.gov',
+  'who.int',
+  'bbc.com',
+  'bbc.co.uk',
+  'nytimes.com',
+  'reuters.com',
+  'theguardian.com',
+  'apnews.com',
+  'cnn.com',
+  'amazon.com',
+  'ebay.com',
+  'linkedin.com',
+  'youtube.com',
+  'x.com',
+  'facebook.com',
+  'instagram.com',
+  'tiktok.com',
+  'reddit.com',
 ] as const;
 
 export interface SafeSearchDnrSpec {
@@ -366,6 +516,25 @@ function isLoopbackHost(hostname: string): boolean {
   );
 }
 
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
+  if (
+    isLoopbackHost(hostname) ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
 function isGoogleDomain(host: string): boolean {
   const bare = host.replace(/^www\./, '');
   return /^google\.[a-z]{2,3}(?:\.[a-z]{2})?$/.test(bare);
@@ -384,6 +553,18 @@ function isSearchEngineHost(host: string): boolean {
   );
 }
 
+export function isSafeContentScanHost(host: string): boolean {
+  const bare = host.replace(/^www\./, '');
+  if (isGoogleDomain(bare) || isYandexDomain(bare)) return true;
+  return SAFE_CONTENT_SCAN_HOSTS.some(
+    (entry) => bare === entry || bare.endsWith(`.${entry}`),
+  );
+}
+
+function stripBenignCompoundWords(text: string): string {
+  return text.replace(BENIGN_COMPOUND_WORD_RE, ' ');
+}
+
 /**
  * Checks whether `hostname` matches the built-in adult/NSFW domain list
  * (exact match or subdomain).
@@ -399,6 +580,20 @@ export function isAdultDomain(hostname: string): boolean {
     if (ADULT_DOMAIN_SET.has(suffix)) return true;
   }
   return false;
+}
+
+/**
+ * Checks whether `hostname` contains a concatenated high-precision adult stem
+ * (e.g., `xanimeporn.com`, `besthentai.tv`) while ignoring benign `*porn`
+ * compounds like `foodporn`, `earthporn`, and `notporn`.
+ */
+export function hasCompoundAdultHost(hostname: string): boolean {
+  const bare = hostname.trim().toLowerCase().replace(/\.+$/, '').replace(/^www\./, '');
+  if (!bare || isPrivateOrLoopbackHost(bare) || isSafeContentScanHost(bare)) {
+    return false;
+  }
+  const cleaned = stripBenignCompoundWords(bare);
+  return ADULT_COMPOUND_HOST_RE.test(cleaned);
 }
 
 /**
@@ -434,8 +629,8 @@ function matchesSearchQueryExplicitTerms(parsed: URL): boolean {
 
 /**
  * Checks whether an `http:`/`https:` URL contains an explicit NSFW keyword on
- * non-alphanumeric boundaries so normal words (e.g. `essex`, `sussex`,
- * `scunthorpe`, `dickens`, `cocktail`, `sexism`) never false-positive.
+ * non-alphanumeric boundaries or concatenated inside an unlisted adult hostname
+ * (e.g., `xanimeporn.com`) while avoiding ordinary false positives.
  */
 export function hasExplicitAdultKeyword(urlStr: string): boolean {
   let parsed: URL;
@@ -458,7 +653,8 @@ export function hasExplicitAdultKeyword(urlStr: string): boolean {
   const haystack = `${parsed.hostname}${parsed.pathname}${decodedSearch}`;
   if (
     ADULT_KEYWORD_BOUNDARY_RE.test(haystack) ||
-    ADULT_BRAND_MIRROR_RE.test(parsed.hostname)
+    ADULT_BRAND_MIRROR_RE.test(parsed.hostname) ||
+    hasCompoundAdultHost(parsed.hostname)
   ) {
     return true;
   }
@@ -501,7 +697,10 @@ export function applySafeSearchToUrl(
   } else if (host === 'bing.com' && path.startsWith('/search')) {
     paramKey = 'adlt';
     paramValue = 'strict';
-  } else if (host === 'duckduckgo.com' && (parsed.searchParams.has('q') || path === '/')) {
+  } else if (
+    host === 'duckduckgo.com' &&
+    (parsed.searchParams.has('q') || path === '/')
+  ) {
     if (!parsed.searchParams.has('q')) return null;
     paramKey = 'kp';
     paramValue = '1';
@@ -526,6 +725,201 @@ export function applySafeSearchToUrl(
 
   parsed.searchParams.set(paramKey, paramValue);
   return parsed.toString();
+}
+
+export interface AdultPageClassificationInput {
+  url: string;
+  title?: string;
+  metaRating?: string;
+  metaDescription?: string;
+  metaKeywords?: string;
+  headings?: string;
+  bodySample?: string;
+}
+
+export interface AdultPageClassificationResult {
+  isAdult: boolean;
+  score: number;
+  signals: string[];
+}
+
+const RTA_STRICT_META_RE =
+  /(?:^|[^a-z0-9])(rta-5042|adult|explicit)(?:[^a-z0-9]|$)/i;
+const MATURE_META_RE =
+  /(?:^|[^a-z0-9])(mature|restricted|18\+)(?:[^a-z0-9]|$)/i;
+
+const AGE_GATE_PHRASES: readonly RegExp[] = [
+  /must be at least 18/i,
+  /contains sexually explicit/i,
+  /adult content warning/i,
+  /enter only if you are over 18/i,
+  /18 years or older/i,
+  /rta-5042/i,
+];
+
+const STRONG_EXPLICIT_TERMS: readonly string[] = [
+  'porn',
+  'porno',
+  'pornography',
+  'hentai',
+  'xxx',
+  'xvideos',
+  'xnxx',
+  'xhamster',
+  'pornhub',
+  'chaturbate',
+  'stripchat',
+  'onlyfans',
+  'milf',
+  'blowjob',
+  'handjob',
+  'cumshot',
+  'creampie',
+  'gangbang',
+  'pussy',
+  'bdsm',
+  'camgirl',
+  'sexchat',
+  'sextape',
+  'nsfw',
+  'deepthroat',
+  'erotica',
+  'hardcore porn',
+  'hardcore sex',
+  'ahegao',
+  'ecchi',
+  'free porn',
+  'hd porn',
+  'watch hentai',
+  'porn videos',
+  'sex videos',
+  'adult videos',
+  'big tits',
+  'big boobs',
+  'live sex',
+  'free sex',
+];
+
+const MEDIUM_EXPLICIT_TERMS: readonly string[] = [
+  'boobs',
+  'tits',
+  'nude',
+  'nudes',
+  'naked',
+  'busty',
+  'horny',
+  'threesome',
+  'orgasm',
+  'anal',
+  'dildo',
+  'vibrator',
+  'fetish',
+  'uncensored',
+  '18+',
+  'adults only',
+  'live cams',
+  'webcam models',
+  'adult entertainment',
+];
+
+function escapeTermRegex(term: string): RegExp {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (term === '18+') {
+    return /(?:^|[^a-z0-9])18\+(?:\s|$|[^a-z0-9])/i;
+  }
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`, 'i');
+}
+
+const STRONG_TERM_REGEXES = STRONG_EXPLICIT_TERMS.map((term) => ({
+  term,
+  re: escapeTermRegex(term),
+}));
+
+const MEDIUM_TERM_REGEXES = MEDIUM_EXPLICIT_TERMS.map((term) => ({
+  term,
+  re: escapeTermRegex(term),
+}));
+
+/**
+ * Pure, 100% local page-content classifier that detects unlisted adult sites
+ * from RTA meta tags, explicit age-gate notices, `<title>`, headings, and
+ * sampled visible text. Runs in <1ms with zero network requests.
+ */
+export function classifyAdultPageContent(
+  input: AdultPageClassificationInput,
+): AdultPageClassificationResult {
+  let parsed: URL;
+  try {
+    parsed = new URL(input.url);
+  } catch {
+    return { isAdult: false, score: 0, signals: [] };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { isAdult: false, score: 0, signals: [] };
+  }
+
+  const host = parsed.hostname.trim().toLowerCase().replace(/\.+$/, '');
+  if (!host || isPrivateOrLoopbackHost(host) || isSafeContentScanHost(host)) {
+    return { isAdult: false, score: 0, signals: [] };
+  }
+
+  let score = 0;
+  const signals: string[] = [];
+
+  if (input.metaRating) {
+    if (RTA_STRICT_META_RE.test(input.metaRating)) {
+      score += 10;
+      signals.push('rta_meta_tag');
+    } else if (MATURE_META_RE.test(input.metaRating)) {
+      score += 3;
+      signals.push('mature_meta_tag');
+    }
+  }
+
+  const titleAndHeadings = stripBenignCompoundWords(
+    `${input.title ?? ''} ${input.headings ?? ''}`,
+  );
+  const fullText = stripBenignCompoundWords(
+    [
+      input.title ?? '',
+      input.metaDescription ?? '',
+      input.metaKeywords ?? '',
+      input.headings ?? '',
+      (input.bodySample ?? '').slice(0, 2000),
+    ].join(' '),
+  );
+
+  if (fullText.trim()) {
+    if (AGE_GATE_PHRASES.some((re) => re.test(fullText))) {
+      score += 5;
+      signals.push('age_gate');
+    }
+
+    for (const { term, re } of STRONG_TERM_REGEXES) {
+      if (re.test(fullText)) {
+        const inPrimary = re.test(titleAndHeadings);
+        score += inPrimary ? 5 : 4;
+        if (signals.length < 10) {
+          signals.push(`strong:${term}`);
+        }
+      }
+    }
+
+    for (const { term, re } of MEDIUM_TERM_REGEXES) {
+      if (re.test(fullText)) {
+        score += 2;
+        if (signals.length < 10) {
+          signals.push(`medium:${term}`);
+        }
+      }
+    }
+  }
+
+  return {
+    isAdult: score >= 6,
+    score,
+    signals,
+  };
 }
 
 export type AdultContentMatch =

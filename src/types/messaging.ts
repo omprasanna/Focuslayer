@@ -193,7 +193,13 @@ export const RequestPayloadSchemas = {
     enforceSafeSearch: z.boolean().optional(),
     allowExceptions: z.boolean().optional(),
     blockIncognito: z.boolean().optional(),
+    scanPageContent: z.boolean().optional(),
     redirectUrl: z.string().nullable().optional(),
+  }),
+  REPORT_ADULT_PAGE_DETECTED: z.object({
+    url: z.string().url(),
+    score: z.number().int().min(6),
+    signals: z.array(z.string()).max(10),
   }),
   GET_INCOGNITO_STATUS: z.void(),
   OPEN_EXTENSION_SETTINGS: z.void(),
@@ -346,7 +352,13 @@ export interface RequestPayloadMap {
     enforceSafeSearch?: boolean;
     allowExceptions?: boolean;
     blockIncognito?: boolean;
+    scanPageContent?: boolean;
     redirectUrl?: string | null;
+  };
+  REPORT_ADULT_PAGE_DETECTED: {
+    url: string;
+    score: number;
+    signals: string[];
   };
   GET_INCOGNITO_STATUS: void;
   OPEN_EXTENSION_SETTINGS: void;
@@ -466,6 +478,7 @@ export interface RequestResponseMap {
   UPDATE_SITE_ACCESS: GlobalSettings;
   UPDATE_WHITELIST_ONLY_MODE: GlobalSettings;
   UPDATE_ADULT_CONTENT_CONFIG: GlobalSettings;
+  REPORT_ADULT_PAGE_DETECTED: { blocked: boolean; redirectUrl: string | null };
   GET_INCOGNITO_STATUS: { allowed: boolean; blockIncognitoActive: boolean };
   OPEN_EXTENSION_SETTINGS: { opened: boolean; manualHint?: string };
   UPDATE_POMODORO_CONFIG: GlobalSettings;

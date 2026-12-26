@@ -1087,4 +1087,174 @@ describe('blocklistEngine', () => {
     });
     expect(didRewrite).toBe(false);
   });
+
+  it('catches unlisted adult sites via title updates, caches detected hosts, and skips storage reads on benign titles', async () => {
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      adultContent: {
+        enabled: true,
+        blockAdultDomains: true,
+        blockAdultTlds: true,
+        blockExplicitKeywords: true,
+        enforceSafeSearch: true,
+        allowExceptions: true,
+        blockIncognito: false,
+        scanPageContent: true,
+        redirectUrl: null,
+      },
+    });
+    const tabsApi: TabsApiLike = {
+      query: vi.fn(async () => []),
+      update: vi.fn(async () => undefined),
+    };
+    const engine = createBlocklistEngine({
+      store,
+      dnrApi: null,
+      tabsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(NOW_ISO),
+    });
+
+    const getSettingsSpy = vi.spyOn(store, 'getSettings');
+    const callsBefore = getSettingsSpy.mock.calls.length;
+
+    // Benign title triggers ZERO storage reads
+    const benignResult = await engine.handleTabUpdated(
+      11,
+      { title: 'MDN Web Docs - JavaScript' },
+      { id: 11, url: 'https://developer.mozilla.org/en-US/' } as Browser.tabs.Tab,
+    );
+    expect(benignResult).toBe(false);
+    expect(getSettingsSpy.mock.calls.length).toBe(callsBefore);
+
+    // Unlisted domain with explicit title is immediately blocked & cached
+    const blocked = await engine.handleTabUpdated(
+      12,
+      { title: 'X Anime Porn - Watch Hentai Free' },
+      { id: 12, url: 'https://randomsite99.example/' } as Browser.tabs.Tab,
+    );
+    expect(blocked).toBe(true);
+    expect(tabsApi.update).toHaveBeenCalledWith(12, {
+      url: expect.stringContaining('reason=adult_content'),
+    });
+
+    // Cached host blocks subsequent navigation even without title
+    (tabsApi.update as ReturnType<typeof vi.fn>).mockClear();
+    const cachedBlocked = await engine.handleTabUpdated(12, {
+      url: 'https://randomsite99.example/gallery',
+    });
+    expect(cachedBlocked).toBe(true);
+    expect(tabsApi.update).toHaveBeenCalledTimes(1);
+
+    // Respects domain exceptions when allowExceptions is true
+    await store.saveDomainExceptions([
+      {
+        id: 'exc-99',
+        domain: 'randomsite99.example',
+        matchSubdomains: true,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ]);
+    const exemptedRes = await engine.handleContentAdultDetected(
+      12,
+      'https://randomsite99.example/',
+      ['rta_meta_tag'],
+    );
+    expect(exemptedRes).toEqual({ blocked: false, redirectUrl: null });
+
+    // Overrides exception when allowExceptions is false
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      adultContent: {
+        ...(await store.getSettings()).adultContent!,
+        allowExceptions: false,
+      },
+    });
+    const strictRes = await engine.handleContentAdultDetected(
+      12,
+      'https://randomsite99.example/',
+      ['rta_meta_tag'],
+    );
+    expect(strictRes.blocked).toBe(true);
+
+    // Safe hosts are never blocked or cached by handleContentAdultDetected
+    const safeHostRes = await engine.handleContentAdultDetected(
+      13,
+      'https://en.wikipedia.org/wiki/Pornography',
+      ['rta_meta_tag'],
+    );
+    expect(safeHostRes).toEqual({ blocked: false, redirectUrl: null });
+
+    // Parent domain exception evicts cached subdomain during syncRules()
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      adultContent: {
+        ...(await store.getSettings()).adultContent!,
+        allowExceptions: true,
+      },
+    });
+    const subDetect = await engine.handleContentAdultDetected(
+      14,
+      'https://sub.parentexc.example/',
+      ['rta_meta_tag'],
+    );
+    expect(subDetect.blocked).toBe(true);
+
+    await store.saveDomainExceptions([
+      {
+        id: 'exc-parent',
+        domain: 'parentexc.example',
+        matchSubdomains: true,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ]);
+    await engine.syncRules();
+    (tabsApi.query as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      { id: 14, url: 'https://sub.parentexc.example/' } as Browser.tabs.Tab,
+    ]);
+    (tabsApi.update as ReturnType<typeof vi.fn>).mockClear();
+    await engine.enforceOpenTabs([], [
+      {
+        id: 'exc-parent',
+        domain: 'parentexc.example',
+        matchSubdomains: true,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ], false, [], Date.parse(NOW_ISO), undefined, undefined, (await store.getSettings()).adultContent);
+    expect(tabsApi.update).not.toHaveBeenCalled();
+
+    // Active parent temporary unlock prevents enforceOpenTabs and handleContentAdultDetected from blocking cached subdomain
+    const tempUnlock = {
+      domain: 'randomsite99.example',
+      unlockedAt: NOW_ISO,
+      expiresAt: Date.parse(NOW_ISO) + 15 * 60_000,
+    };
+    await engine.grantTempUnlock(tempUnlock);
+    const unlockedContentRes = await engine.handleContentAdultDetected(
+      15,
+      'https://sub.randomsite99.example/',
+      ['rta_meta_tag'],
+    );
+    expect(unlockedContentRes).toEqual({ blocked: false, redirectUrl: null });
+
+    (tabsApi.query as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      { id: 15, url: 'https://sub.randomsite99.example/' } as Browser.tabs.Tab,
+    ]);
+    (tabsApi.update as ReturnType<typeof vi.fn>).mockClear();
+    await engine.enforceOpenTabs(
+      [],
+      [],
+      false,
+      [tempUnlock],
+      Date.parse(NOW_ISO),
+      undefined,
+      undefined,
+      (await store.getSettings()).adultContent,
+    );
+    expect(tabsApi.update).not.toHaveBeenCalled();
+  });
 });

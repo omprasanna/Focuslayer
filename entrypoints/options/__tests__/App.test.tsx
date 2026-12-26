@@ -1302,12 +1302,19 @@ describe('OptionsApp', () => {
     await setInputValue(adultRedirectInput, 'https://en.wikipedia.org/');
     await clickEl(findButton('Save Adult Redirect'));
 
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable smart adult page content detection"]',
+      ) as HTMLButtonElement,
+    );
+
     const saved = (await store.getSettings()).adultContent;
     expect(saved).toMatchObject({
       enabled: true,
       allowExceptions: false,
       enforceSafeSearch: true,
       blockIncognito: true,
+      scanPageContent: false,
       redirectUrl: 'https://en.wikipedia.org/',
     });
   });

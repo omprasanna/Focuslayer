@@ -336,6 +336,7 @@ export function createDefaultAdultContentConfig(): AdultContentConfig {
     enforceSafeSearch: true,
     allowExceptions: true,
     blockIncognito: false,
+    scanPageContent: true,
     redirectUrl: null,
   };
 }

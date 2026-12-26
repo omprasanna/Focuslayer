@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import type { AdultContentConfig } from '../../types/index.ts';
 import {
   ADULT_BLOCK_DOMAINS,
+  ADULT_COMPOUND_HOST_REGEX_FILTERS,
   ADULT_KEYWORD_REGEX_FILTER,
   ADULT_KEYWORD_REGEX_FILTERS,
   ADULT_TLD_REGEX_FILTER,
   SAFESEARCH_DNR_SPECS,
   applySafeSearchToUrl,
+  classifyAdultPageContent,
   hasAdultTld,
+  hasCompoundAdultHost,
   hasExplicitAdultKeyword,
   isAdultDomain,
   matchAdultContentUrl,
@@ -214,6 +217,121 @@ describe('adultContentFilter', () => {
     ).toBe(false);
     expect(
       hasExplicitAdultKeyword('https://www.google.com/search?q=18%2B%2B'),
+    ).toBe(false);
+  });
+
+  it('catches unlisted compound adult hostnames and classifies adult page content locally without false positives', () => {
+    // Compound hostnames caught without hardcoding
+    expect(hasCompoundAdultHost('xanimeporn.com')).toBe(true);
+    expect(hasCompoundAdultHost('www.hdporn.net')).toBe(true);
+    expect(hasCompoundAdultHost('besthentai.tv')).toBe(true);
+    expect(hasCompoundAdultHost('freexxxvideos.org')).toBe(true);
+    expect(
+      hasExplicitAdultKeyword('https://xanimeporn.com/watch/123'),
+    ).toBe(true);
+
+    // Benign compound hosts & milf* words must NOT match
+    expect(hasCompoundAdultHost('foodporn.example.com')).toBe(false);
+    expect(hasCompoundAdultHost('notporn.com')).toBe(false);
+    expect(hasCompoundAdultHost('earthporn.example.org')).toBe(false);
+    expect(hasCompoundAdultHost('milford.gov')).toBe(false);
+    expect(hasCompoundAdultHost('milfordsound.co.nz')).toBe(false);
+    expect(hasCompoundAdultHost('wikipedia.org')).toBe(false);
+    expect(hasCompoundAdultHost('localhost')).toBe(false);
+
+    // Compound DNR regex filters stay compact and avoid `milf` substring false positives
+    expect(ADULT_COMPOUND_HOST_REGEX_FILTERS.length).toBe(2);
+    for (const pattern of ADULT_COMPOUND_HOST_REGEX_FILTERS) {
+      expect(pattern.length).toBeLessThan(200);
+      expect(pattern).not.toContain('milf');
+    }
+
+    // Gaming/news pages with generic mature/restricted meta tags or hardcore/censored words must NOT false-positive
+    expect(
+      classifyAdultPageContent({
+        url: 'https://gaming.example.com/minecraft',
+        metaRating: 'mature',
+        title: 'Hardcore Minecraft Survival Guide (18+)',
+      }).isAdult,
+    ).toBe(false);
+    expect(
+      classifyAdultPageContent({
+        url: 'https://press.example.com/archive',
+        metaRating: 'restricted',
+        bodySample:
+          'Historical report comparing censored and uncensored government documents.',
+      }).isAdult,
+    ).toBe(false);
+
+    // `18+` meta tag now matches properly as `mature_meta_tag` (score 3) and blocks with corroborating signal
+    const meta18Only = classifyAdultPageContent({
+      url: 'https://rating18.example/',
+      metaRating: '18+',
+      title: 'Welcome',
+    });
+    expect(meta18Only.isAdult).toBe(false);
+    expect(meta18Only.signals).toContain('mature_meta_tag');
+    expect(meta18Only.score).toBe(3);
+
+    const meta18Corroborated = classifyAdultPageContent({
+      url: 'https://rating18.example/',
+      metaRating: '18+',
+      bodySample: 'You must be at least 18 years or older to enter.',
+    });
+    expect(meta18Corroborated.isAdult).toBe(true);
+    expect(meta18Corroborated.signals).toContain('mature_meta_tag');
+
+    // Screenshot case: unlisted domain with explicit title
+    const screenshotRes = classifyAdultPageContent({
+      url: 'https://randomanime99.example/',
+      title: 'X Anime Porn - Watch Hentai Free',
+    });
+    expect(screenshotRes.isAdult).toBe(true);
+    expect(screenshotRes.score).toBeGreaterThanOrEqual(6);
+
+    // RTA-5042 meta tag on completely innocent domain name
+    const rtaRes = classifyAdultPageContent({
+      url: 'https://pinkcloud99.xyz/',
+      title: 'Welcome',
+      metaRating: 'RTA-5042-1996-1400-1577-RTA',
+    });
+    expect(rtaRes.isAdult).toBe(true);
+    expect(rtaRes.signals).toContain('rta_meta_tag');
+
+    // Age gate + explicit keyword
+    const ageGateRes = classifyAdultPageContent({
+      url: 'https://unlisted-gate.example/',
+      bodySample:
+        'Adult content warning: you must be at least 18 years or older to view these nude galleries.',
+    });
+    expect(ageGateRes.isAdult).toBe(true);
+    expect(ageGateRes.signals).toContain('age_gate');
+
+    // Safe hosts and single-mention articles must NOT false-positive
+    expect(
+      classifyAdultPageContent({
+        url: 'https://en.wikipedia.org/wiki/Pornography',
+        title: 'Pornography - Wikipedia',
+        metaRating: 'adult',
+      }).isAdult,
+    ).toBe(false);
+    expect(
+      classifyAdultPageContent({
+        url: 'https://www.webmd.com/sex-relationships/default.htm',
+        title: 'Sexual Health',
+      }).isAdult,
+    ).toBe(false);
+    expect(
+      classifyAdultPageContent({
+        url: 'https://foodblog.example.com/',
+        title: 'Best FoodPorn Recipes and Cooking Videos',
+      }).isAdult,
+    ).toBe(false);
+    expect(
+      classifyAdultPageContent({
+        url: 'https://news.example.com/tech-policy',
+        title: 'Lawmakers debate online nsfw moderation rules',
+      }).isAdult,
     ).toBe(false);
   });
 });
