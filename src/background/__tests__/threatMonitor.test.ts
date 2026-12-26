@@ -50,6 +50,14 @@ describe('threatMonitor', () => {
       'https://phishing.focuslayer.test/login',
     );
 
+    // Redirecting to chrome-extension://.../blocked.html must NOT wipe snapshot
+    monitor.handleBeforeRequest({
+      tabId: 1,
+      url: 'chrome-extension://focuslayer/blocked.html?reason=threat',
+      type: 'main_frame',
+    });
+    expect(monitor.getTabSnapshot(1)?.blockedCount).toBe(1);
+
     const snap2 = monitor.getTabSnapshot(2);
     expect(snap2?.blockedCount).toBe(1);
     expect(snap2?.recentThreats[0]?.category).toBe('cryptominer');
@@ -63,6 +71,67 @@ describe('threatMonitor', () => {
 
     monitor.handleTabRemoved(2);
     expect(monitor.getTabSnapshot(2)).toBeNull();
+  });
+
+  it('logs browser-native SmartScreen/Safe Browsing interstitial blocks immediately into fl:threat_log', async () => {
+    const monitor = createThreatMonitor({
+      store,
+      now: () => new Date(clockMs),
+      flushDelayMs: 60_000,
+    });
+    await monitor.refreshConfig();
+
+    monitor.handleTabTitleUpdated(
+      9,
+      'Reported Unsafe Site: Navigation Blocked',
+      'https://demo.smartscreen.msft.net/phishingdemo.html',
+    );
+    // Allow immediate flush microtask queue to settle
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(monitor.getTabSnapshot(9)?.blockedCount).toBe(1);
+    const log = await store.getThreatLog();
+    expect(log.events).toHaveLength(1);
+    expect(log.events[0]).toMatchObject({
+      domain: 'demo.smartscreen.msft.net',
+      category: 'phishing',
+      rule: 'browser_interstitial',
+      action: 'blocked',
+    });
+
+    // Deduplicates across catalog_url and browser_interstitial on same tab navigation
+    monitor.handleBeforeRequest({
+      tabId: 10,
+      url: 'https://demo.smartscreen.msft.net/phishingdemo.html',
+      type: 'main_frame',
+    });
+    monitor.handleTabTitleUpdated(
+      10,
+      'Reported Unsafe Site: Navigation Blocked',
+      'https://demo.smartscreen.msft.net/phishingdemo.html',
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await store.getThreatLog()).events).toHaveLength(2);
+
+    // Respects enabled Domain Exceptions when allowExceptions is true
+    await store.saveDomainExceptions([
+      {
+        id: 'ex-smart',
+        domain: 'demo.smartscreen.msft.net',
+        matchSubdomains: true,
+        enabled: true,
+        createdAt: new Date(clockMs).toISOString(),
+      },
+    ]);
+    await monitor.refreshConfig();
+    monitor.handleTabTitleUpdated(
+      11,
+      'Reported Unsafe Site: Navigation Blocked',
+      'https://demo.smartscreen.msft.net/phishingdemo.html',
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(monitor.getTabSnapshot(11)).toBeNull();
+    expect((await store.getThreatLog()).events).toHaveLength(2);
   });
 
   it('respects allowExceptions when a domain exception is enabled and blocks when strict mode disables exceptions', async () => {

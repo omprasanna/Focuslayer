@@ -35,6 +35,7 @@ import {
   DNR_THREAT_MALWARE_RULE_ID,
   DNR_THREAT_PHISHING_RULE_ID,
   DNR_THREAT_SCAM_RULE_ID,
+  DNR_THREAT_URL_RULE_ID_START,
   DNR_TRACKER_DOMAINS_RULE_ID,
   DNR_TRACKER_PARAMS_RULE_ID,
   DNR_WHITELIST_ONLY_ALLOW_END,
@@ -946,6 +947,20 @@ describe('blocklistEngine', () => {
     expect(minerMain.condition.requestDomains).toContain('coinhive.com');
     expect(minerSub.action.type).toBe('block');
     expect(scam.action.redirect?.extensionPath).toContain('threatCategory=scam');
+
+    const smartScreenUrlRule = rules.find(
+      (r) =>
+        r.id >= DNR_THREAT_URL_RULE_ID_START &&
+        r.condition.urlFilter ===
+          '||demo.smartscreen.msft.net/phishingdemo.html',
+    );
+    expect(smartScreenUrlRule).toBeDefined();
+    expect(smartScreenUrlRule?.action.redirect?.extensionPath).toContain(
+      'threatRule=catalog_url',
+    );
+    expect(smartScreenUrlRule?.action.redirect?.extensionPath).toContain(
+      'domain=demo.smartscreen.msft.net',
+    );
 
     const strictRules = buildDnrRules(
       [],

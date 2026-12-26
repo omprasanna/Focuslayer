@@ -6,8 +6,10 @@ import {
   KNOWN_SCAM_DOMAINS,
   THREAT_BLOCK_DOMAINS,
   analyzeUrlThreat,
+  detectBrowserThreatInterstitial,
   isPrivateOrLoopbackHost,
   lookupThreatDomain,
+  lookupThreatUrlRule,
   sanitizeThreatUrl,
 } from '../threatCatalog.ts';
 
@@ -110,6 +112,86 @@ describe('threatCatalog', () => {
         blockScams: true,
         enableHeuristics: false,
       }),
+    ).toBeNull();
+  });
+
+  it('matches path-specific browser security testground URLs while keeping root pages accessible', () => {
+    expect(
+      lookupThreatUrlRule('https://demo.smartscreen.msft.net/phishingdemo.html')
+        ?.category,
+    ).toBe('phishing');
+    expect(
+      lookupThreatUrlRule('https://demo.smartscreen.msft.net/malwaredemo.html')
+        ?.category,
+    ).toBe('malware');
+    expect(
+      lookupThreatUrlRule('https://demo.smartscreen.msft.net/puademo.html')
+        ?.category,
+    ).toBe('scam');
+    expect(
+      lookupThreatUrlRule('https://demo.smartscreen.msft.net/'),
+    ).toBeNull();
+    expect(
+      analyzeUrlThreat('https://itisatrap.org/firefox/its-a-trap.html'),
+    ).toMatchObject({ category: 'phishing', rule: 'catalog_url' });
+    expect(
+      analyzeUrlThreat('https://testsafebrowsing.appspot.com/s/malware.html'),
+    ).toMatchObject({ category: 'malware', rule: 'catalog_url' });
+  });
+
+  it('detects Edge SmartScreen, Chrome Safe Browsing, and Firefox Safe Browsing interstitials', () => {
+    expect(
+      detectBrowserThreatInterstitial(
+        'https://demo.smartscreen.msft.net/phishingdemo.html',
+        'Reported Unsafe Site: Navigation Blocked',
+      ),
+    ).toMatchObject({
+      domain: 'demo.smartscreen.msft.net',
+      category: 'phishing',
+      rule: 'browser_interstitial',
+    });
+    expect(
+      detectBrowserThreatInterstitial(
+        'https://bad.example/dl',
+        'The site ahead contains malware',
+      ),
+    ).toMatchObject({
+      category: 'malware',
+      rule: 'browser_interstitial',
+    });
+    expect(
+      detectBrowserThreatInterstitial(
+        'https://sketchy.example/',
+        'Suspected unwanted software site',
+      ),
+    ).toMatchObject({
+      category: 'scam',
+      rule: 'browser_interstitial',
+    });
+    expect(
+      detectBrowserThreatInterstitial(
+        'https://demo.smartscreen.msft.net/',
+        'UrlRep - Microsoft Defender Testground',
+      ),
+    ).toBeNull();
+    // Substring matches inside ordinary article/blog titles must NOT false-positive
+    expect(
+      detectBrowserThreatInterstitial(
+        'https://blog.example.com/safe-browsing-help',
+        'How to fix a Deceptive site ahead warning - Security Blog',
+      ),
+    ).toBeNull();
+    expect(
+      detectBrowserThreatInterstitial(
+        'https://video.example.com/watch',
+        'Top 10 Most Dangerous Sites on Earth',
+      ),
+    ).toBeNull();
+    expect(
+      detectBrowserThreatInterstitial(
+        'https://docs.example.com/edge',
+        'Understanding Reported Unsafe Site alerts in Edge',
+      ),
     ).toBeNull();
   });
 });

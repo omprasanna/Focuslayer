@@ -160,6 +160,9 @@ export default defineBackground(() => {
   });
 
   browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.title) {
+      threatMonitor.handleTabTitleUpdated(tabId, changeInfo.title, tab?.url);
+    }
     runSafely('blocklist.onUpdated', () =>
       blocklistEngine.handleTabUpdated(tabId, changeInfo, tab),
     );

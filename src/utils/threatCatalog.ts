@@ -11,12 +11,22 @@ export type ThreatSeverity = (typeof THREAT_SEVERITIES)[number];
 
 export type ThreatRuleId =
   | 'catalog_domain'
+  | 'catalog_url'
+  | 'browser_interstitial'
   | 'userinfo_spoof'
   | 'punycode_homograph'
   | 'brand_impersonation'
   | 'ip_credential_lure'
   | 'suspicious_download'
   | 'scam_pattern';
+
+export interface ThreatUrlRule {
+  domain: string;
+  pathPrefix: string;
+  category: ThreatCategory;
+  severity: ThreatSeverity;
+  label: string;
+}
 
 export interface ThreatCatalogEntry {
   domain: string;
@@ -50,7 +60,6 @@ export interface ThreatMatchResult {
  */
 export const KNOWN_PHISHING_DOMAINS: readonly string[] = [
   'phishing.focuslayer.test',
-  'testsafebrowsing.appspot.com',
   'login-verify-paypal.com',
   'paypal-security-update.com',
   'appleid-verification-alert.com',
@@ -173,6 +182,103 @@ export const THREAT_CATALOG_MAP: ReadonlyMap<string, ThreatCatalogEntry> =
 
 export const THREAT_BLOCK_DOMAINS: readonly string[] = [
   ...THREAT_CATALOG_MAP.keys(),
+];
+
+/**
+ * Path-specific rules for official browser security testgrounds so threat
+ * demo pages are blocked while the testground root index pages remain usable.
+ */
+export const KNOWN_THREAT_URL_RULES: readonly ThreatUrlRule[] = [
+  {
+    domain: 'demo.smartscreen.msft.net',
+    pathPrefix: '/phishingdemo.html',
+    category: 'phishing',
+    severity: 'high',
+    label: 'Known phishing test page (SmartScreen)',
+  },
+  {
+    domain: 'demo.smartscreen.msft.net',
+    pathPrefix: '/malwaredemo.html',
+    category: 'malware',
+    severity: 'high',
+    label: 'Known malware test page (SmartScreen)',
+  },
+  {
+    domain: 'demo.smartscreen.msft.net',
+    pathPrefix: '/exploitdemo.html',
+    category: 'malware',
+    severity: 'high',
+    label: 'Known exploit test page (SmartScreen)',
+  },
+  {
+    domain: 'demo.smartscreen.msft.net',
+    pathPrefix: '/puademo.html',
+    category: 'scam',
+    severity: 'medium',
+    label: 'Known potentially unwanted app test page (SmartScreen)',
+  },
+  {
+    domain: 'testsafebrowsing.appspot.com',
+    pathPrefix: '/s/phishing.html',
+    category: 'phishing',
+    severity: 'high',
+    label: 'Known phishing test page (Safe Browsing)',
+  },
+  {
+    domain: 'testsafebrowsing.appspot.com',
+    pathPrefix: '/s/malware.html',
+    category: 'malware',
+    severity: 'high',
+    label: 'Known malware test page (Safe Browsing)',
+  },
+  {
+    domain: 'testsafebrowsing.appspot.com',
+    pathPrefix: '/s/unwanted.html',
+    category: 'scam',
+    severity: 'medium',
+    label: 'Known unwanted software test page (Safe Browsing)',
+  },
+  {
+    domain: 'itisatrap.org',
+    pathPrefix: '/firefox/its-a-trap.html',
+    category: 'phishing',
+    severity: 'high',
+    label: 'Known phishing test page (Firefox Safe Browsing)',
+  },
+  {
+    domain: 'itisatrap.org',
+    pathPrefix: '/firefox/its-an-attack.html',
+    category: 'malware',
+    severity: 'high',
+    label: 'Known attack test page (Firefox Safe Browsing)',
+  },
+  {
+    domain: 'itisatrap.org',
+    pathPrefix: '/firefox/unwanted.html',
+    category: 'scam',
+    severity: 'medium',
+    label: 'Known unwanted software test page (Firefox Safe Browsing)',
+  },
+];
+
+const BROWSER_INTERSTITIAL_PATTERNS: ReadonlyArray<{
+  re: RegExp;
+  category: ThreatCategory;
+}> = [
+  // Edge SmartScreen
+  { re: /^reported unsafe site(?::\s*navigation blocked)?!?$/i, category: 'phishing' },
+  // Chrome Safe Browsing
+  { re: /^deceptive site ahead!?$/i, category: 'phishing' },
+  { re: /^the site ahead contains malware!?$/i, category: 'malware' },
+  { re: /^the site ahead contains harmful programs!?$/i, category: 'malware' },
+  { re: /^dangerous site!?$/i, category: 'phishing' },
+  // Firefox Safe Browsing
+  { re: /^suspected attack site!?$/i, category: 'malware' },
+  { re: /^reported attack page!?$/i, category: 'malware' },
+  { re: /^suspected unwanted software site!?$/i, category: 'scam' },
+  { re: /^suspected deceptive site!?$/i, category: 'phishing' },
+  { re: /^suspected phishing site!?$/i, category: 'phishing' },
+  { re: /^deceptive site!$/i, category: 'phishing' },
 ];
 
 const DEFAULT_FILTER_CONFIG: ThreatProtectionFilterConfig = {
@@ -322,6 +428,76 @@ export function lookupThreatDomain(rawHost: string): ThreatCatalogEntry | null {
 }
 
 /**
+ * Matches an `http(s)` URL against path-specific known threat test/demo URLs.
+ */
+export function lookupThreatUrlRule(urlStr: string): ThreatUrlRule | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  const host = normalizeBareHost(parsed.hostname);
+  const path = parsed.pathname.toLowerCase();
+  if (!host) return null;
+
+  for (const rule of KNOWN_THREAT_URL_RULES) {
+    if (
+      isDomainOrSubdomain(host, rule.domain) &&
+      path.startsWith(rule.pathPrefix.toLowerCase())
+    ) {
+      return rule;
+    }
+  }
+  return null;
+}
+
+/**
+ * Detects browser-native SmartScreen / Safe Browsing threat interstitials from
+ * a tab's URL and page title so zero-day threats blocked by the browser itself
+ * are still logged in FocusLayer's Blocked Threat Monitoring.
+ */
+export function detectBrowserThreatInterstitial(
+  urlStr: string,
+  title: string,
+): ThreatMatchResult | null {
+  const cleanTitle = title.trim();
+  if (!cleanTitle) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  const host = normalizeBareHost(parsed.hostname);
+  if (!host || isPrivateOrLoopbackHost(host)) {
+    return null;
+  }
+
+  for (const entry of BROWSER_INTERSTITIAL_PATTERNS) {
+    if (entry.re.test(cleanTitle)) {
+      return {
+        domain: host,
+        category: entry.category,
+        severity: 'high',
+        rule: 'browser_interstitial',
+        label: 'Blocked by browser threat warning (SmartScreen / Safe Browsing)',
+        sanitizedUrl: sanitizeThreatUrl(urlStr),
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Strips query parameters, hashes, and credentials from a URL so stored local
  * threat logs never persist sensitive tokens or PII.
  */
@@ -399,6 +575,19 @@ export function analyzeUrlThreat(
   }
 
   const sanitizedUrl = sanitizeThreatUrl(urlStr);
+
+  // 0. Path-specific threat URL rules (e.g. SmartScreen/Safe Browsing test pages)
+  const urlRuleHit = lookupThreatUrlRule(urlStr);
+  if (urlRuleHit && isCategoryEnabled(urlRuleHit.category, config)) {
+    return {
+      domain: urlRuleHit.domain,
+      category: urlRuleHit.category,
+      severity: urlRuleHit.severity,
+      rule: 'catalog_url',
+      label: urlRuleHit.label,
+      sanitizedUrl,
+    };
+  }
 
   // 1. Curated catalog domain match
   const catalogHit = lookupThreatDomain(host);

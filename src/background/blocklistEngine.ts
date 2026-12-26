@@ -31,6 +31,7 @@ import {
   KNOWN_MALWARE_DOMAINS,
   KNOWN_PHISHING_DOMAINS,
   KNOWN_SCAM_DOMAINS,
+  KNOWN_THREAT_URL_RULES,
   type ThreatCategory,
   type ThreatRuleId,
   type ThreatSeverity,
@@ -83,6 +84,7 @@ export const DNR_THREAT_MALWARE_RULE_ID = 36_001 as const;
 export const DNR_THREAT_CRYPTOMINER_MAIN_RULE_ID = 36_002 as const;
 export const DNR_THREAT_CRYPTOMINER_SUB_RULE_ID = 36_003 as const;
 export const DNR_THREAT_SCAM_RULE_ID = 36_004 as const;
+export const DNR_THREAT_URL_RULE_ID_START = 36_100 as const;
 export const DNR_MAX_RULES_PER_BAND = 5_000 as const;
 export const DNR_MAX_TOTAL_RULES = 5_000 as const;
 export const DNR_MAX_REGEX_RULES = 1_000 as const;
@@ -762,6 +764,41 @@ export function buildDnrRules(
         },
       });
     }
+
+    KNOWN_THREAT_URL_RULES.forEach((urlRule, idx) => {
+      if (rules.length >= DNR_MAX_TOTAL_RULES) return;
+      const enabledForCategory =
+        (urlRule.category === 'phishing' && threatProtection.blockPhishing) ||
+        (urlRule.category === 'malware' && threatProtection.blockMalware) ||
+        (urlRule.category === 'cryptominer' &&
+          threatProtection.blockCryptominers) ||
+        (urlRule.category === 'scam' && threatProtection.blockScams);
+      if (!enabledForCategory) return;
+
+      rules.push({
+        id: DNR_THREAT_URL_RULE_ID_START + idx,
+        priority: threatPriority + 1,
+        action: {
+          type: 'redirect',
+          redirect: {
+            extensionPath: buildBlockedPageUrl(
+              {
+                domain: urlRule.domain,
+                threatCategory: urlRule.category,
+                threatRule: 'catalog_url',
+                threatLabel: urlRule.label,
+              },
+              'threat',
+            ),
+          },
+        },
+        condition: {
+          urlFilter: `||${urlRule.domain}${urlRule.pathPrefix}`,
+          resourceTypes: ['main_frame'],
+          isUrlFilterCaseSensitive: false,
+        },
+      });
+    });
   }
 
   const scheduledDomains = scheduledBlock?.blockedDomains ?? [];

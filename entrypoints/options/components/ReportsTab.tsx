@@ -1484,7 +1484,7 @@ export function ReportsTab({
         </div>
 
         <div
-          className="grid grid-cols-1 gap-2.5 rounded-md border p-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
+          className="grid grid-cols-1 gap-x-6 gap-y-2.5 rounded-md border p-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
           style={{
             backgroundColor: 'var(--fl-surface-elevated)',
             borderColor: 'var(--fl-border)',

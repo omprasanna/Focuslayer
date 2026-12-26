@@ -15,6 +15,7 @@ import {
 } from '../utils/domainMatcher.ts';
 import {
   analyzeUrlThreat,
+  detectBrowserThreatInterstitial,
   lookupThreatDomain,
   sanitizeThreatUrl,
   type ThreatCategory,
@@ -124,7 +125,10 @@ export function createThreatMonitor(options: ThreatMonitorOptions) {
     nowMs: number,
   ): boolean {
     pruneDedup(nowMs);
-    const key = `${tabId}:${domain}:${rule}:${source}`;
+    const key =
+      source === 'navigation'
+        ? `${tabId}:${domain}:navigation`
+        : `${tabId}:${domain}:${rule}:${source}`;
     const lastTs = recentDedup.get(key);
     if (lastTs !== undefined && nowMs - lastTs < DEDUP_WINDOW_MS) {
       return true;
@@ -177,7 +181,11 @@ export function createThreatMonitor(options: ThreatMonitorOptions) {
     }, flushDelayMs);
   }
 
-  function recordEvent(tabId: number, event: ThreatEvent): void {
+  function recordEvent(
+    tabId: number,
+    event: ThreatEvent,
+    immediate: boolean = false,
+  ): void {
     if (tabId >= 0) {
       const tabState = ensureTabState(tabId, event.siteDomain ?? event.domain);
       if (event.action === 'blocked') {
@@ -191,7 +199,13 @@ export function createThreatMonitor(options: ThreatMonitorOptions) {
       );
     }
     pending.push(event);
-    scheduleFlush();
+    if (immediate) {
+      void flush().catch(() => {
+        // Ignore transient storage errors during immediate flush.
+      });
+    } else {
+      scheduleFlush();
+    }
   }
 
   async function refreshConfig(): Promise<void> {
@@ -222,6 +236,10 @@ export function createThreatMonitor(options: ThreatMonitorOptions) {
   }
 
   function handleBeforeRequest(details: ThreatRequestDetails): void {
+    // Ignore non-http(s) navigations (e.g. chrome-extension://blocked.html)
+    // so redirecting a tab never wipes its live threat snapshot.
+    if (!/^https?:\/\//i.test(details.url)) return;
+
     if (!configLoaded) {
       void hydrateAndHandle(details).catch(() => {
         // Ignore hydration errors in restricted environments.
@@ -270,20 +288,24 @@ export function createThreatMonitor(options: ThreatMonitorOptions) {
         detectedCount: 0,
         recentThreats: [],
       });
-      recordEvent(details.tabId, {
-        id: crypto.randomUUID(),
-        timestamp,
-        dateKey,
-        domain: match.domain,
-        sanitizedUrl: match.sanitizedUrl,
-        ...(siteHost ? { siteDomain: siteHost } : {}),
-        category: match.category,
-        severity: match.severity,
-        rule: match.rule,
-        label: match.label,
-        source: 'navigation',
-        action: 'blocked',
-      });
+      recordEvent(
+        details.tabId,
+        {
+          id: crypto.randomUUID(),
+          timestamp,
+          dateKey,
+          domain: match.domain,
+          sanitizedUrl: match.sanitizedUrl,
+          ...(siteHost ? { siteDomain: siteHost } : {}),
+          category: match.category,
+          severity: match.severity,
+          rule: match.rule,
+          label: match.label,
+          source: 'navigation',
+          action: 'blocked',
+        },
+        true,
+      );
       return;
     }
 
@@ -323,6 +345,77 @@ export function createThreatMonitor(options: ThreatMonitorOptions) {
     });
   }
 
+  async function hydrateAndHandleInterstitial(
+    tabId: number,
+    title: string,
+    url: string,
+  ): Promise<void> {
+    if (!configRefreshPromise) {
+      configRefreshPromise = (async () => {
+        try {
+          await refreshConfig();
+        } finally {
+          configRefreshPromise = null;
+        }
+      })();
+    }
+    await configRefreshPromise;
+    if (configLoaded) {
+      handleTabTitleUpdated(tabId, title, url);
+    }
+  }
+
+  function handleTabTitleUpdated(
+    tabId: number,
+    title: string | undefined,
+    url: string | undefined,
+  ): void {
+    if (!title || !url || tabId < 0) return;
+    const hit = detectBrowserThreatInterstitial(url, title);
+    if (!hit) return;
+
+    if (!configLoaded) {
+      void hydrateAndHandleInterstitial(tabId, title, url).catch(() => {
+        // Ignore hydration errors in restricted environments.
+      });
+      return;
+    }
+
+    if (!config.enabled || isPaused || !isCategoryEnabled(hit.category, config)) {
+      return;
+    }
+    if (isExempted(url)) {
+      return;
+    }
+
+    const currentNow = now();
+    const nowMs = currentNow.getTime();
+    if (
+      isDuplicate(tabId, hit.domain, 'browser_interstitial', 'navigation', nowMs)
+    ) {
+      return;
+    }
+
+    recordEvent(
+      tabId,
+      {
+        id: crypto.randomUUID(),
+        timestamp: currentNow.toISOString(),
+        dateKey: getLocalDateKey(currentNow),
+        domain: hit.domain,
+        sanitizedUrl: hit.sanitizedUrl,
+        siteDomain: hit.domain,
+        category: hit.category,
+        severity: hit.severity,
+        rule: 'browser_interstitial',
+        label: hit.label,
+        source: 'navigation',
+        action: 'blocked',
+      },
+      true,
+    );
+  }
+
   function recordNavigationThreatBlock(
     input: NavigationThreatBlockInput,
   ): void {
@@ -340,20 +433,24 @@ export function createThreatMonitor(options: ThreatMonitorOptions) {
       return;
     }
     const siteHost = extractRegistrableHost(input.url) ?? input.domain;
-    recordEvent(input.tabId, {
-      id: crypto.randomUUID(),
-      timestamp: currentNow.toISOString(),
-      dateKey: getLocalDateKey(currentNow),
-      domain: input.domain,
-      sanitizedUrl: sanitizeThreatUrl(input.url),
-      siteDomain: siteHost,
-      category: input.category,
-      severity: input.severity,
-      rule: input.rule,
-      label: input.label,
-      source: 'navigation',
-      action: 'blocked',
-    });
+    recordEvent(
+      input.tabId,
+      {
+        id: crypto.randomUUID(),
+        timestamp: currentNow.toISOString(),
+        dateKey: getLocalDateKey(currentNow),
+        domain: input.domain,
+        sanitizedUrl: sanitizeThreatUrl(input.url),
+        siteDomain: siteHost,
+        category: input.category,
+        severity: input.severity,
+        rule: input.rule,
+        label: input.label,
+        source: 'navigation',
+        action: 'blocked',
+      },
+      true,
+    );
   }
 
   function handleTabRemoved(tabId: number): void {
@@ -385,6 +482,7 @@ export function createThreatMonitor(options: ThreatMonitorOptions) {
   return {
     refreshConfig,
     handleBeforeRequest,
+    handleTabTitleUpdated,
     recordNavigationThreatBlock,
     handleTabRemoved,
     getTabSnapshot,
