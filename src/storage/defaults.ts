@@ -8,6 +8,8 @@ import {
   type ContextProfile,
   type DailySiteLimitsMap,
   type DefaultRedirects,
+  type EmailAlertLog,
+  type EmailMonitorConfig,
   type GlobalSettings,
   type PlatformId,
   type PlatformRulesMap,
@@ -369,6 +371,24 @@ export function createDefaultThreatLog(): ThreatLog {
   };
 }
 
+export function createDefaultEmailMonitorConfig(): EmailMonitorConfig {
+  return {
+    enabled: true,
+    showInlineBanner: true,
+    scanLinks: true,
+    scanAttachments: true,
+    detectSpoofing: true,
+    trustedSenderDomains: [],
+  };
+}
+
+export function createDefaultEmailAlertLog(): EmailAlertLog {
+  return {
+    events: [],
+    lastAcknowledgedAt: null,
+  };
+}
+
 export function createDefaultPomodoroConfig(): PomodoroConfig {
   return {
     workMinutes: 25,
@@ -435,6 +455,7 @@ export function createDefaultGlobalSettings(
     adultContent: createDefaultAdultContentConfig(),
     trackingMonitor: createDefaultTrackingMonitorConfig(),
     threatProtection: createDefaultThreatProtectionConfig(),
+    emailMonitor: createDefaultEmailMonitorConfig(),
     pomodoro: createDefaultPomodoroConfig(),
     trackBrowserWideUsage: true,
     updatedAt: timestamp,
@@ -517,5 +538,6 @@ export function createDefaultStorageState(
     [STORAGE_KEYS.WEB_USAGE]: {},
     [STORAGE_KEYS.TRACKER_LOG]: {},
     [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
+    [STORAGE_KEYS.EMAIL_ALERT_LOG]: createDefaultEmailAlertLog(),
   };
 }

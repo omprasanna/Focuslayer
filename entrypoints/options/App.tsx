@@ -24,6 +24,8 @@ import {
   BUILT_IN_PROFILE_IDS,
   createDefaultAdultContentConfig,
   createDefaultBlockedPageAppearance,
+  createDefaultEmailAlertLog,
+  createDefaultEmailMonitorConfig,
   createDefaultPomodoroConfig,
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
@@ -46,6 +48,8 @@ import type {
   CustomBlockEntry,
   DomainExceptionEntry,
   EffectiveState,
+  EmailAlertLog,
+  EmailMonitorConfig,
   FocusLayerExportV1,
   FocusSchedule,
   GlobalSettings,
@@ -171,6 +175,9 @@ export function OptionsApp({
   const [threatLog, setThreatLog] = useState<ThreatLog>(() =>
     createDefaultThreatLog(),
   );
+  const [emailAlertLog, setEmailAlertLog] = useState<EmailAlertLog>(() =>
+    createDefaultEmailAlertLog(),
+  );
   const [incognitoAllowed, setIncognitoAllowed] = useState(false);
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
@@ -214,6 +221,7 @@ export function OptionsApp({
       nextWebUsage,
       nextTrackerLog,
       nextThreatLog,
+      nextEmailAlertLog,
     ] = await Promise.all([
       storageStore.getSettings(),
       storageStore.getProfiles(),
@@ -227,6 +235,7 @@ export function OptionsApp({
       storageStore.getWebUsage(),
       storageStore.getTrackerLog(),
       storageStore.getThreatLog(),
+      storageStore.getEmailAlertLog(),
     ]);
 
     const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
@@ -250,6 +259,7 @@ export function OptionsApp({
     setWebUsage(nextWebUsage);
     setTrackerLog(nextTrackerLog);
     setThreatLog(nextThreatLog);
+    setEmailAlertLog(nextEmailAlertLog);
     setEffectiveState(nextEffective);
 
     const nextActiveId = nextEffective.effectiveProfileId;
@@ -282,6 +292,7 @@ export function OptionsApp({
         nextWebUsage,
         nextTrackerLog,
         nextThreatLog,
+        nextEmailAlertLog,
       });
       setStorageBytes(serialized.length);
     } catch {
@@ -1245,6 +1256,63 @@ export function OptionsApp({
     return true;
   };
 
+  const handleUpdateEmailMonitorConfig = async (
+    patch: Partial<EmailMonitorConfig>,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_EMAIL_MONITOR_CONFIG', patch);
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Suspicious Email Monitoring settings.',
+    });
+    return true;
+  };
+
+  const handleDismissEmailAlerts = async (): Promise<boolean> => {
+    const res = await sendRequest('DISMISS_EMAIL_ALERTS');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleClearEmailAlertLog = async (): Promise<boolean> => {
+    const res = await sendRequest('CLEAR_EMAIL_ALERT_LOG');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Cleared suspicious email alert log.',
+    });
+    return true;
+  };
+
+  const handleTrustEmailSenderDomain = async (
+    domain: string,
+  ): Promise<boolean> => {
+    const res = await sendRequest('TRUST_EMAIL_SENDER_DOMAIN', { domain });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: `Added ${domain} to trusted email senders.`,
+    });
+    return true;
+  };
+
   const handleExportJson = async (
     includeAnalytics: boolean,
   ): Promise<FocusLayerExportV1 | null> => {
@@ -1713,6 +1781,7 @@ export function OptionsApp({
               webUsage={webUsage}
               trackerLog={trackerLog}
               threatLog={threatLog}
+              emailAlertLog={emailAlertLog}
               trackBrowserWideUsage={settings.trackBrowserWideUsage !== false}
               trackingMonitor={
                 settings.trackingMonitor ?? createDefaultTrackingMonitorConfig()
@@ -1721,6 +1790,9 @@ export function OptionsApp({
                 settings.threatProtection ??
                 createDefaultThreatProtectionConfig()
               }
+              emailMonitor={
+                settings.emailMonitor ?? createDefaultEmailMonitorConfig()
+              }
               now={now}
               onClearAnalytics={handleClearAnalytics}
               onToggleWebUsageTracking={handleToggleWebUsageTracking}
@@ -1728,6 +1800,10 @@ export function OptionsApp({
               onUpdateThreatProtectionConfig={handleUpdateThreatProtectionConfig}
               onDismissThreatAlerts={handleDismissThreatAlerts}
               onClearThreatLog={handleClearThreatLog}
+              onUpdateEmailMonitorConfig={handleUpdateEmailMonitorConfig}
+              onDismissEmailAlerts={handleDismissEmailAlerts}
+              onClearEmailAlertLog={handleClearEmailAlertLog}
+              onTrustEmailSenderDomain={handleTrustEmailSenderDomain}
             />
           ) : (
             <BackupSettingsTab

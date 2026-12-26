@@ -3,6 +3,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { getLocalDateKey } from '../../storage/defaults.ts';
 import { createStorageStore } from '../../storage/store.ts';
 import {
+  computeEmailSecurityReport,
   computeFilteredTwelveWeekReport,
   computeNextMidnightMs,
   computeThreatReport,
@@ -322,6 +323,79 @@ describe('analyticsEngine', () => {
     await engine.runMidnightMaintenance(now);
     expect((await store.getThreatLog()).events.map((e) => e.id)).toEqual([
       't-new',
+    ]);
+  });
+
+  it('computes suspicious email security reports and prunes >84-day alerts on midnight maintenance', async () => {
+    const now = new Date(2026, 11, 20, 12, 0, 0);
+    const expiredDay = new Date(2026, 8, 20, 12, 0, 0);
+
+    await store.recordEmailAlert(
+      {
+        id: 'em-new',
+        fingerprint: 'em-00000002',
+        timestamp: now.toISOString(),
+        dateKey: getLocalDateKey(now),
+        provider: 'outlook',
+        senderDomain: 'evil.example',
+        senderMasked: 'b***@evil.example',
+        subjectPreview: 'Urgent verify',
+        riskLevel: 'high',
+        score: 80,
+        reasons: ['Malicious link detected'],
+        suspiciousLinkCount: 1,
+        dangerousAttachmentCount: 0,
+      },
+      now,
+    );
+
+    // Inject expired alert directly so midnight maintenance proves pruning
+    const currentEmailLog = await store.getEmailAlertLog();
+    await fakeBrowser.storage.local.set({
+      'fl:email_alert_log': {
+        ...currentEmailLog,
+        events: [
+          ...currentEmailLog.events,
+          {
+            id: 'em-old',
+            fingerprint: 'em-00000001',
+            timestamp: expiredDay.toISOString(),
+            dateKey: getLocalDateKey(expiredDay),
+            provider: 'gmail',
+            senderDomain: 'old.example',
+            senderMasked: 'a***@old.example',
+            subjectPreview: 'Old alert',
+            riskLevel: 'medium',
+            score: 35,
+            reasons: ['Old scam lure'],
+            suspiciousLinkCount: 0,
+            dangerousAttachmentCount: 0,
+          },
+        ],
+      },
+    });
+
+    const report = computeEmailSecurityReport(await store.getEmailAlertLog(), {
+      range: '7d',
+      now,
+    });
+    expect(report.totalFlagged).toBe(1);
+    expect(report.highRiskCount).toBe(1);
+    expect(report.unreadAlerts).toBe(2);
+    expect(report.byProvider.outlook).toBe(1);
+
+    await store.acknowledgeEmailAlerts(now);
+    expect(
+      computeEmailSecurityReport(await store.getEmailAlertLog(), {
+        range: '7d',
+        now,
+      }).unreadAlerts,
+    ).toBe(0);
+
+    const engine = createAnalyticsEngine({ store });
+    await engine.runMidnightMaintenance(now);
+    expect((await store.getEmailAlertLog()).events.map((e) => e.id)).toEqual([
+      'em-new',
     ]);
   });
 });

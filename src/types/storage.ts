@@ -4,6 +4,7 @@ import type {
   CustomBlockEntry,
   DailySiteLimitsMap,
   DomainExceptionEntry,
+  EmailAlertLog,
   FocusSchedule,
   GlobalSettings,
   KeywordFilter,
@@ -31,6 +32,7 @@ export const STORAGE_KEYS = {
   WEB_USAGE: 'fl:web_usage',
   TRACKER_LOG: 'fl:tracker_log',
   THREAT_LOG: 'fl:threat_log',
+  EMAIL_ALERT_LOG: 'fl:email_alert_log',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
@@ -49,6 +51,7 @@ export interface StorageSchemaMap {
   [STORAGE_KEYS.WEB_USAGE]: WebUsageMap;
   [STORAGE_KEYS.TRACKER_LOG]: TrackerLogMap;
   [STORAGE_KEYS.THREAT_LOG]: ThreatLog;
+  [STORAGE_KEYS.EMAIL_ALERT_LOG]: EmailAlertLog;
 }
 
 export const SUPPORTED_HOST_PATTERNS = [

@@ -270,6 +270,24 @@ describe('contentEngine live toggling integration', () => {
     ]);
     await wait(40);
     expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
+
+    await store.recordEmailAlert({
+      id: 'em-ignore-1',
+      fingerprint: 'em-ignore01',
+      timestamp: '2026-12-20T12:00:00.000Z',
+      dateKey: '2026-12-20',
+      provider: 'gmail',
+      senderDomain: 'phish.example',
+      senderMasked: 'a***@phish.example',
+      subjectPreview: 'Verify your account',
+      riskLevel: 'high',
+      score: 75,
+      reasons: ['Brand impersonation'],
+      suspiciousLinkCount: 1,
+      dangerousAttachmentCount: 0,
+    });
+    await wait(40);
+    expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
   });
 
   it('releases muted zapped media and avoids whitelist re-apply loops during Master Pause', async () => {

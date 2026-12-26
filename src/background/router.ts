@@ -8,11 +8,13 @@ import {
 import {
   BUILT_IN_PROFILE_IDS,
   createDefaultAdultContentConfig,
+  createDefaultEmailMonitorConfig,
   createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
   createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
   createDefaultWhitelistOnlyModeConfig,
+  getLocalDateKey,
 } from '../storage/defaults.ts';
 import type { StorageAreaLike, StorageStore } from '../storage/store.ts';
 import type {
@@ -42,6 +44,7 @@ import {
 } from '../utils/domainMatcher.ts';
 import { findOverlappingSchedule } from '../utils/scheduleOverlap.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
+import { resolveWebmailProvider } from '../utils/emailSecurity.ts';
 import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 
 export { sha256Hex };
@@ -102,6 +105,10 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'DISMISS_THREAT_ALERTS',
   'CLEAR_THREAT_LOG',
   'ALLOW_THREAT_DOMAIN_EXCEPTION',
+  'UPDATE_EMAIL_MONITOR_CONFIG',
+  'DISMISS_EMAIL_ALERTS',
+  'CLEAR_EMAIL_ALERT_LOG',
+  'TRUST_EMAIL_SENDER_DOMAIN',
   'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
@@ -2688,6 +2695,151 @@ export function registerBackgroundMessageRouter(
         await deps.blocklistEngine?.syncRules();
         await publishCurrentState();
         return { ok: true, data: { entries: saved } };
+      },
+    ),
+
+    UPDATE_EMAIL_MONITOR_CONFIG: guard(
+      'UPDATE_EMAIL_MONITOR_CONFIG',
+      async (payload) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev =
+          settings.emailMonitor ?? createDefaultEmailMonitorConfig();
+        const nextTrusted =
+          payload.trustedSenderDomains !== undefined
+            ? [
+                ...new Set(
+                  payload.trustedSenderDomains
+                    .map((raw) => normalizeDomainInput(raw))
+                    .filter((res): res is { ok: true; domain: string; pathPrefix?: string } => res.ok)
+                    .map((res) => res.domain),
+                ),
+              ].slice(0, 200)
+            : prev.trustedSenderDomains;
+
+        const next = {
+          enabled: payload.enabled ?? prev.enabled,
+          showInlineBanner: payload.showInlineBanner ?? prev.showInlineBanner,
+          scanLinks: payload.scanLinks ?? prev.scanLinks,
+          scanAttachments: payload.scanAttachments ?? prev.scanAttachments,
+          detectSpoofing: payload.detectSpoofing ?? prev.detectSpoofing,
+          trustedSenderDomains: nextTrusted,
+        };
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          emailMonitor: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    REPORT_SUSPICIOUS_EMAIL: async (payload, sender) => {
+      const senderUrl = sender.tab?.url;
+      let providerFromSender = null;
+      if (senderUrl) {
+        try {
+          providerFromSender = resolveWebmailProvider(
+            new URL(senderUrl).hostname,
+          );
+        } catch {
+          providerFromSender = null;
+        }
+      }
+      if (!providerFromSender) {
+        return { ok: true, data: { recorded: false, unreadCount: 0 } };
+      }
+
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      const emailConfig =
+        settings.emailMonitor ?? createDefaultEmailMonitorConfig();
+      if (!emailConfig.enabled || settings.isPaused) {
+        return { ok: true, data: { recorded: false, unreadCount: 0 } };
+      }
+
+      const senderDomain = payload.senderDomain.trim().toLowerCase();
+      if (
+        senderDomain &&
+        emailConfig.trustedSenderDomains.some(
+          (d) => senderDomain === d || senderDomain.endsWith(`.${d}`),
+        )
+      ) {
+        return { ok: true, data: { recorded: false, unreadCount: 0 } };
+      }
+
+      const { log, recorded } = await deps.store.recordEmailAlert(
+        {
+          id: crypto.randomUUID(),
+          fingerprint: payload.fingerprint,
+          timestamp: currentTime.toISOString(),
+          dateKey: getLocalDateKey(currentTime),
+          provider: providerFromSender,
+          senderDomain,
+          senderMasked: payload.senderMasked,
+          subjectPreview: payload.subjectPreview,
+          riskLevel: payload.riskLevel,
+          score: payload.score,
+          reasons: payload.reasons.slice(0, 10),
+          suspiciousLinkCount: payload.suspiciousLinkCount,
+          dangerousAttachmentCount: payload.dangerousAttachmentCount,
+        },
+        currentTime,
+      );
+
+      const lastAckMs = log.lastAcknowledgedAt
+        ? Date.parse(log.lastAcknowledgedAt)
+        : 0;
+      const unreadCount = log.events.filter((e) => {
+        const ts = Date.parse(e.timestamp);
+        return !Number.isNaN(ts) && ts > lastAckMs;
+      }).length;
+
+      if (recorded) {
+        await publishCurrentState();
+      }
+      return { ok: true, data: { recorded, unreadCount } };
+    },
+
+    DISMISS_EMAIL_ALERTS: guard('DISMISS_EMAIL_ALERTS', async () => {
+      const updated = await deps.store.acknowledgeEmailAlerts(now());
+      await publishCurrentState();
+      return { ok: true, data: updated };
+    }),
+
+    CLEAR_EMAIL_ALERT_LOG: guard('CLEAR_EMAIL_ALERT_LOG', async () => {
+      await deps.store.clearEmailAlertLog();
+      await publishCurrentState();
+      return { ok: true, data: undefined };
+    }),
+
+    TRUST_EMAIL_SENDER_DOMAIN: guard(
+      'TRUST_EMAIL_SENDER_DOMAIN',
+      async ({ domain }) => {
+        const currentTime = now();
+        const result = normalizeDomainInput(domain);
+        if (!result.ok) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: result.error,
+          };
+        }
+        const settings = await deps.store.getSettings();
+        const prev =
+          settings.emailMonitor ?? createDefaultEmailMonitorConfig();
+        const merged = [
+          ...new Set([...prev.trustedSenderDomains, result.domain]),
+        ].slice(0, 200);
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          emailMonitor: { ...prev, trustedSenderDomains: merged },
+          updatedAt: currentTime.toISOString(),
+        });
+        await publishCurrentState();
+        return { ok: true, data: updated };
       },
     ),
 

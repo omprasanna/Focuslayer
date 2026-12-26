@@ -1422,4 +1422,50 @@ describe('OptionsApp', () => {
       false,
     );
   });
+
+  it('displays Suspicious Email Monitoring KPIs, trusted senders, dismisses alerts, and trusts domain in #email', async () => {
+    await store.recordEmailAlert(
+      {
+        id: 'em-ui-1',
+        fingerprint: 'em-12345678',
+        timestamp: fixedNow.toISOString(),
+        dateKey: '2026-12-20',
+        provider: 'gmail',
+        senderDomain: 'phish.example',
+        senderMasked: 'a***@phish.example',
+        subjectPreview: 'Verify your account',
+        riskLevel: 'high',
+        score: 85,
+        reasons: ['Possible PayPal impersonation from phish.example'],
+        suspiciousLinkCount: 1,
+        dangerousAttachmentCount: 0,
+      },
+      fixedNow,
+    );
+
+    await renderOptions('#email');
+
+    expect(
+      container.querySelector('[data-fl-email-section="true"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-fl-email-kpi="flagged"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-email-kpi="high-risk"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-email-events="true"]')?.textContent,
+    ).toContain('a***@phish.example');
+
+    await clickEl(findButton('Dismiss alerts (1)'));
+    expect(
+      container.querySelector('[data-fl-email-kpi="unread"]')?.textContent,
+    ).toContain('0');
+
+    await clickEl(findButton('Trust domain'));
+    expect(
+      (await store.getSettings()).emailMonitor?.trustedSenderDomains,
+    ).toContain('phish.example');
+  });
 });

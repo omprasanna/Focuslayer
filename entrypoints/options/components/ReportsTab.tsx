@@ -5,12 +5,14 @@ import {
   Clock,
   Eye,
   Globe,
+  MailWarning,
   Shield,
   ShieldAlert,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
 import {
+  computeEmailSecurityReport,
   computeFilteredTwelveWeekReport,
   computeThreatReport,
   computeTrackerReport,
@@ -25,6 +27,8 @@ import {
   TRACKER_CATEGORIES,
   type AnalyticsMap,
   type ContentType,
+  type EmailAlertLog,
+  type EmailMonitorConfig,
   type PlatformId,
   type ThreatCategory,
   type ThreatLog,
@@ -41,9 +45,11 @@ export interface ReportsTabProps {
   webUsage: WebUsageMap;
   trackerLog: TrackerLogMap;
   threatLog: ThreatLog;
+  emailAlertLog: EmailAlertLog;
   trackBrowserWideUsage: boolean;
   trackingMonitor: TrackingMonitorConfig;
   threatProtection: ThreatProtectionConfig;
+  emailMonitor: EmailMonitorConfig;
   now: () => Date;
   onClearAnalytics: () => Promise<boolean>;
   onToggleWebUsageTracking: (enabled: boolean) => Promise<boolean>;
@@ -55,6 +61,12 @@ export interface ReportsTabProps {
   ) => Promise<boolean>;
   onDismissThreatAlerts: () => Promise<boolean>;
   onClearThreatLog: () => Promise<boolean>;
+  onUpdateEmailMonitorConfig: (
+    patch: Partial<EmailMonitorConfig>,
+  ) => Promise<boolean>;
+  onDismissEmailAlerts: () => Promise<boolean>;
+  onClearEmailAlertLog: () => Promise<boolean>;
+  onTrustEmailSenderDomain: (domain: string) => Promise<boolean>;
 }
 
 const THREAT_CATEGORY_LABELS: Readonly<Record<ThreatCategory, string>> = {
@@ -139,9 +151,11 @@ export function ReportsTab({
   webUsage,
   trackerLog,
   threatLog,
+  emailAlertLog,
   trackBrowserWideUsage,
   trackingMonitor,
   threatProtection,
+  emailMonitor,
   now,
   onClearAnalytics,
   onToggleWebUsageTracking,
@@ -149,6 +163,10 @@ export function ReportsTab({
   onUpdateThreatProtectionConfig,
   onDismissThreatAlerts,
   onClearThreatLog,
+  onUpdateEmailMonitorConfig,
+  onDismissEmailAlerts,
+  onClearEmailAlertLog,
+  onTrustEmailSenderDomain,
 }: ReportsTabProps) {
   const siteFilterId = useId();
   const typeFilterId = useId();
@@ -161,6 +179,7 @@ export function ReportsTab({
   const [showAllDays, setShowAllDays] = useState(false);
   const [usageRange, setUsageRange] = useState<WebUsageRange>('7d');
   const [showAllDomains, setShowAllDomains] = useState(false);
+  const [trustedDomainInput, setTrustedDomainInput] = useState('');
 
   const usageReport = useMemo(
     () =>
@@ -187,6 +206,15 @@ export function ReportsTab({
         now: now(),
       }),
     [threatLog, usageRange, now],
+  );
+
+  const emailReport = useMemo(
+    () =>
+      computeEmailSecurityReport(emailAlertLog, {
+        range: usageRange,
+        now: now(),
+      }),
+    [emailAlertLog, usageRange, now],
   );
 
   const maxDomainSeconds = useMemo(
@@ -1712,6 +1740,366 @@ export function ReportsTab({
         )}
       </section>
 
+      {/* Suspicious Email Monitoring */}
+      <section
+        aria-label="Suspicious Email Monitoring"
+        data-fl-email-section="true"
+        className="flex flex-col gap-4 rounded-lg border p-5"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <MailWarning
+              className="h-4 w-4 shrink-0"
+              style={{ color: 'var(--fl-warning)' }}
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-sm font-semibold">
+                Suspicious Email Monitoring
+              </h2>
+              <p
+                className="text-[11.5px]"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Scans opened emails in Gmail, Outlook, Yahoo, Proton, and Zoho
+                strictly in memory — email bodies are never stored or sent.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {emailReport.unreadAlerts > 0 ? (
+              <button
+                type="button"
+                onClick={() => void onDismissEmailAlerts()}
+                className="h-7 cursor-pointer rounded border px-2 text-[11px] font-medium"
+                style={{
+                  backgroundColor: 'var(--fl-warning-subtle)',
+                  borderColor: 'var(--fl-warning-border)',
+                  color: 'var(--fl-warning)',
+                }}
+              >
+                Dismiss alerts ({emailReport.unreadAlerts})
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={emailAlertLog.events.length === 0}
+              onClick={() => void onClearEmailAlertLog()}
+              className="h-7 cursor-pointer rounded border px-2 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text-secondary)',
+              }}
+            >
+              Clear Email Log
+            </button>
+            <span
+              className="rounded border px-2 py-0.5 font-mono text-[10.5px] font-medium"
+              style={{
+                backgroundColor: emailMonitor.enabled
+                  ? 'var(--fl-accent-subtle)'
+                  : 'var(--fl-surface-elevated)',
+                borderColor: emailMonitor.enabled
+                  ? 'var(--fl-accent-border)'
+                  : 'var(--fl-border)',
+                color: emailMonitor.enabled
+                  ? 'var(--fl-accent)'
+                  : 'var(--fl-text-muted)',
+              }}
+            >
+              {emailMonitor.enabled ? 'Active' : 'Off'}
+            </span>
+          </div>
+        </div>
+
+        <div
+          className="grid grid-cols-1 gap-x-6 gap-y-2.5 rounded-md border p-3 text-xs sm:grid-cols-2 lg:grid-cols-3"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span>Monitor webmail</span>
+            <Switch
+              checked={emailMonitor.enabled}
+              aria-label="Enable Suspicious Email Monitoring"
+              onChange={(next) =>
+                void onUpdateEmailMonitorConfig({ enabled: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Show inline warning banner</span>
+            <Switch
+              checked={emailMonitor.showInlineBanner}
+              aria-label="Show inline email warning banner"
+              onChange={(next) =>
+                void onUpdateEmailMonitorConfig({ showInlineBanner: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Scan links &amp; mismatches</span>
+            <Switch
+              checked={emailMonitor.scanLinks}
+              aria-label="Scan email links"
+              onChange={(next) =>
+                void onUpdateEmailMonitorConfig({ scanLinks: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Flag risky attachments</span>
+            <Switch
+              checked={emailMonitor.scanAttachments}
+              aria-label="Flag risky email attachments"
+              onChange={(next) =>
+                void onUpdateEmailMonitorConfig({ scanAttachments: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Detect sender spoofing</span>
+            <Switch
+              checked={emailMonitor.detectSpoofing}
+              aria-label="Detect email sender spoofing"
+              onChange={(next) =>
+                void onUpdateEmailMonitorConfig({ detectSpoofing: next })
+              }
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div
+            data-fl-email-kpi="flagged"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Flagged Emails
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {emailReport.totalFlagged.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-email-kpi="high-risk"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              High-Risk Emails
+            </span>
+            <span
+              className="tabular-nums text-xl font-semibold"
+              style={{ color: 'var(--fl-danger)' }}
+            >
+              {emailReport.highRiskCount.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-email-kpi="unread"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Unread Alerts
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {emailReport.unreadAlerts.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-email-kpi="trusted"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Trusted Senders
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {emailMonitor.trustedSenderDomains.length.toLocaleString()}
+            </span>
+          </div>
+        </div>
+
+        {/* Trusted Sender Domains */}
+        <div className="flex flex-col gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={trustedDomainInput}
+              onChange={(e) => setTrustedDomainInput(e.target.value)}
+              placeholder="Trust sender domain (e.g. company.com)"
+              aria-label="Trusted email sender domain"
+              className="h-8 min-w-[200px] flex-1 rounded-md border px-2.5 font-mono text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const candidate = trustedDomainInput.trim();
+                if (!candidate) return;
+                void (async () => {
+                  const ok = await onTrustEmailSenderDomain(candidate);
+                  if (ok) setTrustedDomainInput('');
+                })();
+              }}
+              className="h-8 cursor-pointer rounded-md px-3 text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--fl-segment-active-bg)',
+                color: 'var(--fl-segment-active-text)',
+              }}
+            >
+              Add Trusted
+            </button>
+          </div>
+          {emailMonitor.trustedSenderDomains.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {emailMonitor.trustedSenderDomains.map((domain) => (
+                <span
+                  key={domain}
+                  className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                  }}
+                >
+                  {domain}
+                  <button
+                    type="button"
+                    aria-label={`Remove trusted sender ${domain}`}
+                    onClick={() =>
+                      void onUpdateEmailMonitorConfig({
+                        trustedSenderDomains:
+                          emailMonitor.trustedSenderDomains.filter(
+                            (d) => d !== domain,
+                          ),
+                      })
+                    }
+                    className="cursor-pointer opacity-70 hover:opacity-100"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {emailReport.recentEvents.length === 0 ? (
+          <div
+            className="rounded-md border border-dashed px-4 py-6 text-center text-xs"
+            style={{
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-muted)',
+            }}
+          >
+            No suspicious emails detected for this range.
+          </div>
+        ) : (
+          <ul data-fl-email-events="true" className="flex flex-col gap-1.5">
+            {emailReport.recentEvents.slice(0, 12).map((evt) => (
+              <li
+                key={evt.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                }}
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                      style={{
+                        backgroundColor:
+                          evt.riskLevel === 'high'
+                            ? 'var(--fl-danger-subtle)'
+                            : 'var(--fl-warning-subtle)',
+                        borderColor:
+                          evt.riskLevel === 'high'
+                            ? 'var(--fl-danger-border)'
+                            : 'var(--fl-warning-border)',
+                        color:
+                          evt.riskLevel === 'high'
+                            ? 'var(--fl-danger)'
+                            : 'var(--fl-warning)',
+                      }}
+                    >
+                      {evt.riskLevel}
+                    </span>
+                    <span className="truncate font-mono font-medium">
+                      {evt.senderMasked}
+                    </span>
+                    <span
+                      className="truncate text-[11px]"
+                      style={{ color: 'var(--fl-text-muted)' }}
+                    >
+                      {evt.subjectPreview}
+                    </span>
+                  </div>
+                  <span
+                    className="truncate text-[11px]"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    {evt.reasons[0] ?? 'Suspicious email pattern'} · {evt.provider}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {evt.senderDomain ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onTrustEmailSenderDomain(evt.senderDomain)
+                      }
+                      className="h-6 cursor-pointer rounded border px-2 text-[10.5px] font-medium"
+                      style={{
+                        backgroundColor: 'var(--fl-surface)',
+                        borderColor: 'var(--fl-border)',
+                        color: 'var(--fl-text-secondary)',
+                      }}
+                    >
+                      Trust domain
+                    </button>
+                  ) : null}
+                  <span
+                    className="tabular-nums font-mono text-[10.5px]"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    {evt.dateKey}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       {/* Clear History Confirmation Dialog */}
       <dialog
         ref={clearDialogRef}
@@ -1746,8 +2134,9 @@ export function ReportsTab({
               >
                 This permanently removes your local 12-week count history,
                 estimated time reclaimed stats, browser-wide usage statistics,
-                tracker detection logs, and blocked threat logs. Your profiles,
-                schedules, limits, and filters will not be affected.
+                tracker detection logs, blocked threat logs, and suspicious
+                email alert logs. Your profiles, schedules, limits, and filters
+                will not be affected.
               </p>
             </div>
           </div>

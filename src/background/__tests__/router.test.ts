@@ -1892,4 +1892,122 @@ describe('background message router', () => {
     }
     createSpy.mockRestore();
   });
+
+  it('handles suspicious email monitoring config, webmail sender validation, dedup, trust, dismiss, and clear', async () => {
+    let capturedListener:
+      | ((
+          message: unknown,
+          sender: Browser.runtime.MessageSender,
+          sendResponse: (resp: unknown) => void,
+        ) => unknown)
+      | undefined;
+    const addListenerSpy = vi
+      .spyOn(fakeBrowser.runtime.onMessage, 'addListener')
+      .mockImplementation((fn) => {
+        capturedListener = fn as typeof capturedListener;
+      });
+    mountRouter();
+    addListenerSpy.mockRestore();
+
+    const dispatchWithSender = (
+      type: string,
+      payload: unknown,
+      sender: Browser.runtime.MessageSender,
+    ) =>
+      new Promise<{ ok: boolean; data?: unknown }>((resolve) => {
+        capturedListener?.(
+          { kind: 'FL_REQUEST', type, payload },
+          sender,
+          (r) => resolve(r as { ok: boolean; data?: unknown }),
+        );
+      });
+
+    const emailPayload = {
+      fingerprint: 'em-bbbb2222',
+      provider: 'gmail',
+      senderDomain: 'evil.example',
+      senderMasked: 'x***@evil.example',
+      subjectPreview: 'Fake PayPal',
+      riskLevel: 'high',
+      score: 80,
+      reasons: ['Malicious link'],
+      suspiciousLinkCount: 1,
+      dangerousAttachmentCount: 0,
+    };
+
+    // Non-webmail sender is ignored safely
+    const ignored = await dispatchWithSender(
+      'REPORT_SUSPICIOUS_EMAIL',
+      emailPayload,
+      { tab: { id: 1, url: 'https://random.example/' } as Browser.tabs.Tab },
+    );
+    expect(ignored.ok).toBe(true);
+    expect(ignored.data).toMatchObject({ recorded: false });
+
+    // Valid webmail sender records once and deduplicates duplicate fingerprint
+    const gmailSender = {
+      tab: {
+        id: 2,
+        url: 'https://mail.google.com/mail/u/0/#inbox/123',
+      } as Browser.tabs.Tab,
+    };
+    const first = await dispatchWithSender(
+      'REPORT_SUSPICIOUS_EMAIL',
+      emailPayload,
+      gmailSender,
+    );
+    expect(first.ok).toBe(true);
+    expect(first.data).toEqual({ recorded: true, unreadCount: 1 });
+
+    const dup = await dispatchWithSender(
+      'REPORT_SUSPICIOUS_EMAIL',
+      emailPayload,
+      gmailSender,
+    );
+    expect(dup.ok).toBe(true);
+    expect(dup.data).toMatchObject({ recorded: false });
+
+    // Re-mount on real fakeBrowser listener for sendRequest calls
+    unsub?.();
+    unsub = null;
+    mountRouter();
+
+    const trustRes = await sendRequest('TRUST_EMAIL_SENDER_DOMAIN', {
+      domain: 'evil.example',
+    });
+    expect(trustRes.ok).toBe(true);
+    if (trustRes.ok) {
+      expect(trustRes.data.emailMonitor?.trustedSenderDomains).toContain(
+        'evil.example',
+      );
+    }
+
+    const updateTrusted = await sendRequest('UPDATE_EMAIL_MONITOR_CONFIG', {
+      trustedSenderDomains: ['..', 'bad domain', 'https://Sub.Company.COM/path'],
+    });
+    expect(updateTrusted.ok).toBe(true);
+    if (updateTrusted.ok) {
+      expect(updateTrusted.data.emailMonitor?.trustedSenderDomains).toEqual([
+        'sub.company.com',
+      ]);
+    }
+
+    const lowScoreRes = await sendRequest('REPORT_SUSPICIOUS_EMAIL', {
+      ...emailPayload,
+      provider: 'gmail' as const,
+      riskLevel: 'high' as const,
+      score: 15,
+    });
+    expect(lowScoreRes.ok).toBe(false);
+
+    const exported = await store.exportConfig({
+      includeAnalytics: true,
+      now: fixedNow,
+    });
+    expect(exported.data.emailAlertLog?.events).toHaveLength(1);
+
+    expect((await sendRequest('DISMISS_EMAIL_ALERTS')).ok).toBe(true);
+    expect((await sendRequest('CLEAR_EMAIL_ALERT_LOG')).ok).toBe(true);
+    expect((await store.getEmailAlertLog()).events).toHaveLength(0);
+  });
 });

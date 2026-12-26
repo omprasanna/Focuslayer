@@ -12,6 +12,8 @@ import {
   type AnalyticsBatchEvent,
   type AnalyticsMap,
   type ContentType,
+  type EmailAlertEvent,
+  type EmailAlertLog,
   type PlatformId,
   type ThreatCategory,
   type ThreatEvent,
@@ -20,6 +22,7 @@ import {
   type TrackerCategoryCounts,
   type TrackerLogMap,
   type WebUsageMap,
+  type WebmailProvider,
 } from '../types/index.ts';
 import {
   ALARM_MIDNIGHT_MAINTENANCE,
@@ -809,6 +812,75 @@ export function computeThreatReport(
   };
 }
 
+export interface EmailSecurityReport {
+  range: WebUsageRange;
+  startDateKey: string;
+  endDateKey: string;
+  totalFlagged: number;
+  highRiskCount: number;
+  mediumRiskCount: number;
+  unreadAlerts: number;
+  byProvider: Record<WebmailProvider, number>;
+  recentEvents: EmailAlertEvent[];
+}
+
+/**
+ * Aggregates local suspicious email alerts across `today`, `7d`, `30d`, or
+ * `84d` (12 weeks) windows.
+ */
+export function computeEmailSecurityReport(
+  log: EmailAlertLog,
+  options: { range?: WebUsageRange; now?: Date } = {},
+): EmailSecurityReport {
+  const range: WebUsageRange = options.range ?? '7d';
+  const now = options.now ?? new Date();
+  const windowDays = WEB_USAGE_RANGE_DAYS[range];
+  const endDateKey = getLocalDateKey(now);
+  const startDateKey = dateKeyDaysAgo(now, windowDays - 1);
+
+  const byProvider: Record<WebmailProvider, number> = {
+    gmail: 0,
+    outlook: 0,
+    yahoo: 0,
+    proton: 0,
+    zoho: 0,
+  };
+  const filtered: EmailAlertEvent[] = [];
+  let highRiskCount = 0;
+  let mediumRiskCount = 0;
+  let unreadAlerts = 0;
+  const lastAckMs = log.lastAcknowledgedAt
+    ? Date.parse(log.lastAcknowledgedAt)
+    : 0;
+
+  for (const event of log.events) {
+    const evtMs = Date.parse(event.timestamp);
+    if (!Number.isNaN(evtMs) && evtMs > lastAckMs) {
+      unreadAlerts += 1;
+    }
+    if (event.dateKey < startDateKey || event.dateKey > endDateKey) continue;
+    filtered.push(event);
+    if (event.riskLevel === 'high') {
+      highRiskCount += 1;
+    } else {
+      mediumRiskCount += 1;
+    }
+    byProvider[event.provider] += 1;
+  }
+
+  return {
+    range,
+    startDateKey,
+    endDateKey,
+    totalFlagged: filtered.length,
+    highRiskCount,
+    mediumRiskCount,
+    unreadAlerts,
+    byProvider,
+    recentEvents: filtered.slice(0, 25),
+  };
+}
+
 /**
  * 12-week local analytics engine managing `ITEMS_HIDDEN` / `BLOCKED_REDIRECT`
  * aggregation, weighted time-reclaimed heuristics, weekly summaries, and
@@ -882,6 +954,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}) {
     await store.pruneExpiredWebUsage(now);
     await store.pruneExpiredTrackerLog(now);
     await store.pruneExpiredThreatLog(now);
+    await store.pruneExpiredEmailAlertLog(now);
     const nextAlarmMs = await scheduleMidnightAlarm(now);
 
     return {

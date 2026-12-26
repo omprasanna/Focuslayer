@@ -7,6 +7,8 @@ import {
   CustomBlockEntrySchema,
   DomainExceptionEntrySchema,
   EffectiveStateSchema,
+  EmailMonitorConfigSchema,
+  EmailRiskLevelSchema,
   FocusScheduleSchema,
   FrictionLockConfigSchema,
   IntentionalityConfigSchema,
@@ -16,6 +18,7 @@ import {
   SiteAccessConfigSchema,
   ThreatProtectionConfigSchema,
   TrackingMonitorConfigSchema,
+  WebmailProviderSchema,
   WhitelistEntrySchema,
   ZappedElementSchema,
   type AppMode,
@@ -25,6 +28,8 @@ import {
   type DailySiteLimit,
   type DomainExceptionEntry,
   type EffectiveState,
+  type EmailAlertLog,
+  type EmailRiskLevel,
   type FocusLayerExportV1,
   type FocusSchedule,
   type GlobalSettings,
@@ -36,6 +41,7 @@ import {
   type TabTrackerSnapshot,
   type TempSiteUnlock,
   type ThreatLog,
+  type WebmailProvider,
   type WhitelistEntry,
   type ZappedElement,
 } from './domain.ts';
@@ -225,6 +231,24 @@ export const RequestPayloadSchemas = {
   ALLOW_THREAT_DOMAIN_EXCEPTION: z.object({
     domain: z.string().min(1).max(253),
   }),
+  UPDATE_EMAIL_MONITOR_CONFIG: EmailMonitorConfigSchema.partial(),
+  REPORT_SUSPICIOUS_EMAIL: z.object({
+    fingerprint: z.string().min(1).max(64),
+    provider: WebmailProviderSchema,
+    senderDomain: z.string().max(253),
+    senderMasked: z.string().min(1).max(256),
+    subjectPreview: z.string().min(1).max(120),
+    riskLevel: EmailRiskLevelSchema,
+    score: z.number().int().min(30),
+    reasons: z.array(z.string().min(1).max(200)).max(10),
+    suspiciousLinkCount: z.number().int().nonnegative(),
+    dangerousAttachmentCount: z.number().int().nonnegative(),
+  }),
+  DISMISS_EMAIL_ALERTS: z.void(),
+  CLEAR_EMAIL_ALERT_LOG: z.void(),
+  TRUST_EMAIL_SENDER_DOMAIN: z.object({
+    domain: z.string().min(1).max(253),
+  }),
   UNLOCK_SITE_TEMPORARILY: z.object({
     domain: z.string().min(1),
     pathPrefix: z.string().optional(),
@@ -407,6 +431,31 @@ export interface RequestPayloadMap {
   ALLOW_THREAT_DOMAIN_EXCEPTION: {
     domain: string;
   };
+  UPDATE_EMAIL_MONITOR_CONFIG: {
+    enabled?: boolean;
+    showInlineBanner?: boolean;
+    scanLinks?: boolean;
+    scanAttachments?: boolean;
+    detectSpoofing?: boolean;
+    trustedSenderDomains?: string[];
+  };
+  REPORT_SUSPICIOUS_EMAIL: {
+    fingerprint: string;
+    provider: WebmailProvider;
+    senderDomain: string;
+    senderMasked: string;
+    subjectPreview: string;
+    riskLevel: EmailRiskLevel;
+    score: number;
+    reasons: string[];
+    suspiciousLinkCount: number;
+    dangerousAttachmentCount: number;
+  };
+  DISMISS_EMAIL_ALERTS: void;
+  CLEAR_EMAIL_ALERT_LOG: void;
+  TRUST_EMAIL_SENDER_DOMAIN: {
+    domain: string;
+  };
   UNLOCK_SITE_TEMPORARILY: {
     domain: string;
     pathPrefix?: string;
@@ -494,6 +543,11 @@ export interface RequestResponseMap {
   ALLOW_THREAT_DOMAIN_EXCEPTION: {
     entries: DomainExceptionEntry[];
   };
+  UPDATE_EMAIL_MONITOR_CONFIG: GlobalSettings;
+  REPORT_SUSPICIOUS_EMAIL: { recorded: boolean; unreadCount: number };
+  DISMISS_EMAIL_ALERTS: EmailAlertLog;
+  CLEAR_EMAIL_ALERT_LOG: void;
+  TRUST_EMAIL_SENDER_DOMAIN: GlobalSettings;
   UNLOCK_SITE_TEMPORARILY: {
     unlock: TempSiteUnlock;
     activeUnlocks: TempSiteUnlock[];

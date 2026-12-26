@@ -16,6 +16,8 @@ import {
   DailySiteLimitSchema,
   DailySiteLimitsMapSchema,
   DomainExceptionEntrySchema,
+  EmailAlertLogSchema,
+  EmailMonitorConfigSchema,
   FocusLayerExportV1Schema,
   FocusScheduleSchema,
   FrictionLockConfigSchema,
@@ -51,6 +53,8 @@ import {
   type DomainExceptionEntry,
   type DomainUsageDailyEntry,
   type EffectiveState,
+  type EmailAlertEvent,
+  type EmailAlertLog,
   type FocusLayerExportV1,
   type FocusSchedule,
   type GlobalSettings,
@@ -75,6 +79,8 @@ import {
   createDefaultAdultContentConfig,
   createDefaultBlockedPageAppearance,
   createDefaultDailyLimits,
+  createDefaultEmailAlertLog,
+  createDefaultEmailMonitorConfig,
   createDefaultGlobalSettings,
   createDefaultPomodoroConfig,
   createDefaultPomodoroRuntimeState,
@@ -246,6 +252,23 @@ function pruneThreatLog(
   const events = log.events
     .filter((event) => event.dateKey >= cutoffKey)
     .slice(0, MAX_THREAT_EVENTS);
+  return {
+    events,
+    lastAcknowledgedAt: log.lastAcknowledgedAt,
+  };
+}
+
+const MAX_EMAIL_ALERTS = 500;
+
+function pruneEmailAlertLog(
+  log: EmailAlertLog,
+  now: Date = new Date(),
+  retentionDays: number = ANALYTICS_RETENTION_DAYS,
+): EmailAlertLog {
+  const cutoffKey = getCutoffDateKey(now, retentionDays);
+  const events = log.events
+    .filter((event) => event.dateKey >= cutoffKey)
+    .slice(0, MAX_EMAIL_ALERTS);
   return {
     events,
     lastAcknowledgedAt: log.lastAcknowledgedAt,
@@ -448,6 +471,9 @@ export function migrateRawStorage(
       const parsedThreatProtection = ThreatProtectionConfigSchema.safeParse(
         legacy['threatProtection'],
       );
+      const parsedEmailMonitor = EmailMonitorConfigSchema.safeParse(
+        legacy['emailMonitor'],
+      );
       const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
@@ -484,6 +510,9 @@ export function migrateRawStorage(
         threatProtection: parsedThreatProtection.success
           ? parsedThreatProtection.data
           : createDefaultThreatProtectionConfig(),
+        emailMonitor: parsedEmailMonitor.success
+          ? parsedEmailMonitor.data
+          : createDefaultEmailMonitorConfig(),
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
@@ -707,6 +736,21 @@ export function migrateRawStorage(
     didMigrate = true;
   }
 
+  // Suspicious Email Alert Log (prune >84 days, cap 500)
+  const emailAlertLogNorm = normalizeRecord(
+    raw[STORAGE_KEYS.EMAIL_ALERT_LOG],
+    EmailAlertLogSchema,
+    defaults[STORAGE_KEYS.EMAIL_ALERT_LOG],
+  );
+  if (emailAlertLogNorm.usedFallback) didMigrate = true;
+
+  const prunedEmailAlertLog = pruneEmailAlertLog(emailAlertLogNorm.value, now);
+  if (
+    prunedEmailAlertLog.events.length !== emailAlertLogNorm.value.events.length
+  ) {
+    didMigrate = true;
+  }
+
   let migrated: StorageSchemaMap = {
     [STORAGE_KEYS.SETTINGS]: settings,
     [STORAGE_KEYS.PROFILES]: profiles,
@@ -721,6 +765,7 @@ export function migrateRawStorage(
     [STORAGE_KEYS.WEB_USAGE]: prunedWebUsage,
     [STORAGE_KEYS.TRACKER_LOG]: prunedTrackerLog,
     [STORAGE_KEYS.THREAT_LOG]: prunedThreatLog,
+    [STORAGE_KEYS.EMAIL_ALERT_LOG]: prunedEmailAlertLog,
   };
 
   for (const step of MIGRATIONS) {
@@ -1533,6 +1578,63 @@ export function createStorageStore(
     return pruned;
   }
 
+  // --- Suspicious Email Alert Log (84-day rolling window, newest-first, max 500) ---
+
+  async function getEmailAlertLog(): Promise<EmailAlertLog> {
+    return readValidatedKey(
+      STORAGE_KEYS.EMAIL_ALERT_LOG,
+      EmailAlertLogSchema,
+      createDefaultEmailAlertLog(),
+    );
+  }
+
+  async function recordEmailAlert(
+    event: EmailAlertEvent,
+    now: Date = new Date(),
+  ): Promise<{ log: EmailAlertLog; recorded: boolean }> {
+    const current = await getEmailAlertLog();
+    const alreadyExists = current.events.some(
+      (existing) =>
+        existing.fingerprint === event.fingerprint &&
+        existing.dateKey === event.dateKey,
+    );
+    if (alreadyExists) {
+      return { log: current, recorded: false };
+    }
+    const next = pruneEmailAlertLog(
+      {
+        events: [event, ...current.events],
+        lastAcknowledgedAt: current.lastAcknowledgedAt,
+      },
+      now,
+    );
+    await writeKey(STORAGE_KEYS.EMAIL_ALERT_LOG, next);
+    return { log: next, recorded: true };
+  }
+
+  async function acknowledgeEmailAlerts(
+    now: Date = new Date(),
+  ): Promise<EmailAlertLog> {
+    const current = await getEmailAlertLog();
+    const next: EmailAlertLog = {
+      ...current,
+      lastAcknowledgedAt: now.toISOString(),
+    };
+    await writeKey(STORAGE_KEYS.EMAIL_ALERT_LOG, next);
+    return next;
+  }
+
+  async function pruneExpiredEmailAlertLog(
+    now: Date = new Date(),
+  ): Promise<EmailAlertLog> {
+    const current = await getEmailAlertLog();
+    const pruned = pruneEmailAlertLog(current, now);
+    if (pruned.events.length !== current.events.length) {
+      await writeKey(STORAGE_KEYS.EMAIL_ALERT_LOG, pruned);
+    }
+    return pruned;
+  }
+
   // --- Effective State Resolver ---
 
   async function getEffectiveState(options?: {
@@ -1698,6 +1800,7 @@ export function createStorageStore(
         settings.trackingMonitor ?? createDefaultTrackingMonitorConfig(),
       threatProtection:
         settings.threatProtection ?? createDefaultThreatProtectionConfig(),
+      emailMonitor: settings.emailMonitor ?? createDefaultEmailMonitorConfig(),
       pomodoroConfig,
       pomodoro,
       trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
@@ -1816,6 +1919,9 @@ export function createStorageStore(
           threatProtection:
             settingsWithoutLock.threatProtection ??
             createDefaultThreatProtectionConfig(),
+          emailMonitor:
+            settingsWithoutLock.emailMonitor ??
+            createDefaultEmailMonitorConfig(),
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
           trackBrowserWideUsage:
@@ -1835,6 +1941,7 @@ export function createStorageStore(
               webUsage: await getWebUsage(),
               trackerLog: await getTrackerLog(),
               threatLog: await getThreatLog(),
+              emailAlertLog: await getEmailAlertLog(),
             }
           : {}),
       },
@@ -1922,6 +2029,8 @@ export function createStorageStore(
         threatProtection:
           data.settings.threatProtection ??
           createDefaultThreatProtectionConfig(),
+        emailMonitor:
+          data.settings.emailMonitor ?? createDefaultEmailMonitorConfig(),
         pomodoro: sanitizedPomodoro,
         trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,
@@ -1974,6 +2083,13 @@ export function createStorageStore(
 
       if (data.threatLog !== undefined) {
         updates[STORAGE_KEYS.THREAT_LOG] = pruneThreatLog(data.threatLog, now);
+      }
+
+      if (data.emailAlertLog !== undefined) {
+        updates[STORAGE_KEYS.EMAIL_ALERT_LOG] = pruneEmailAlertLog(
+          data.emailAlertLog,
+          now,
+        );
       }
 
       await storageArea.set(updates);
@@ -2040,12 +2156,20 @@ export function createStorageStore(
     clearThreatLog: exclusive(async (): Promise<void> => {
       await writeKey(STORAGE_KEYS.THREAT_LOG, createDefaultThreatLog());
     }),
+    getEmailAlertLog,
+    recordEmailAlert: exclusive(recordEmailAlert),
+    acknowledgeEmailAlerts: exclusive(acknowledgeEmailAlerts),
+    pruneExpiredEmailAlertLog: exclusive(pruneExpiredEmailAlertLog),
+    clearEmailAlertLog: exclusive(async (): Promise<void> => {
+      await writeKey(STORAGE_KEYS.EMAIL_ALERT_LOG, createDefaultEmailAlertLog());
+    }),
     clearAnalytics: exclusive(async (): Promise<void> => {
       await storageArea.set({
         [STORAGE_KEYS.ANALYTICS]: {},
         [STORAGE_KEYS.WEB_USAGE]: {},
         [STORAGE_KEYS.TRACKER_LOG]: {},
         [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
+        [STORAGE_KEYS.EMAIL_ALERT_LOG]: createDefaultEmailAlertLog(),
       });
     }),
     getEffectiveState,

@@ -8,6 +8,7 @@ import {
   Hourglass,
   Layers,
   Lock,
+  MailWarning,
   Pause,
   Play,
   RotateCcw,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import { browser, type Browser } from 'wxt/browser';
 import {
+  computeEmailSecurityReport,
   computeThreatReport,
   computeWeeklySummary,
   type WeeklyAnalyticsSummary,
@@ -186,6 +188,7 @@ export function PopupApp({
   const [threatSnapshot, setThreatSnapshot] =
     useState<TabThreatSnapshot | null>(null);
   const [unreadThreatAlerts, setUnreadThreatAlerts] = useState(0);
+  const [unreadEmailAlerts, setUnreadEmailAlerts] = useState(0);
   const [incognitoAllowed, setIncognitoAllowed] = useState(false);
   const [notice, setNotice] = useState<PopupNotice | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -235,6 +238,7 @@ export function PopupApp({
       nextAnalytics,
       nextWebUsage,
       nextThreatLog,
+      nextEmailAlertLog,
     ] = await Promise.all([
       storageStore.getSettings(),
       storageStore.getProfiles(),
@@ -242,6 +246,7 @@ export function PopupApp({
       storageStore.getAnalytics(),
       storageStore.getWebUsage(),
       storageStore.getThreatLog(),
+      storageStore.getEmailAlertLog(),
     ]);
 
     const [effectiveRes, incognitoRes] = await Promise.all([
@@ -265,6 +270,10 @@ export function PopupApp({
     setIncognitoAllowed(incognitoRes.ok ? incognitoRes.data.allowed : false);
     setUnreadThreatAlerts(
       computeThreatReport(nextThreatLog, { now: currentNow }).unreadAlerts,
+    );
+    setUnreadEmailAlerts(
+      computeEmailSecurityReport(nextEmailAlertLog, { now: currentNow })
+        .unreadAlerts,
     );
   }, [storageStore]);
 
@@ -2191,6 +2200,50 @@ export function PopupApp({
                 type="button"
                 aria-label="Manage Blocked Threat Monitoring"
                 onClick={() => void openOptions('threats')}
+                className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Manage
+              </button>
+            </div>
+          ) : null}
+
+          {/* Email Guard (when monitoring enabled) */}
+          {effectiveState?.emailMonitor?.enabled !== false ? (
+            <div
+              className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <MailWarning
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{
+                    color:
+                      unreadEmailAlerts > 0
+                        ? 'var(--fl-warning)'
+                        : 'var(--fl-accent)',
+                  }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="truncate text-[11.5px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Email Guard:{' '}
+                  <span
+                    className="tabular-nums"
+                    style={{ color: 'var(--fl-text)' }}
+                  >
+                    {unreadEmailAlerts > 0
+                      ? `${unreadEmailAlerts} alert${unreadEmailAlerts === 1 ? '' : 's'}`
+                      : 'Active'}
+                  </span>
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Manage Suspicious Email Monitoring"
+                onClick={() => void openOptions('email')}
                 className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
                 style={{ color: 'var(--fl-text-muted)' }}
               >

@@ -435,6 +435,52 @@ export const TabThreatSnapshotSchema = z.object({
 });
 export type TabThreatSnapshot = z.infer<typeof TabThreatSnapshotSchema>;
 
+export const WEBMAIL_PROVIDERS = [
+  'gmail',
+  'outlook',
+  'yahoo',
+  'proton',
+  'zoho',
+] as const;
+export const WebmailProviderSchema = z.enum(WEBMAIL_PROVIDERS);
+export type WebmailProvider = z.infer<typeof WebmailProviderSchema>;
+
+export const EmailRiskLevelSchema = z.enum(['high', 'medium']);
+export type EmailRiskLevel = z.infer<typeof EmailRiskLevelSchema>;
+
+export const EmailMonitorConfigSchema = z.object({
+  enabled: z.boolean(),
+  showInlineBanner: z.boolean(),
+  scanLinks: z.boolean(),
+  scanAttachments: z.boolean(),
+  detectSpoofing: z.boolean(),
+  trustedSenderDomains: z.array(z.string().min(1).max(253)).max(200),
+});
+export type EmailMonitorConfig = z.infer<typeof EmailMonitorConfigSchema>;
+
+export const EmailAlertEventSchema = z.object({
+  id: z.string().min(1),
+  fingerprint: z.string().min(1),
+  timestamp: IsoDateTimeSchema,
+  dateKey: IsoDateSchema,
+  provider: WebmailProviderSchema,
+  senderDomain: z.string().max(253),
+  senderMasked: z.string().min(1).max(256),
+  subjectPreview: z.string().min(1).max(120),
+  riskLevel: EmailRiskLevelSchema,
+  score: z.number().int().nonnegative(),
+  reasons: z.array(z.string().min(1).max(200)).max(10),
+  suspiciousLinkCount: z.number().int().nonnegative(),
+  dangerousAttachmentCount: z.number().int().nonnegative(),
+});
+export type EmailAlertEvent = z.infer<typeof EmailAlertEventSchema>;
+
+export const EmailAlertLogSchema = z.object({
+  events: z.array(EmailAlertEventSchema).max(500),
+  lastAcknowledgedAt: IsoDateTimeSchema.nullable(),
+});
+export type EmailAlertLog = z.infer<typeof EmailAlertLogSchema>;
+
 export const POMODORO_PHASES = [
   'IDLE',
   'WORK',
@@ -485,6 +531,7 @@ export const GlobalSettingsSchema = z.object({
   adultContent: AdultContentConfigSchema.optional(),
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
   threatProtection: ThreatProtectionConfigSchema.optional(),
+  emailMonitor: EmailMonitorConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -761,6 +808,7 @@ export const EffectiveStateSchema = z.object({
   adultContent: AdultContentConfigSchema.optional(),
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
   threatProtection: ThreatProtectionConfigSchema.optional(),
+  emailMonitor: EmailMonitorConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
@@ -792,6 +840,7 @@ export const ExportedSettingsSchema = z.strictObject({
   adultContent: AdultContentConfigSchema.optional(),
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
   threatProtection: ThreatProtectionConfigSchema.optional(),
+  emailMonitor: EmailMonitorConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -827,6 +876,7 @@ export const FocusLayerExportV1Schema = z
       webUsage: WebUsageMapSchema.optional(),
       trackerLog: TrackerLogMapSchema.optional(),
       threatLog: ThreatLogSchema.optional(),
+      emailAlertLog: EmailAlertLogSchema.optional(),
     }),
   })
   .superRefine((envelope, ctx) => {
