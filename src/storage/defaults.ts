@@ -15,6 +15,7 @@ import {
   type PiiLeakLog,
   type PiiMonitorConfig,
   type PlatformId,
+  type SyncConfig,
   type TamperLog,
   type TamperProtectionConfig,
   type PlatformRulesMap,
@@ -373,6 +374,18 @@ export function createDefaultTamperLog(): TamperLog {
   };
 }
 
+export function createDefaultSyncConfig(): SyncConfig {
+  return {
+    enabled: false,
+    autoSync: false,
+    deviceLabel: 'This Browser',
+    lastSyncedAt: null,
+    lastSyncDirection: null,
+    lastSyncedChecksum: null,
+    lastContentHash: null,
+  };
+}
+
 export function createDefaultTrackingMonitorConfig(): TrackingMonitorConfig {
   return {
     enabled: true,
@@ -508,6 +521,7 @@ export function createDefaultGlobalSettings(
     piiMonitor: createDefaultPiiMonitorConfig(),
     incognitoBlocking: createDefaultIncognitoBlockingConfig(),
     tamperProtection: createDefaultTamperProtectionConfig(),
+    syncConfig: createDefaultSyncConfig(),
     pomodoro: createDefaultPomodoroConfig(),
     trackBrowserWideUsage: true,
     updatedAt: timestamp,

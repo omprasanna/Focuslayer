@@ -48,6 +48,8 @@ import {
   type PiiSeverity,
   type PlatformId,
   type PomodoroRuntimeState,
+  type SyncRemoteMeta,
+  type SyncStatusSnapshot,
   type TabThreatSnapshot,
   type TabTrackerSnapshot,
   type TempSiteUnlock,
@@ -332,6 +334,15 @@ export const RequestPayloadSchemas = {
   IMPORT_CONFIG: z.object({
     payload: z.unknown(),
   }),
+  GET_SYNC_STATUS: z.void(),
+  UPDATE_SYNC_CONFIG: z.object({
+    enabled: z.boolean().optional(),
+    autoSync: z.boolean().optional(),
+    deviceLabel: z.string().min(1).max(60).optional(),
+  }),
+  SYNC_PUSH_NOW: z.void(),
+  SYNC_PULL_NOW: z.void(),
+  SYNC_CLEAR_REMOTE: z.void(),
 } as const;
 
 export type RequestType = keyof typeof RequestPayloadSchemas;
@@ -570,6 +581,15 @@ export interface RequestPayloadMap {
   OPEN_OPTIONS_PAGE: { hash?: string };
   EXPORT_CONFIG: void;
   IMPORT_CONFIG: { payload: unknown };
+  GET_SYNC_STATUS: void;
+  UPDATE_SYNC_CONFIG: {
+    enabled?: boolean;
+    autoSync?: boolean;
+    deviceLabel?: string;
+  };
+  SYNC_PUSH_NOW: void;
+  SYNC_PULL_NOW: void;
+  SYNC_CLEAR_REMOTE: void;
 }
 
 export interface RequestResponseMap {
@@ -674,6 +694,18 @@ export interface RequestResponseMap {
   OPEN_OPTIONS_PAGE: void;
   EXPORT_CONFIG: FocusLayerExportV1;
   IMPORT_CONFIG: { importedAt: string };
+  GET_SYNC_STATUS: SyncStatusSnapshot;
+  UPDATE_SYNC_CONFIG: GlobalSettings;
+  SYNC_PUSH_NOW: {
+    meta: SyncRemoteMeta;
+    bytesUsed: number;
+    chunkCount: number;
+  };
+  SYNC_PULL_NOW: {
+    meta: SyncRemoteMeta;
+    importedAt: string;
+  };
+  SYNC_CLEAR_REMOTE: void;
 }
 
 export interface RequestEnvelope<T extends RequestType = RequestType> {

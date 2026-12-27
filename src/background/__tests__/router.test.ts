@@ -2381,4 +2381,137 @@ describe('background message router', () => {
       expect(updated.data.tamperProtection?.blockDeveloperToolsPages).toBe(true);
     }
   });
+
+  it('handles sync endpoints and gates autoSync enable and SYNC_PULL_NOW behind Friction Lock', async () => {
+    const syncData = new Map<string, unknown>();
+    const syncArea = {
+      async get(keys?: string | string[] | null) {
+        if (keys === undefined || keys === null) {
+          return Object.fromEntries(syncData.entries());
+        }
+        const list = Array.isArray(keys) ? keys : [keys];
+        const out: Record<string, unknown> = {};
+        for (const k of list) {
+          if (syncData.has(k)) out[k] = structuredClone(syncData.get(k));
+        }
+        return out;
+      },
+      async set(items: Record<string, unknown>) {
+        for (const [k, v] of Object.entries(items)) {
+          syncData.set(k, structuredClone(v));
+        }
+      },
+      async remove(keys: string | string[]) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const k of list) syncData.delete(k);
+      },
+    };
+    const { createSyncEngine } = await import('../syncEngine.ts');
+    const syncEngine = createSyncEngine({
+      store,
+      syncArea,
+      now: () => fixedNow,
+    });
+    unsub?.();
+    unsub = registerBackgroundMessageRouter({
+      store,
+      analytics: createAnalyticsEngine({ store }),
+      scheduler: createFocusScheduler({
+        store,
+        storageArea: fakeBrowser.storage.local,
+      }),
+      timeTracker: createTimeTracker({
+        store,
+        storageArea: fakeBrowser.storage.local,
+      }),
+      syncEngine,
+      storageArea: fakeBrowser.storage.local,
+      now: () => fixedNow,
+    });
+
+    const initialStatus = await sendRequest('GET_SYNC_STATUS');
+    expect(initialStatus.ok).toBe(true);
+    if (initialStatus.ok) {
+      expect(initialStatus.data.available).toBe(true);
+      expect(initialStatus.data.remoteMeta).toBeNull();
+    }
+
+    const pushRes = await sendRequest('SYNC_PUSH_NOW');
+    expect(pushRes.ok).toBe(true);
+
+    const pinHash = await sha256Hex('2468');
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    const lockedAuto = await sendRequest('UPDATE_SYNC_CONFIG', {
+      enabled: true,
+      autoSync: true,
+    });
+    expect(lockedAuto.ok).toBe(false);
+    if (!lockedAuto.ok) expect(lockedAuto.error).toBe('LOCKED_BY_FRICTION');
+
+    const lockedPull = await sendRequest('SYNC_PULL_NOW');
+    expect(lockedPull.ok).toBe(false);
+    if (!lockedPull.ok) expect(lockedPull.error).toBe('LOCKED_BY_FRICTION');
+
+    const lockedClearRemote = await sendRequest('SYNC_CLEAR_REMOTE');
+    expect(lockedClearRemote.ok).toBe(false);
+    if (!lockedClearRemote.ok) {
+      expect(lockedClearRemote.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    // Even if autoSync was already true while enabled was false, turning enabled: true is gated
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      syncConfig: {
+        enabled: false,
+        autoSync: true,
+        deviceLabel: 'Desk PC',
+        lastSyncedAt: null,
+        lastSyncDirection: null,
+        lastSyncedChecksum: null,
+        lastContentHash: null,
+      },
+    });
+    const lockedEnableWithAuto = await sendRequest('UPDATE_SYNC_CONFIG', {
+      enabled: true,
+    });
+    expect(lockedEnableWithAuto.ok).toBe(false);
+    if (!lockedEnableWithAuto.ok) {
+      expect(lockedEnableWithAuto.error).toBe('LOCKED_BY_FRICTION');
+    }
+
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    const unlockedAuto = await sendRequest('UPDATE_SYNC_CONFIG', {
+      enabled: true,
+      autoSync: true,
+      deviceLabel: 'Desk PC',
+    });
+    expect(unlockedAuto.ok).toBe(true);
+    expect((await sendRequest('SYNC_PULL_NOW')).ok).toBe(true);
+    // importConfig clears unlockedUntil so Friction Lock re-arms after a pull
+    const relockedClear = await sendRequest('SYNC_CLEAR_REMOTE');
+    expect(relockedClear.ok).toBe(false);
+    if (!relockedClear.ok) expect(relockedClear.error).toBe('LOCKED_BY_FRICTION');
+
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    expect((await sendRequest('SYNC_CLEAR_REMOTE')).ok).toBe(true);
+
+    const afterClear = await sendRequest('GET_SYNC_STATUS');
+    expect(afterClear.ok).toBe(true);
+    if (afterClear.ok) {
+      expect(afterClear.data.remoteMeta).toBeNull();
+    }
+  });
 });

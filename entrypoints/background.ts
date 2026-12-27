@@ -7,11 +7,13 @@ import {
   ALARM_SCHEDULE_BOUNDARY,
   ALARM_SITE_UNLOCK_EXPIRY,
   ALARM_TIME_TRACKER,
+  PORTABLE_LOCAL_SYNC_KEYS,
   createAnalyticsEngine,
   createBlocklistEngine,
   createFocusScheduler,
   createPiiMonitor,
   createPomodoroEngine,
+  createSyncEngine,
   createThreatMonitor,
   createTimeTracker,
   createTrackerMonitor,
@@ -52,6 +54,20 @@ export default defineBackground(() => {
       await broadcastEvent('STATE_UPDATED', { effectiveState });
     },
   });
+  const syncEngine = createSyncEngine({
+    store: storageStore,
+    onAppliedRemote: async () => {
+      const now = new Date();
+      await scheduler.evaluateSchedules(now);
+      await analytics.scheduleMidnightAlarm(now);
+      await trackerMonitor.refreshConfig();
+      await threatMonitor.refreshConfig();
+      await piiMonitor.refreshConfig();
+      await blocklistEngine.syncRules();
+      const effectiveState = await storageStore.getEffectiveState({ now });
+      await broadcastEvent('STATE_UPDATED', { effectiveState });
+    },
+  });
 
   async function bootstrap(): Promise<void> {
     const now = new Date();
@@ -85,6 +101,24 @@ export default defineBackground(() => {
     trackerMonitor,
     threatMonitor,
     piiMonitor,
+    syncEngine,
+  });
+
+  browser.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'sync') {
+      runSafely('syncEngine.onSyncChanged', () =>
+        syncEngine.handleSyncStorageChanged(changes, areaName),
+      );
+      return;
+    }
+    if (areaName === 'local' && !syncEngine.isInternalWrite()) {
+      const hasPortableChange = Object.keys(changes).some((k) =>
+        PORTABLE_LOCAL_SYNC_KEYS.has(k),
+      );
+      if (hasPortableChange) {
+        syncEngine.scheduleAutoPush();
+      }
+    }
   });
 
   browser.webRequest?.onBeforeRequest?.addListener(

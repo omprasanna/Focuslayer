@@ -66,6 +66,7 @@ import type {
   KeywordFilter,
   PlatformId,
   PomodoroConfig,
+  SyncStatusSnapshot,
   TamperLog,
   TamperProtectionConfig,
   ThreatLog,
@@ -156,7 +157,8 @@ function resolveScrollTargetId(rawHash: string): string | null {
     clean === 'email' ||
     clean === 'pii' ||
     clean === 'incognito' ||
-    clean === 'tamper'
+    clean === 'tamper' ||
+    clean === 'sync'
   ) {
     return clean;
   }
@@ -165,6 +167,9 @@ function resolveScrollTargetId(rawHash: string): string | null {
   }
   if (clean === 'uninstall') {
     return 'tamper';
+  }
+  if (clean === 'cloud') {
+    return 'sync';
   }
   return null;
 }
@@ -223,6 +228,8 @@ export function OptionsApp({
   const [tamperLog, setTamperLog] = useState<TamperLog>(() =>
     createDefaultTamperLog(),
   );
+  const [syncStatus, setSyncStatus] = useState<SyncStatusSnapshot | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
   const [incognitoAllowed, setIncognitoAllowed] = useState(false);
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
@@ -956,6 +963,140 @@ export function OptionsApp({
       message: 'Saved Whitelist-Only Browsing Mode settings.',
     });
     return true;
+  };
+
+  const handleRefreshSyncStatus = useCallback(async () => {
+    const res = await sendRequest('GET_SYNC_STATUS');
+    if (res.ok && mountedRef.current) {
+      setSyncStatus(res.data);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'settings') return;
+    void handleRefreshSyncStatus();
+  }, [activeTab, handleRefreshSyncStatus]);
+
+  const handleUpdateSyncConfig = async (patch: {
+    enabled?: boolean;
+    autoSync?: boolean;
+    deviceLabel?: string;
+  }): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_SYNC_CONFIG', patch);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Update Cross-Device Sync settings',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateSyncConfig(patch);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    await handleRefreshSyncStatus();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Cross-Device Sync settings.',
+    });
+    return true;
+  };
+
+  const handleSyncPushNow = async (): Promise<boolean> => {
+    setNotice(null);
+    setSyncBusy(true);
+    try {
+      const res = await sendRequest('SYNC_PUSH_NOW');
+      if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          openFrictionGate({
+            actionLabel: 'Clear cloud backup from browser sync',
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleSyncClearRemote();
+            },
+          });
+          return false;
+        }
+        showError(res.message, res.error);
+        return false;
+      }
+      await loadSnapshot();
+      await handleRefreshSyncStatus();
+      showNotice({
+        kind: 'success',
+        message: `Uploaded backup to browser sync (${Math.max(1, Math.round(res.data.bytesUsed / 1024))} KB across ${res.data.chunkCount} chunks).`,
+      });
+      return true;
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleSyncPullNow = async (): Promise<boolean> => {
+    setNotice(null);
+    setSyncBusy(true);
+    try {
+      const res = await sendRequest('SYNC_PULL_NOW');
+      if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          openFrictionGate({
+            actionLabel: 'Pull and restore settings from browser sync',
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleSyncPullNow();
+            },
+          });
+          return false;
+        }
+        showError(res.message, res.error);
+        return false;
+      }
+      await loadSnapshot();
+      await handleRefreshSyncStatus();
+      showNotice({
+        kind: 'success',
+        message: `Restored settings from "${res.data.meta.deviceLabel}".`,
+      });
+      return true;
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleSyncClearRemote = async (): Promise<boolean> => {
+    setNotice(null);
+    setSyncBusy(true);
+    try {
+      const res = await sendRequest('SYNC_CLEAR_REMOTE');
+      if (!res.ok) {
+        if (res.error === 'LOCKED_BY_FRICTION') {
+          openFrictionGate({
+            actionLabel: 'Clear cloud backup from browser sync',
+            cancelMessage: res.message,
+            retry: async () => {
+              await handleSyncClearRemote();
+            },
+          });
+          return false;
+        }
+        showError(res.message, res.error);
+        return false;
+      }
+      await handleRefreshSyncStatus();
+      showNotice({
+        kind: 'success',
+        message: 'Removed FocusLayer backup from browser sync.',
+      });
+      return true;
+    } finally {
+      setSyncBusy(false);
+    }
   };
 
   const handleOpenExtensionSettings = async (): Promise<void> => {
@@ -2150,7 +2291,14 @@ export function OptionsApp({
               settings={settings}
               isFrictionLocked={effectiveState.isFrictionLocked}
               storageBytesEstimate={storageBytes}
+              syncStatus={syncStatus}
+              syncBusy={syncBusy}
               onUpdateIntentionality={handleUpdateIntentionality}
+              onUpdateSyncConfig={handleUpdateSyncConfig}
+              onSyncPushNow={handleSyncPushNow}
+              onSyncPullNow={handleSyncPullNow}
+              onSyncClearRemote={handleSyncClearRemote}
+              onRefreshSyncStatus={handleRefreshSyncStatus}
               onExportJson={handleExportJson}
               onImportJson={handleImportJson}
               onResetAllSwitchesOff={handleResetAllSwitchesOff}

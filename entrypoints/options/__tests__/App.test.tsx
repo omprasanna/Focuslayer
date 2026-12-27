@@ -1785,4 +1785,91 @@ describe('OptionsApp', () => {
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it('configures Cross-Device Settings Sync, pushes, pulls, and clears cloud backup at #sync', async () => {
+    const syncData = new Map<string, unknown>();
+    const syncArea = {
+      async get(keys?: string | string[] | null) {
+        if (keys === undefined || keys === null) {
+          return Object.fromEntries(syncData.entries());
+        }
+        const list = Array.isArray(keys) ? keys : [keys];
+        const out: Record<string, unknown> = {};
+        for (const k of list) {
+          if (syncData.has(k)) out[k] = structuredClone(syncData.get(k));
+        }
+        return out;
+      },
+      async set(items: Record<string, unknown>) {
+        for (const [k, v] of Object.entries(items)) {
+          syncData.set(k, structuredClone(v));
+        }
+      },
+      async remove(keys: string | string[]) {
+        const list = Array.isArray(keys) ? keys : [keys];
+        for (const k of list) syncData.delete(k);
+      },
+    };
+    const { createSyncEngine } = await import(
+      '../../../src/background/syncEngine.ts'
+    );
+    const syncEngine = createSyncEngine({
+      store,
+      syncArea,
+      now: () => fixedNow,
+    });
+    unsubRouter?.();
+    unsubRouter = registerBackgroundMessageRouter({
+      store,
+      analytics: createAnalyticsEngine({ store }),
+      scheduler: createFocusScheduler({
+        store,
+        storageArea: fakeBrowser.storage.local,
+      }),
+      timeTracker: createTimeTracker({
+        store,
+        storageArea: fakeBrowser.storage.local,
+      }),
+      syncEngine,
+      storageArea: fakeBrowser.storage.local,
+      now: () => fixedNow,
+      broadcastState: async (state) => {
+        await broadcastToRuntime('STATE_UPDATED', { effectiveState: state });
+      },
+    });
+
+    await renderOptions('#sync');
+
+    expect(
+      container.querySelector('[data-fl-sync-section="true"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-fl-sync-status="true"]')?.textContent,
+    ).toContain('No cloud backup');
+
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Enable Cross-Device Browser Sync"]',
+      ) as HTMLButtonElement,
+    );
+    expect((await store.getSettings()).syncConfig?.enabled).toBe(true);
+
+    await clickEl(findButton('Push to Browser Sync'));
+    await flush(60);
+    expect(
+      container.querySelector('[data-fl-sync-status="true"]')?.textContent,
+    ).toContain('Cloud backup:');
+
+    await clickEl(findButton('Pull & Restore'));
+    await flush(60);
+    expect((await store.getSettings()).syncConfig?.lastSyncDirection).toBe(
+      'pull',
+    );
+
+    await clickEl(findButton('Clear Cloud Copy'));
+    await flush(60);
+    expect(
+      container.querySelector('[data-fl-sync-status="true"]')?.textContent,
+    ).toContain('No cloud backup');
+  });
 });

@@ -33,6 +33,7 @@ import {
   PomodoroRuntimeStateSchema,
   STORAGE_KEYS,
   SiteAccessConfigSchema,
+  SyncConfigSchema,
   TamperLogSchema,
   TamperProtectionConfigSchema,
   TempSiteUnlockSchema,
@@ -98,6 +99,7 @@ import {
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
   createDefaultStorageState,
+  createDefaultSyncConfig,
   createDefaultTamperLog,
   createDefaultTamperProtectionConfig,
   createDefaultThreatLog,
@@ -529,6 +531,7 @@ export function migrateRawStorage(
       const parsedTamperProtection = TamperProtectionConfigSchema.safeParse(
         legacy['tamperProtection'],
       );
+      const parsedSyncConfig = SyncConfigSchema.safeParse(legacy['syncConfig']);
       const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
@@ -577,6 +580,9 @@ export function migrateRawStorage(
         tamperProtection: parsedTamperProtection.success
           ? parsedTamperProtection.data
           : createDefaultTamperProtectionConfig(),
+        syncConfig: parsedSyncConfig.success
+          ? parsedSyncConfig.data
+          : createDefaultSyncConfig(),
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
@@ -1986,6 +1992,7 @@ export function createStorageStore(
         settings.incognitoBlocking ?? createDefaultIncognitoBlockingConfig(),
       tamperProtection:
         settings.tamperProtection ?? createDefaultTamperProtectionConfig(),
+      syncConfig: settings.syncConfig ?? createDefaultSyncConfig(),
       pomodoroConfig,
       pomodoro,
       trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
@@ -2117,6 +2124,7 @@ export function createStorageStore(
           tamperProtection:
             settingsWithoutLock.tamperProtection ??
             createDefaultTamperProtectionConfig(),
+          syncConfig: settingsWithoutLock.syncConfig ?? createDefaultSyncConfig(),
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
           trackBrowserWideUsage:
@@ -2243,6 +2251,7 @@ export function createStorageStore(
         tamperProtection:
           data.settings.tamperProtection ??
           createDefaultTamperProtectionConfig(),
+        syncConfig: existingSettings.syncConfig ?? createDefaultSyncConfig(),
         pomodoro: sanitizedPomodoro,
         trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,

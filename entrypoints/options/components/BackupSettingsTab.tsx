@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Cloud,
   Download,
   Lock,
+  RefreshCw,
   RotateCcw,
   Upload,
 } from 'lucide-react';
@@ -19,6 +21,7 @@ import {
   type GlobalSettings,
   type IntentionalityConfig,
   type PlatformId,
+  type SyncStatusSnapshot,
 } from '../../../src/types/index.ts';
 import { PLATFORM_DISPLAY_NAMES } from '../tabs.ts';
 
@@ -26,7 +29,18 @@ export interface BackupSettingsTabProps {
   settings: GlobalSettings;
   isFrictionLocked: boolean;
   storageBytesEstimate: number;
+  syncStatus: SyncStatusSnapshot | null;
+  syncBusy: boolean;
   onUpdateIntentionality: (next: IntentionalityConfig) => Promise<boolean>;
+  onUpdateSyncConfig: (patch: {
+    enabled?: boolean;
+    autoSync?: boolean;
+    deviceLabel?: string;
+  }) => Promise<boolean>;
+  onSyncPushNow: () => Promise<boolean>;
+  onSyncPullNow: () => Promise<boolean>;
+  onSyncClearRemote: () => Promise<boolean>;
+  onRefreshSyncStatus: () => Promise<void>;
   onExportJson: (includeAnalytics: boolean) => Promise<FocusLayerExportV1 | null>;
   onImportJson: (payload: FocusLayerExportV1) => Promise<boolean>;
   onResetAllSwitchesOff: () => Promise<void>;
@@ -61,7 +75,14 @@ export function BackupSettingsTab({
   settings,
   isFrictionLocked,
   storageBytesEstimate,
+  syncStatus,
+  syncBusy,
   onUpdateIntentionality,
+  onUpdateSyncConfig,
+  onSyncPushNow,
+  onSyncPullNow,
+  onSyncClearRemote,
+  onRefreshSyncStatus,
   onExportJson,
   onImportJson,
   onResetAllSwitchesOff,
@@ -80,6 +101,12 @@ export function BackupSettingsTab({
   }, []);
 
   const [includeAnalytics, setIncludeAnalytics] = useState(false);
+  const [deviceLabelDraft, setDeviceLabelDraft] = useState(
+    settings.syncConfig?.deviceLabel ?? 'This Browser',
+  );
+  useEffect(() => {
+    setDeviceLabelDraft(settings.syncConfig?.deviceLabel ?? 'This Browser');
+  }, [settings.syncConfig?.deviceLabel]);
   const [importPreview, setImportPreview] = useState<FocusLayerExportV1 | null>(
     null,
   );
@@ -195,9 +222,223 @@ export function BackupSettingsTab({
           Backup &amp; Settings
         </h1>
         <p className="text-[13px]" style={{ color: 'var(--fl-text-muted)' }}>
-          Portable local configuration with zero cloud accounts or sync servers.
+          Portable configuration with free native browser sync and zero third-party
+          servers.
         </p>
       </header>
+
+      {/* Card 0: Cross-Device Settings Sync & Cloud Backup */}
+      <section
+        id="sync"
+        data-fl-sync-section="true"
+        aria-labelledby="fl-sync-heading"
+        className="flex flex-col gap-4 rounded-md border p-5"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5">
+            <Cloud
+              className="mt-0.5 h-4 w-4 shrink-0"
+              style={{
+                color: syncStatus?.enabled
+                  ? 'var(--fl-accent)'
+                  : 'var(--fl-text-muted)',
+              }}
+              aria-hidden="true"
+            />
+            <div className="flex flex-col gap-1">
+              <h2 id="fl-sync-heading" className="text-sm font-semibold">
+                Cross-Device Settings Sync &amp; Cloud Backup
+              </h2>
+              <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
+                Uses your browser&apos;s built-in sync profile (Chrome, Edge, or
+                Firefox Sync) with UTF-8 chunking and SHA-256 verification. PIN
+                hashes, site passwords, monitored identities, uploaded images, and
+                analytics logs stay strictly local.
+              </p>
+            </div>
+          </div>
+          <Switch
+            size="md"
+            checked={settings.syncConfig?.enabled === true}
+            aria-label="Enable Cross-Device Browser Sync"
+            onChange={(next) => void onUpdateSyncConfig({ enabled: next })}
+          />
+        </div>
+
+        <div
+          className="grid grid-cols-1 gap-3 rounded-md border p-3.5 text-xs sm:grid-cols-2"
+          style={{
+            backgroundColor: 'var(--fl-surface-low)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span>Auto-sync changes across devices</span>
+            <Switch
+              checked={settings.syncConfig?.autoSync === true}
+              aria-label="Enable Automatic Cross-Device Sync"
+              onChange={(next) => void onUpdateSyncConfig({ autoSync: next })}
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={deviceLabelDraft}
+              maxLength={60}
+              aria-label="Device name for sync"
+              placeholder="Device name (e.g. Work Laptop)"
+              onChange={(e) => setDeviceLabelDraft(e.target.value)}
+              className="h-7 min-w-0 flex-1 rounded border px-2 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const cleaned = deviceLabelDraft.trim();
+                if (!cleaned) return;
+                void onUpdateSyncConfig({ deviceLabel: cleaned });
+              }}
+              className="h-7 shrink-0 cursor-pointer rounded border px-2.5 text-[11px] font-medium"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            >
+              Save
+            </button>
+          </div>
+        </div>
+
+        <div
+          data-fl-sync-status="true"
+          className="grid grid-cols-1 gap-2 rounded-md border p-3 font-mono text-[11px] sm:grid-cols-2"
+          style={{
+            backgroundColor: 'var(--fl-surface-low)',
+            borderColor: 'var(--fl-border)',
+            color: 'var(--fl-text-secondary)',
+          }}
+        >
+          <span>
+            Local sync size:{' '}
+            {syncStatus
+              ? `${Math.max(1, Math.round(syncStatus.localBytesEstimate / 1024))} KB / ${Math.floor(syncStatus.quotaBytes / 1024)} KB`
+              : 'Loading…'}
+          </span>
+          <span>
+            Last sync:{' '}
+            {syncStatus?.lastSyncedAt
+              ? `${syncStatus.lastSyncDirection ?? 'sync'} · ${new Date(syncStatus.lastSyncedAt).toLocaleString()}`
+              : 'Never'}
+          </span>
+          {syncStatus?.remoteMeta ? (
+            <>
+              <span>
+                Cloud backup: {syncStatus.remoteMeta.deviceLabel} (
+                {Math.max(1, Math.round(syncStatus.remoteMeta.byteLength / 1024))}{' '}
+                KB, {syncStatus.remoteMeta.chunkCount} chunks)
+              </span>
+              <span>
+                {syncStatus.remoteMeta.profileCount} profiles ·{' '}
+                {syncStatus.remoteMeta.blocklistCount} blocked ·{' '}
+                {syncStatus.remoteMeta.scheduleCount} schedules
+              </span>
+            </>
+          ) : (
+            <span className="sm:col-span-2" style={{ color: 'var(--fl-text-muted)' }}>
+              {syncStatus && !syncStatus.available
+                ? 'Browser sync storage is unavailable in this environment.'
+                : 'No cloud backup stored in browser sync yet.'}
+            </span>
+          )}
+        </div>
+
+        {syncStatus?.hasRemoteNewer ? (
+          <div
+            data-fl-sync-remote-newer="true"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-[11.5px]"
+            style={{
+              backgroundColor: 'var(--fl-accent-subtle)',
+              borderColor: 'var(--fl-accent-border)',
+              color: 'var(--fl-accent)',
+            }}
+          >
+            <span>
+              A newer cloud backup from{' '}
+              <strong>
+                {syncStatus.remoteMeta?.deviceLabel ?? 'another device'}
+              </strong>{' '}
+              is available to pull.
+            </span>
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={syncBusy || (syncStatus !== null && !syncStatus.available)}
+            onClick={() => void onSyncPushNow()}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--fl-segment-active-bg)',
+              color: 'var(--fl-segment-active-text)',
+            }}
+          >
+            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            Push to Browser Sync
+          </button>
+          <button
+            type="button"
+            disabled={syncBusy || !syncStatus?.remoteMeta}
+            onClick={() => void onSyncPullNow()}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--fl-surface-low)',
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text)',
+            }}
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Pull &amp; Restore
+          </button>
+          <button
+            type="button"
+            disabled={syncBusy}
+            onClick={() => void onRefreshSyncStatus()}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--fl-surface-low)',
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text)',
+            }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Refresh
+          </button>
+          <button
+            type="button"
+            disabled={syncBusy || !syncStatus?.remoteMeta}
+            onClick={() => void onSyncClearRemote()}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            style={{
+              backgroundColor: 'var(--fl-surface-low)',
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-error)',
+            }}
+          >
+            Clear Cloud Copy
+          </button>
+        </div>
+      </section>
 
       {/* Card 1: Intentionality Prompt */}
       <section

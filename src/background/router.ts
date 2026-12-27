@@ -13,6 +13,7 @@ import {
   createDefaultPiiMonitorConfig,
   createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
+  createDefaultSyncConfig,
   createDefaultTamperProtectionConfig,
   createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
@@ -37,6 +38,7 @@ import type { AnalyticsEngine } from './analytics.ts';
 import type { BlocklistEngine } from './blocklistEngine.ts';
 import { createPomodoroEngine, type PomodoroEngine } from './pomodoro.ts';
 import type { PiiMonitor } from './piiMonitor.ts';
+import { createSyncEngine, type SyncEngine } from './syncEngine.ts';
 import type { ThreatMonitor } from './threatMonitor.ts';
 import type { TrackerMonitor } from './trackerMonitor.ts';
 import { sha256Hex } from '../utils/crypto.ts';
@@ -141,6 +143,11 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'START_ZAPPER_MODE',
   'EXPORT_CONFIG',
   'IMPORT_CONFIG',
+  'GET_SYNC_STATUS',
+  'UPDATE_SYNC_CONFIG',
+  'SYNC_PUSH_NOW',
+  'SYNC_PULL_NOW',
+  'SYNC_CLEAR_REMOTE',
 ]);
 
 interface FrictionChallenge {
@@ -181,6 +188,7 @@ export interface BackgroundRouterDeps {
   trackerMonitor?: TrackerMonitor;
   threatMonitor?: ThreatMonitor;
   piiMonitor?: PiiMonitor;
+  syncEngine?: SyncEngine;
   storageArea?: StorageAreaLike;
   now?: () => Date;
   broadcastState?: (effectiveState: EffectiveState) => Promise<void>;
@@ -1367,6 +1375,116 @@ export function registerBackgroundMessageRouter(
       await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: result.data };
+    }),
+
+    GET_SYNC_STATUS: guard('GET_SYNC_STATUS', async () => {
+      const engine =
+        deps.syncEngine ?? createSyncEngine({ store: deps.store, now });
+      return { ok: true, data: await engine.getStatus() };
+    }),
+
+    UPDATE_SYNC_CONFIG: guard('UPDATE_SYNC_CONFIG', async (payload) => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      const prev = settings.syncConfig ?? createDefaultSyncConfig();
+      const next = {
+        enabled: payload.enabled ?? prev.enabled,
+        autoSync: payload.autoSync ?? prev.autoSync,
+        deviceLabel: payload.deviceLabel?.trim() || prev.deviceLabel,
+        lastSyncedAt: prev.lastSyncedAt,
+        lastSyncDirection: prev.lastSyncDirection,
+        lastSyncedChecksum: prev.lastSyncedChecksum ?? null,
+        lastContentHash: prev.lastContentHash ?? null,
+      };
+      const prevAutoActive = prev.enabled && prev.autoSync;
+      const nextAutoActive = next.enabled && next.autoSync;
+      if (
+        ((!prevAutoActive && nextAutoActive) ||
+          (!prev.autoSync && next.autoSync)) &&
+        isSettingsLocked(settings, currentTime.getTime())
+      ) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message:
+            'Unlock Friction Lock before enabling automatic cross-device sync.',
+        };
+      }
+      const updated = await deps.store.saveSettings({
+        ...settings,
+        syncConfig: next,
+        updatedAt: currentTime.toISOString(),
+      });
+      await publishCurrentState();
+      return { ok: true, data: updated };
+    }),
+
+    SYNC_PUSH_NOW: guard('SYNC_PUSH_NOW', async () => {
+      const engine =
+        deps.syncEngine ?? createSyncEngine({ store: deps.store, now });
+      const res = await engine.pushNow(now());
+      if (!res.ok) {
+        return { ok: false, error: 'STORAGE_ERROR', message: res.message };
+      }
+      await publishCurrentState();
+      return {
+        ok: true,
+        data: {
+          meta: res.meta,
+          bytesUsed: res.bytesUsed,
+          chunkCount: res.chunkCount,
+        },
+      };
+    }),
+
+    SYNC_PULL_NOW: guard('SYNC_PULL_NOW', async () => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message:
+            'Unlock Friction Lock before pulling and overwriting local settings from browser sync.',
+        };
+      }
+      const engine =
+        deps.syncEngine ?? createSyncEngine({ store: deps.store, now });
+      const res = await engine.pullNow(currentTime, {
+        runOnAppliedRemote: false,
+      });
+      if (!res.ok) {
+        return { ok: false, error: 'STORAGE_ERROR', message: res.message };
+      }
+      await deps.scheduler.evaluateSchedules(currentTime);
+      await deps.analytics.scheduleMidnightAlarm(currentTime);
+      await deps.trackerMonitor?.refreshConfig();
+      await deps.threatMonitor?.refreshConfig();
+      await deps.piiMonitor?.refreshConfig();
+      await deps.blocklistEngine?.syncRules();
+      await publishCurrentState();
+      return {
+        ok: true,
+        data: { meta: res.meta, importedAt: res.importedAt },
+      };
+    }),
+
+    SYNC_CLEAR_REMOTE: guard('SYNC_CLEAR_REMOTE', async () => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message:
+            'Unlock Friction Lock before clearing your cloud backup from browser sync.',
+        };
+      }
+      const engine =
+        deps.syncEngine ?? createSyncEngine({ store: deps.store, now });
+      await engine.clearRemote();
+      await publishCurrentState();
+      return { ok: true, data: undefined };
     }),
 
     DELETE_PROFILE: guard('DELETE_PROFILE', async ({ profileId }) => {

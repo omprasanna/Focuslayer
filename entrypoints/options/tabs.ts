@@ -80,6 +80,8 @@ export function resolveTabFromHash(rawHash: string): {
       return { tab: 'reports' };
     case 'settings':
     case 'backup':
+    case 'sync':
+    case 'cloud':
       return { tab: 'settings' };
     default:
       return { tab: 'controls' };

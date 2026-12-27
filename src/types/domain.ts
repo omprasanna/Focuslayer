@@ -352,6 +352,53 @@ export const TamperLogSchema = z.object({
 });
 export type TamperLog = z.infer<typeof TamperLogSchema>;
 
+export const SyncConfigSchema = z.object({
+  enabled: z.boolean(),
+  autoSync: z.boolean(),
+  deviceLabel: z.string().min(1).max(60),
+  lastSyncedAt: IsoDateTimeSchema.nullable(),
+  lastSyncDirection: z.enum(['push', 'pull']).nullable(),
+  lastSyncedChecksum: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i, 'Expected 64-character SHA-256 hex digest')
+    .nullable()
+    .optional(),
+  lastContentHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i, 'Expected 64-character SHA-256 hex digest')
+    .nullable()
+    .optional(),
+});
+export type SyncConfig = z.infer<typeof SyncConfigSchema>;
+
+export const SyncRemoteMetaSchema = z.object({
+  schemaVersion: z.literal(1),
+  chunkCount: z.number().int().min(1).max(32),
+  byteLength: z.number().int().positive(),
+  checksum: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i, 'Expected 64-character SHA-256 hex digest'),
+  updatedAt: IsoDateTimeSchema,
+  deviceLabel: z.string().min(1).max(60),
+  profileCount: z.number().int().nonnegative(),
+  blocklistCount: z.number().int().nonnegative(),
+  scheduleCount: z.number().int().nonnegative(),
+});
+export type SyncRemoteMeta = z.infer<typeof SyncRemoteMetaSchema>;
+
+export interface SyncStatusSnapshot {
+  available: boolean;
+  enabled: boolean;
+  autoSync: boolean;
+  deviceLabel: string;
+  lastSyncedAt: string | null;
+  lastSyncDirection: 'push' | 'pull' | null;
+  localBytesEstimate: number;
+  quotaBytes: number;
+  remoteMeta: SyncRemoteMeta | null;
+  hasRemoteNewer: boolean;
+}
+
 export const TRACKER_CATEGORIES = [
   'advertising',
   'analytics',
@@ -644,6 +691,7 @@ export const GlobalSettingsSchema = z.object({
   piiMonitor: PiiMonitorConfigSchema.optional(),
   incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
   tamperProtection: TamperProtectionConfigSchema.optional(),
+  syncConfig: SyncConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -924,6 +972,7 @@ export const EffectiveStateSchema = z.object({
   piiMonitor: PiiMonitorConfigSchema.optional(),
   incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
   tamperProtection: TamperProtectionConfigSchema.optional(),
+  syncConfig: SyncConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
@@ -959,6 +1008,7 @@ export const ExportedSettingsSchema = z.strictObject({
   piiMonitor: PiiMonitorConfigSchema.optional(),
   incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
   tamperProtection: TamperProtectionConfigSchema.optional(),
+  syncConfig: SyncConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
