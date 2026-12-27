@@ -7,6 +7,7 @@ export type OptionsTabId =
   | 'keywords'
   | 'schedules'
   | 'friction'
+  | 'security'
   | 'reports'
   | 'settings';
 
@@ -26,6 +27,7 @@ export const OPTIONS_TABS: readonly OptionsTabDefinition[] = [
   { id: 'keywords', label: 'Keywords, Whitelist & Zapper', hash: 'keywords' },
   { id: 'schedules', label: 'Schedules & Limits', hash: 'schedules' },
   { id: 'friction', label: 'Friction Locks', hash: 'friction' },
+  { id: 'security', label: 'Security Dashboard', hash: 'security' },
   { id: 'reports', label: '12-Week Reports', hash: 'reports' },
   { id: 'settings', label: 'Backup & Settings', hash: 'settings' },
 ];
@@ -59,11 +61,13 @@ export function resolveTabFromHash(rawHash: string): {
     case 'friction':
     case 'locks':
       return { tab: 'friction' };
+    case 'security':
+    case 'safety':
+      return { tab: 'security' };
     case 'reports':
     case 'analytics':
     case 'tracking':
     case 'threats':
-    case 'security':
     case 'email':
     case 'emails':
     case 'pii':

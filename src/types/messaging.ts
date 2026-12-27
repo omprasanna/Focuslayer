@@ -279,6 +279,7 @@ export const RequestPayloadSchemas = {
   TRUST_PII_DOMAIN: z.object({
     domain: z.string().min(1).max(253),
   }),
+  DISMISS_ALL_SECURITY_ALERTS: z.void(),
   UNLOCK_SITE_TEMPORARILY: z.object({
     domain: z.string().min(1),
     pathPrefix: z.string().optional(),
@@ -513,6 +514,7 @@ export interface RequestPayloadMap {
   TRUST_PII_DOMAIN: {
     domain: string;
   };
+  DISMISS_ALL_SECURITY_ALERTS: void;
   UNLOCK_SITE_TEMPORARILY: {
     domain: string;
     pathPrefix?: string;
@@ -612,6 +614,7 @@ export interface RequestResponseMap {
   DISMISS_PII_ALERTS: PiiLeakLog;
   CLEAR_PII_LEAK_LOG: void;
   TRUST_PII_DOMAIN: GlobalSettings;
+  DISMISS_ALL_SECURITY_ALERTS: { dismissedAt: string };
   UNLOCK_SITE_TEMPORARILY: {
     unlock: TempSiteUnlock;
     activeUnlocks: TempSiteUnlock[];

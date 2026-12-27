@@ -2158,4 +2158,52 @@ describe('background message router', () => {
     expect((await sendRequest('CLEAR_PII_LEAK_LOG')).ok).toBe(true);
     expect((await store.getPiiLeakLog()).events).toHaveLength(0);
   });
+
+  it('acknowledges threat, email, and PII alerts together on DISMISS_ALL_SECURITY_ALERTS and rejects content script senders', async () => {
+    let capturedListener:
+      | ((
+          message: unknown,
+          sender: Browser.runtime.MessageSender,
+          sendResponse: (resp: unknown) => void,
+        ) => unknown)
+      | undefined;
+    const addListenerSpy = vi
+      .spyOn(fakeBrowser.runtime.onMessage, 'addListener')
+      .mockImplementation((fn) => {
+        capturedListener = fn as typeof capturedListener;
+      });
+    mountRouter();
+    addListenerSpy.mockRestore();
+
+    const forbidden = await new Promise<{ ok: boolean; error?: string }>(
+      (resolve) => {
+        capturedListener?.(
+          { kind: 'FL_REQUEST', type: 'DISMISS_ALL_SECURITY_ALERTS' },
+          { tab: { id: 9, url: 'https://example.com/' } as Browser.tabs.Tab },
+          (r) => resolve(r as { ok: boolean; error?: string }),
+        );
+      },
+    );
+    expect(forbidden.ok).toBe(false);
+    expect(forbidden.error).toBe('FORBIDDEN_SENDER');
+
+    unsub?.();
+    unsub = null;
+    mountRouter();
+
+    const res = await sendRequest('DISMISS_ALL_SECURITY_ALERTS');
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.dismissedAt).toBe(fixedNow.toISOString());
+    }
+    expect((await store.getThreatLog()).lastAcknowledgedAt).toBe(
+      fixedNow.toISOString(),
+    );
+    expect((await store.getEmailAlertLog()).lastAcknowledgedAt).toBe(
+      fixedNow.toISOString(),
+    );
+    expect((await store.getPiiLeakLog()).lastAcknowledgedAt).toBe(
+      fixedNow.toISOString(),
+    );
+  });
 });

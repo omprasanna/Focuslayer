@@ -1524,4 +1524,142 @@ describe('OptionsApp', () => {
       (await store.getSettings()).piiMonitor?.trustedDomains,
     ).not.toContain('untrusted.example');
   });
+
+  it('renders Security Dashboard at #security with posture, KPIs, 6 shields, unified timeline, filters, quick toggle, and dismiss all alerts', async () => {
+    await store.recordDomainUsage('dropbox.com', 90, true, fixedNow);
+    await store.recordTrackerEventsBatch(
+      [
+        {
+          siteDomain: 'news.example',
+          totalDetections: 3,
+          blockedDetections: 1,
+          trackingParamsDetected: 1,
+          byCategory: {
+            advertising: 2,
+            analytics: 1,
+            social: 0,
+            session_replay: 0,
+            fingerprinting: 0,
+          },
+          trackerDomains: ['doubleclick.net'],
+        },
+      ],
+      fixedNow,
+    );
+    await store.recordThreatEventsBatch(
+      [
+        {
+          id: 'sd-t1',
+          timestamp: '2026-12-20T09:00:00.000Z',
+          dateKey: '2026-12-20',
+          domain: 'phish.example',
+          sanitizedUrl: 'https://phish.example/',
+          category: 'phishing',
+          severity: 'high',
+          rule: 'catalog_domain',
+          label: 'Phishing site blocked',
+          source: 'navigation',
+          action: 'blocked',
+        },
+      ],
+      fixedNow,
+    );
+    await store.recordEmailAlert(
+      {
+        id: 'sd-e1',
+        fingerprint: 'em_sd_1',
+        timestamp: '2026-12-20T09:30:00.000Z',
+        dateKey: '2026-12-20',
+        provider: 'gmail',
+        senderDomain: 'spoof.example',
+        senderMasked: 'a***@spoof.example',
+        subjectPreview: 'Urgent password reset',
+        riskLevel: 'medium',
+        score: 45,
+        reasons: ['Spoofed display name'],
+        suspiciousLinkCount: 1,
+        dangerousAttachmentCount: 0,
+      },
+      fixedNow,
+    );
+    await store.recordPiiLeak(
+      {
+        id: 'sd-p1',
+        fingerprint: 'pii_sd_1',
+        timestamp: '2026-12-20T10:00:00.000Z',
+        dateKey: '2026-12-20',
+        domain: 'form.example',
+        leakType: 'credit_card',
+        severity: 'high',
+        source: 'clipboard_paste',
+        label: 'Payment card pasted',
+        redactedPreview: '****-****-****-4242',
+      },
+      fixedNow,
+    );
+
+    await renderOptions('#security');
+
+    expect(container.querySelector('nav')?.textContent).toContain(
+      'Security Dashboard',
+    );
+    expect(container.querySelector('h1')?.textContent).toContain(
+      'Security Dashboard',
+    );
+    expect(
+      container.querySelector('[data-fl-security-posture="true"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-fl-security-kpi="threats"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-security-kpi="trackers"]')?.textContent,
+    ).toContain('3');
+    expect(
+      container.querySelector('[data-fl-security-kpi="emails"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-security-kpi="pii"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelectorAll('[data-fl-shield-card]').length,
+    ).toBe(6);
+
+    const timelineItems = () =>
+      container.querySelectorAll('[data-fl-timeline-kind]');
+    expect(timelineItems().length).toBe(3);
+
+    await clickEl(findButton('Emails'));
+    expect(timelineItems().length).toBe(1);
+    expect(timelineItems()[0]?.getAttribute('data-fl-timeline-kind')).toBe(
+      'email',
+    );
+
+    await clickEl(findButton('All'));
+    expect(timelineItems().length).toBe(3);
+
+    await clickEl(
+      container.querySelector(
+        'button[aria-label="Toggle Tracking Shield"]',
+      ) as HTMLButtonElement,
+    );
+    expect((await store.getSettings()).trackingMonitor?.enabled).toBe(false);
+
+    await clickEl(findButton('Dismiss all alerts (3)'));
+    expect((await store.getThreatLog()).lastAcknowledgedAt).not.toBeNull();
+    expect((await store.getEmailAlertLog()).lastAcknowledgedAt).not.toBeNull();
+    expect((await store.getPiiLeakLog()).lastAcknowledgedAt).not.toBeNull();
+
+    // Deep-link Configure button navigates to Reports and exposes all 4 anchor IDs
+    const threatCard = container.querySelector('[data-fl-shield-card="threats"]');
+    const configureBtn = Array.from(
+      threatCard?.querySelectorAll('button') ?? [],
+    ).find((b) => b.textContent?.includes('Configure'));
+    expect(configureBtn).toBeDefined();
+    await clickEl(configureBtn!);
+    expect(container.querySelector('#tracking')).not.toBeNull();
+    expect(container.querySelector('#threats')).not.toBeNull();
+    expect(container.querySelector('#email')).not.toBeNull();
+    expect(container.querySelector('#pii')).not.toBeNull();
+  });
 });

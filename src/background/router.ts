@@ -123,6 +123,7 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'DISMISS_PII_ALERTS',
   'CLEAR_PII_LEAK_LOG',
   'TRUST_PII_DOMAIN',
+  'DISMISS_ALL_SECURITY_ALERTS',
   'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
@@ -3060,6 +3061,20 @@ export function registerBackgroundMessageRouter(
       await publishCurrentState();
       return { ok: true, data: updated };
     }),
+
+    DISMISS_ALL_SECURITY_ALERTS: guard(
+      'DISMISS_ALL_SECURITY_ALERTS',
+      async () => {
+        const currentTime = now();
+        await Promise.all([
+          deps.store.acknowledgeThreatAlerts(currentTime),
+          deps.store.acknowledgeEmailAlerts(currentTime),
+          deps.store.acknowledgePiiAlerts(currentTime),
+        ]);
+        await publishCurrentState();
+        return { ok: true, data: { dismissedAt: currentTime.toISOString() } };
+      },
+    ),
 
     CLEAR_PII_LEAK_LOG: guard('CLEAR_PII_LEAK_LOG', async () => {
       await deps.store.clearPiiLeakLog();

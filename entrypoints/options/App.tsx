@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Lock,
   Settings,
+  Shield,
   ShieldBan,
   SlidersHorizontal,
   X,
@@ -78,6 +79,7 @@ import { ProfilesTab } from './components/ProfilesTab.tsx';
 import { ReportsTab } from './components/ReportsTab.tsx';
 import { RulesZapperTab } from './components/RulesZapperTab.tsx';
 import { SchedulesLimitsTab } from './components/SchedulesLimitsTab.tsx';
+import { SecurityDashboardTab } from './components/SecurityDashboardTab.tsx';
 import {
   OPTIONS_TABS,
   PLATFORM_DISPLAY_NAMES,
@@ -131,6 +133,8 @@ function getTabIcon(id: OptionsTabId) {
       return Clock;
     case 'friction':
       return Lock;
+    case 'security':
+      return Shield;
     case 'reports':
       return BarChart3;
     case 'settings':
@@ -159,6 +163,13 @@ export function OptionsApp({
   );
 
   const [activeTab, setActiveTab] = useState<OptionsTabId>(initialRoute.tab);
+  const [pendingScrollId, setPendingScrollId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const clean = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+    return ['tracking', 'threats', 'email', 'pii'].includes(clean)
+      ? clean
+      : null;
+  });
   const [rulesSubSection, setRulesSubSection] = useState<RulesSubSection>(
     initialRoute.subSection ?? 'all',
   );
@@ -345,10 +356,14 @@ export function OptionsApp({
     browser.storage.onChanged.addListener(handleStorageChanged);
 
     const handleHashChange = () => {
-      const resolved = resolveTabFromHash(window.location.hash);
+      const clean = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+      const resolved = resolveTabFromHash(clean);
       setActiveTab(resolved.tab);
       if (resolved.subSection) {
         setRulesSubSection(resolved.subSection);
+      }
+      if (['tracking', 'threats', 'email', 'pii'].includes(clean)) {
+        setPendingScrollId(clean);
       }
     };
     window.addEventListener('hashchange', handleHashChange);
@@ -371,6 +386,36 @@ export function OptionsApp({
       window.history.replaceState(null, '', `#${def.hash}`);
     }
   };
+
+  const navigateToHash = (rawHash: string) => {
+    const clean = rawHash.replace(/^#/, '').trim().toLowerCase();
+    const resolved = resolveTabFromHash(clean);
+    setActiveTab(resolved.tab);
+    if (resolved.subSection) {
+      setRulesSubSection(resolved.subSection);
+    } else if (resolved.tab === 'keywords') {
+      setRulesSubSection('all');
+    }
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', `#${clean}`);
+    }
+    if (['tracking', 'threats', 'email', 'pii'].includes(clean)) {
+      setPendingScrollId(clean);
+    } else {
+      setPendingScrollId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (loading || !pendingScrollId || typeof document === 'undefined') return;
+    const el = document.getElementById(pendingScrollId);
+    if (el) {
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      setPendingScrollId(null);
+    }
+  }, [loading, activeTab, pendingScrollId]);
 
   const openFrictionGate = useCallback(
     (opts: {
@@ -896,7 +941,11 @@ export function OptionsApp({
   };
 
   useEffect(() => {
-    if (activeTab !== 'blocklist' && !settings?.adultContent?.blockIncognito) {
+    if (
+      activeTab !== 'blocklist' &&
+      activeTab !== 'security' &&
+      !settings?.adultContent?.blockIncognito
+    ) {
       return;
     }
     let cancelled = false;
@@ -1409,6 +1458,34 @@ export function OptionsApp({
     return true;
   };
 
+  const handleDismissAllSecurityAlerts = async (): Promise<boolean> => {
+    const res = await sendRequest('DISMISS_ALL_SECURITY_ALERTS');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'All security alerts marked as read.',
+    });
+    return true;
+  };
+
+  const handleResumeFromDashboard = async (): Promise<boolean> => {
+    const res = await sendRequest('SET_PAUSED', { paused: false });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'FocusLayer protection resumed.',
+    });
+    return true;
+  };
+
   const handleExportJson = async (
     includeAnalytics: boolean,
   ): Promise<FocusLayerExportV1 | null> => {
@@ -1870,6 +1947,26 @@ export function OptionsApp({
                   initialView: opts?.initialView,
                 })
               }
+            />
+          ) : activeTab === 'security' ? (
+            <SecurityDashboardTab
+              settings={settings}
+              trackerLog={trackerLog}
+              threatLog={threatLog}
+              emailAlertLog={emailAlertLog}
+              piiLeakLog={piiLeakLog}
+              webUsage={webUsage}
+              incognitoAllowed={incognitoAllowed}
+              now={now}
+              onNavigateHash={navigateToHash}
+              onResumeProtection={handleResumeFromDashboard}
+              onDismissAllAlerts={handleDismissAllSecurityAlerts}
+              onOpenExtensionSettings={handleOpenExtensionSettings}
+              onUpdateThreatProtectionConfig={handleUpdateThreatProtectionConfig}
+              onUpdatePiiMonitorConfig={handleUpdatePiiMonitorConfig}
+              onUpdateEmailMonitorConfig={handleUpdateEmailMonitorConfig}
+              onUpdateTrackingMonitorConfig={handleUpdateTrackingMonitorConfig}
+              onUpdateAdultContentConfig={handleUpdateAdultContentConfig}
             />
           ) : activeTab === 'reports' ? (
             <ReportsTab

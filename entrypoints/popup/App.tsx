@@ -13,6 +13,7 @@ import {
   Play,
   RotateCcw,
   Settings,
+  Shield,
   ShieldAlert,
   ShieldBan,
   ShieldCheck,
@@ -2160,6 +2161,69 @@ export function PopupApp({
               </button>
             </div>
           ) : null}
+
+          {/* Security Dashboard summary */}
+          {(() => {
+            const totalSecurityAlerts =
+              unreadThreatAlerts + unreadEmailAlerts + unreadPiiAlerts;
+            const threatsOff = effectiveState?.threatProtection?.enabled === false;
+            const piiOff = effectiveState?.piiMonitor?.enabled === false;
+            const emailOff = effectiveState?.emailMonitor?.enabled === false;
+            const isPaused = effectiveState?.isPaused === true;
+            const securityLabel = isPaused
+              ? 'Paused'
+              : totalSecurityAlerts > 0
+                ? `${totalSecurityAlerts} alert${totalSecurityAlerts === 1 ? '' : 's'}`
+                : threatsOff
+                  ? 'At Risk'
+                  : piiOff || emailOff
+                    ? 'Attention'
+                    : 'Protected';
+            const securityColor = isPaused
+              ? 'var(--fl-text-muted)'
+              : totalSecurityAlerts > 0
+                ? 'var(--fl-warning)'
+                : threatsOff
+                  ? 'var(--fl-danger)'
+                  : piiOff || emailOff
+                    ? 'var(--fl-warning)'
+                    : 'var(--fl-accent)';
+            return (
+              <div
+                className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+                style={{ borderColor: 'var(--fl-border)' }}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Shield
+                    className="h-3.5 w-3.5 shrink-0"
+                    style={{ color: securityColor }}
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="truncate text-[11.5px]"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    Security:{' '}
+                    <span
+                      className="tabular-nums"
+                      style={{ color: 'var(--fl-text)' }}
+                    >
+                      {securityLabel}
+                    </span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Open Security Dashboard"
+                  onClick={() => void openOptions('security')}
+                  className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  Dashboard
+                </button>
+              </div>
+            );
+          })()}
 
           {/* Threats (when protection enabled) */}
           {effectiveState?.threatProtection?.enabled !== false ? (

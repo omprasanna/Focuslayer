@@ -1257,6 +1257,7 @@ export function ReportsTab({
 
       {/* Online Tracking Monitoring */}
       <section
+        id="tracking"
         aria-label="Online Tracking Monitoring"
         data-fl-tracking-section="true"
         className="flex flex-col gap-4 rounded-lg border p-5"
@@ -1497,6 +1498,7 @@ export function ReportsTab({
 
       {/* Blocked Threat Monitoring */}
       <section
+        id="threats"
         aria-label="Blocked Threat Monitoring"
         data-fl-threat-section="true"
         className="flex flex-col gap-4 rounded-lg border p-5"
@@ -1802,6 +1804,7 @@ export function ReportsTab({
 
       {/* Suspicious Email Monitoring */}
       <section
+        id="email"
         aria-label="Suspicious Email Monitoring"
         data-fl-email-section="true"
         className="flex flex-col gap-4 rounded-lg border p-5"
