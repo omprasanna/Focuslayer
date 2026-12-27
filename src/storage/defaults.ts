@@ -15,6 +15,8 @@ import {
   type PiiLeakLog,
   type PiiMonitorConfig,
   type PlatformId,
+  type TamperLog,
+  type TamperProtectionConfig,
   type PlatformRulesMap,
   type PomodoroConfig,
   type PomodoroRuntimeState,
@@ -355,6 +357,22 @@ export function createDefaultIncognitoBlockingConfig(): IncognitoBlockingConfig 
   };
 }
 
+export function createDefaultTamperProtectionConfig(): TamperProtectionConfig {
+  return {
+    enabled: false,
+    blockExtensionsPage: true,
+    blockDeveloperToolsPages: false,
+    onlyWhileLockedOrScheduled: true,
+    logTamperAttempts: true,
+  };
+}
+
+export function createDefaultTamperLog(): TamperLog {
+  return {
+    events: [],
+  };
+}
+
 export function createDefaultTrackingMonitorConfig(): TrackingMonitorConfig {
   return {
     enabled: true,
@@ -489,6 +507,7 @@ export function createDefaultGlobalSettings(
     emailMonitor: createDefaultEmailMonitorConfig(),
     piiMonitor: createDefaultPiiMonitorConfig(),
     incognitoBlocking: createDefaultIncognitoBlockingConfig(),
+    tamperProtection: createDefaultTamperProtectionConfig(),
     pomodoro: createDefaultPomodoroConfig(),
     trackBrowserWideUsage: true,
     updatedAt: timestamp,
@@ -573,5 +592,6 @@ export function createDefaultStorageState(
     [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
     [STORAGE_KEYS.EMAIL_ALERT_LOG]: createDefaultEmailAlertLog(),
     [STORAGE_KEYS.PII_LEAK_LOG]: createDefaultPiiLeakLog(),
+    [STORAGE_KEYS.TAMPER_LOG]: createDefaultTamperLog(),
   };
 }

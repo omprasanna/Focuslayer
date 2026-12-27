@@ -33,6 +33,8 @@ import {
   PomodoroRuntimeStateSchema,
   STORAGE_KEYS,
   SiteAccessConfigSchema,
+  TamperLogSchema,
+  TamperProtectionConfigSchema,
   TempSiteUnlockSchema,
   ThreatLogSchema,
   ThreatProtectionConfigSchema,
@@ -67,6 +69,8 @@ import {
   type PlatformId,
   type StorageKey,
   type StorageSchemaMap,
+  type TamperAttemptEvent,
+  type TamperLog,
   type ThreatEvent,
   type ThreatLog,
   type TrackerCategoryCounts,
@@ -94,6 +98,8 @@ import {
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
   createDefaultStorageState,
+  createDefaultTamperLog,
+  createDefaultTamperProtectionConfig,
   createDefaultThreatLog,
   createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
@@ -297,6 +303,21 @@ function prunePiiLeakLog(
   return {
     events,
     lastAcknowledgedAt: log.lastAcknowledgedAt,
+  };
+}
+
+const MAX_TAMPER_EVENTS = 100;
+
+function pruneTamperLog(
+  log: TamperLog,
+  now: Date = new Date(),
+  retentionDays: number = ANALYTICS_RETENTION_DAYS,
+): TamperLog {
+  const cutoffKey = getCutoffDateKey(now, retentionDays);
+  return {
+    events: log.events
+      .filter((event) => event.dateKey >= cutoffKey)
+      .slice(0, MAX_TAMPER_EVENTS),
   };
 }
 
@@ -505,6 +526,9 @@ export function migrateRawStorage(
       const parsedIncognitoBlocking = IncognitoBlockingConfigSchema.safeParse(
         legacy['incognitoBlocking'],
       );
+      const parsedTamperProtection = TamperProtectionConfigSchema.safeParse(
+        legacy['tamperProtection'],
+      );
       const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
@@ -550,6 +574,9 @@ export function migrateRawStorage(
         incognitoBlocking: parsedIncognitoBlocking.success
           ? parsedIncognitoBlocking.data
           : createDefaultIncognitoBlockingConfig(),
+        tamperProtection: parsedTamperProtection.success
+          ? parsedTamperProtection.data
+          : createDefaultTamperProtectionConfig(),
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
@@ -801,6 +828,19 @@ export function migrateRawStorage(
     didMigrate = true;
   }
 
+  // Tamper Protection Log (prune >84 days, cap 100)
+  const tamperLogNorm = normalizeRecord(
+    raw[STORAGE_KEYS.TAMPER_LOG],
+    TamperLogSchema,
+    defaults[STORAGE_KEYS.TAMPER_LOG],
+  );
+  if (tamperLogNorm.usedFallback) didMigrate = true;
+
+  const prunedTamperLog = pruneTamperLog(tamperLogNorm.value, now);
+  if (prunedTamperLog.events.length !== tamperLogNorm.value.events.length) {
+    didMigrate = true;
+  }
+
   let migrated: StorageSchemaMap = {
     [STORAGE_KEYS.SETTINGS]: settings,
     [STORAGE_KEYS.PROFILES]: profiles,
@@ -817,6 +857,7 @@ export function migrateRawStorage(
     [STORAGE_KEYS.THREAT_LOG]: prunedThreatLog,
     [STORAGE_KEYS.EMAIL_ALERT_LOG]: prunedEmailAlertLog,
     [STORAGE_KEYS.PII_LEAK_LOG]: prunedPiiLeakLog,
+    [STORAGE_KEYS.TAMPER_LOG]: prunedTamperLog,
   };
 
   for (const step of MIGRATIONS) {
@@ -1743,6 +1784,37 @@ export function createStorageStore(
     return pruned;
   }
 
+  // --- Tamper Protection Log (84-day rolling window, newest-first, max 100) ---
+
+  async function getTamperLog(): Promise<TamperLog> {
+    return readValidatedKey(
+      STORAGE_KEYS.TAMPER_LOG,
+      TamperLogSchema,
+      createDefaultTamperLog(),
+    );
+  }
+
+  async function recordTamperAttempt(
+    event: TamperAttemptEvent,
+    now: Date = new Date(),
+  ): Promise<TamperLog> {
+    const current = await getTamperLog();
+    const next = pruneTamperLog({ events: [event, ...current.events] }, now);
+    await writeKey(STORAGE_KEYS.TAMPER_LOG, next);
+    return next;
+  }
+
+  async function pruneExpiredTamperLog(
+    now: Date = new Date(),
+  ): Promise<TamperLog> {
+    const current = await getTamperLog();
+    const pruned = pruneTamperLog(current, now);
+    if (pruned.events.length !== current.events.length) {
+      await writeKey(STORAGE_KEYS.TAMPER_LOG, pruned);
+    }
+    return pruned;
+  }
+
   // --- Effective State Resolver ---
 
   async function getEffectiveState(options?: {
@@ -1912,6 +1984,8 @@ export function createStorageStore(
       piiMonitor: settings.piiMonitor ?? createDefaultPiiMonitorConfig(),
       incognitoBlocking:
         settings.incognitoBlocking ?? createDefaultIncognitoBlockingConfig(),
+      tamperProtection:
+        settings.tamperProtection ?? createDefaultTamperProtectionConfig(),
       pomodoroConfig,
       pomodoro,
       trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
@@ -2040,6 +2114,9 @@ export function createStorageStore(
           incognitoBlocking:
             settingsWithoutLock.incognitoBlocking ??
             createDefaultIncognitoBlockingConfig(),
+          tamperProtection:
+            settingsWithoutLock.tamperProtection ??
+            createDefaultTamperProtectionConfig(),
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
           trackBrowserWideUsage:
@@ -2061,6 +2138,7 @@ export function createStorageStore(
               threatLog: await getThreatLog(),
               emailAlertLog: await getEmailAlertLog(),
               piiLeakLog: await getPiiLeakLog(),
+              tamperLog: await getTamperLog(),
             }
           : {}),
       },
@@ -2162,6 +2240,9 @@ export function createStorageStore(
         incognitoBlocking:
           data.settings.incognitoBlocking ??
           createDefaultIncognitoBlockingConfig(),
+        tamperProtection:
+          data.settings.tamperProtection ??
+          createDefaultTamperProtectionConfig(),
         pomodoro: sanitizedPomodoro,
         trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,
@@ -2226,6 +2307,13 @@ export function createStorageStore(
       if (data.piiLeakLog !== undefined) {
         updates[STORAGE_KEYS.PII_LEAK_LOG] = prunePiiLeakLog(
           data.piiLeakLog,
+          now,
+        );
+      }
+
+      if (data.tamperLog !== undefined) {
+        updates[STORAGE_KEYS.TAMPER_LOG] = pruneTamperLog(
+          data.tamperLog,
           now,
         );
       }
@@ -2308,16 +2396,28 @@ export function createStorageStore(
     clearPiiLeakLog: exclusive(async (): Promise<void> => {
       await writeKey(STORAGE_KEYS.PII_LEAK_LOG, createDefaultPiiLeakLog());
     }),
-    clearAnalytics: exclusive(async (): Promise<void> => {
-      await storageArea.set({
-        [STORAGE_KEYS.ANALYTICS]: {},
-        [STORAGE_KEYS.WEB_USAGE]: {},
-        [STORAGE_KEYS.TRACKER_LOG]: {},
-        [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
-        [STORAGE_KEYS.EMAIL_ALERT_LOG]: createDefaultEmailAlertLog(),
-        [STORAGE_KEYS.PII_LEAK_LOG]: createDefaultPiiLeakLog(),
-      });
+    getTamperLog,
+    recordTamperAttempt: exclusive(recordTamperAttempt),
+    pruneExpiredTamperLog: exclusive(pruneExpiredTamperLog),
+    clearTamperLog: exclusive(async (): Promise<void> => {
+      await writeKey(STORAGE_KEYS.TAMPER_LOG, createDefaultTamperLog());
     }),
+    clearAnalytics: exclusive(
+      async (options?: { includeTamperLog?: boolean }): Promise<void> => {
+        const updates: Record<string, unknown> = {
+          [STORAGE_KEYS.ANALYTICS]: {},
+          [STORAGE_KEYS.WEB_USAGE]: {},
+          [STORAGE_KEYS.TRACKER_LOG]: {},
+          [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
+          [STORAGE_KEYS.EMAIL_ALERT_LOG]: createDefaultEmailAlertLog(),
+          [STORAGE_KEYS.PII_LEAK_LOG]: createDefaultPiiLeakLog(),
+        };
+        if (options?.includeTamperLog !== false) {
+          updates[STORAGE_KEYS.TAMPER_LOG] = createDefaultTamperLog();
+        }
+        await storageArea.set(updates);
+      },
+    ),
     getEffectiveState,
     exportConfig,
     importConfig,

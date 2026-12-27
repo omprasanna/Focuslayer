@@ -1030,6 +1030,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}) {
     await store.pruneExpiredThreatLog(now);
     await store.pruneExpiredEmailAlertLog(now);
     await store.pruneExpiredPiiLeakLog(now);
+    await store.pruneExpiredTamperLog(now);
     const nextAlarmMs = await scheduleMidnightAlarm(now);
 
     return {

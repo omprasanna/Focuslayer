@@ -62,6 +62,8 @@ export function resolveTabFromHash(rawHash: string): {
     case 'locks':
     case 'incognito':
     case 'private':
+    case 'tamper':
+    case 'uninstall':
       return { tab: 'friction' };
     case 'security':
     case 'safety':

@@ -326,6 +326,32 @@ export type IncognitoBlockingConfig = z.infer<
   typeof IncognitoBlockingConfigSchema
 >;
 
+export const TamperProtectionConfigSchema = z.object({
+  enabled: z.boolean(),
+  blockExtensionsPage: z.boolean(),
+  blockDeveloperToolsPages: z.boolean(),
+  onlyWhileLockedOrScheduled: z.boolean(),
+  logTamperAttempts: z.boolean(),
+});
+export type TamperProtectionConfig = z.infer<
+  typeof TamperProtectionConfigSchema
+>;
+
+export const TamperAttemptEventSchema = z.object({
+  id: z.string().min(1),
+  timestamp: IsoDateTimeSchema,
+  dateKey: IsoDateSchema,
+  category: z.enum(['extensions_page', 'browser_settings']),
+  targetLabel: z.string().min(1).max(120),
+  sanitizedUrl: z.string().min(1).max(200),
+});
+export type TamperAttemptEvent = z.infer<typeof TamperAttemptEventSchema>;
+
+export const TamperLogSchema = z.object({
+  events: z.array(TamperAttemptEventSchema).max(100),
+});
+export type TamperLog = z.infer<typeof TamperLogSchema>;
+
 export const TRACKER_CATEGORIES = [
   'advertising',
   'analytics',
@@ -617,6 +643,7 @@ export const GlobalSettingsSchema = z.object({
   emailMonitor: EmailMonitorConfigSchema.optional(),
   piiMonitor: PiiMonitorConfigSchema.optional(),
   incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
+  tamperProtection: TamperProtectionConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -896,6 +923,7 @@ export const EffectiveStateSchema = z.object({
   emailMonitor: EmailMonitorConfigSchema.optional(),
   piiMonitor: PiiMonitorConfigSchema.optional(),
   incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
+  tamperProtection: TamperProtectionConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
@@ -930,6 +958,7 @@ export const ExportedSettingsSchema = z.strictObject({
   emailMonitor: EmailMonitorConfigSchema.optional(),
   piiMonitor: PiiMonitorConfigSchema.optional(),
   incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
+  tamperProtection: TamperProtectionConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -967,6 +996,7 @@ export const FocusLayerExportV1Schema = z
       threatLog: ThreatLogSchema.optional(),
       emailAlertLog: EmailAlertLogSchema.optional(),
       piiLeakLog: PiiLeakLogSchema.optional(),
+      tamperLog: TamperLogSchema.optional(),
     }),
   })
   .superRefine((envelope, ctx) => {

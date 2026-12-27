@@ -17,19 +17,28 @@ import {
   Timer,
   Type,
 } from 'lucide-react';
+import { browser } from 'wxt/browser';
 import { Switch } from '../../../src/components/Switch.tsx';
 import type {
   GlobalSettings,
   IncognitoBlockingConfig,
   IncognitoBlockingMode,
+  TamperLog,
+  TamperProtectionConfig,
 } from '../../../src/types/index.ts';
 import { sha256Hex } from '../../../src/utils/crypto.ts';
+import {
+  generateUninstallLockPolicy,
+  type PolicyTargetBrowser,
+} from '../../../src/utils/tamperProtection.ts';
 
 export interface FrictionLocksTabProps {
   settings: GlobalSettings;
   isFrictionLocked: boolean;
   incognitoBlocking: IncognitoBlockingConfig;
   incognitoAllowed: boolean;
+  tamperProtection: TamperProtectionConfig;
+  tamperLog: TamperLog;
   now: () => Date;
   onUpdateFrictionLock: (config: {
     pinHash?: string | null;
@@ -39,6 +48,10 @@ export interface FrictionLocksTabProps {
   onUpdateIncognitoBlockingConfig: (
     patch: Partial<IncognitoBlockingConfig>,
   ) => Promise<boolean>;
+  onUpdateTamperProtectionConfig: (
+    patch: Partial<TamperProtectionConfig>,
+  ) => Promise<boolean>;
+  onClearTamperLog: () => Promise<boolean>;
   onOpenExtensionSettings: () => Promise<void>;
   onLockNow: () => Promise<boolean>;
   onOpenUnlockModal: (opts?: {
@@ -46,6 +59,13 @@ export interface FrictionLocksTabProps {
     initialView?: 'default' | 'pin_recovery';
   }) => void;
 }
+
+const POLICY_TARGETS: ReadonlyArray<{ id: PolicyTargetBrowser; label: string }> = [
+  { id: 'chrome_win', label: 'Chrome (Windows)' },
+  { id: 'edge_win', label: 'Edge (Windows)' },
+  { id: 'firefox', label: 'Firefox' },
+  { id: 'chrome_mac', label: 'Chrome (macOS)' },
+];
 
 const INCOGNITO_MODES: ReadonlyArray<{
   id: IncognitoBlockingMode;
@@ -86,9 +106,13 @@ export function FrictionLocksTab({
   isFrictionLocked,
   incognitoBlocking,
   incognitoAllowed,
+  tamperProtection,
+  tamperLog,
   now,
   onUpdateFrictionLock,
   onUpdateIncognitoBlockingConfig,
+  onUpdateTamperProtectionConfig,
+  onClearTamperLog,
   onOpenExtensionSettings,
   onLockNow,
   onOpenUnlockModal,
@@ -112,6 +136,9 @@ export function FrictionLocksTab({
   const [pinSaving, setPinSaving] = useState(false);
   const [previewInput, setPreviewInput] = useState('');
   const [previewPasteNotice, setPreviewPasteNotice] = useState<string | null>(null);
+  const [policyTarget, setPolicyTarget] =
+    useState<PolicyTargetBrowser>('chrome_win');
+  const [policyCopied, setPolicyCopied] = useState(false);
   const nowRef = useRef(now);
   nowRef.current = now;
   const [nowMs, setNowMs] = useState(() => nowRef.current().getTime());
@@ -740,6 +767,307 @@ export function FrictionLocksTab({
                 />
               </div>
             </div>
+          </section>
+
+          {/* Card 5: Uninstall Prevention & Tamper Protection */}
+          <section
+            id="tamper"
+            data-fl-tamper-section="true"
+            aria-label="Uninstall Prevention & Tamper Protection"
+            className="flex flex-col gap-4 rounded-lg border p-5"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-2.5">
+                <Lock
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  style={{
+                    color: tamperProtection.enabled
+                      ? 'var(--fl-accent)'
+                      : 'var(--fl-text-muted)',
+                  }}
+                  aria-hidden="true"
+                />
+                <div>
+                  <h2 className="text-sm font-semibold">
+                    Uninstall Prevention &amp; Tamper Protection
+                  </h2>
+                  <p
+                    className="mt-0.5 text-[11.5px] leading-snug"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    Guards browser extension/settings pages during active locks
+                    or schedules, logs tamper attempts locally, and generates
+                    offline OS/Enterprise uninstall-lock policies.
+                  </p>
+                </div>
+              </div>
+              <Switch
+                checked={tamperProtection.enabled}
+                aria-label="Enable Uninstall Prevention & Tamper Protection"
+                onChange={(next) =>
+                  void onUpdateTamperProtectionConfig({ enabled: next })
+                }
+              />
+            </div>
+
+            {tamperProtection.enabled &&
+            tamperProtection.onlyWhileLockedOrScheduled &&
+            !hasAnyLock ? (
+              <div
+                className="flex items-center gap-2 rounded-md border px-3 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: 'var(--fl-warning-subtle)',
+                  borderColor: 'var(--fl-warning-border)',
+                  color: 'var(--fl-warning)',
+                }}
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  No Friction Lock is configured above. Set a PIN, cool-down, or
+                  phrase lock (or disable &ldquo;only while locked or
+                  scheduled&rdquo;) so the guard arms when you expect.
+                </span>
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span>Guard Extensions / Add-ons page</span>
+                <Switch
+                  checked={tamperProtection.blockExtensionsPage}
+                  aria-label="Guard browser extensions page"
+                  onChange={(next) =>
+                    void onUpdateTamperProtectionConfig({
+                      blockExtensionsPage: next,
+                    })
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Guard Browser Flags &amp; Reset pages</span>
+                <Switch
+                  checked={tamperProtection.blockDeveloperToolsPages}
+                  aria-label="Guard browser flags and reset pages"
+                  onChange={(next) =>
+                    void onUpdateTamperProtectionConfig({
+                      blockDeveloperToolsPages: next,
+                    })
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  Only enforce while Friction Lock or Focus Schedule is active
+                </span>
+                <Switch
+                  checked={tamperProtection.onlyWhileLockedOrScheduled}
+                  aria-label="Only enforce tamper guard while locked or scheduled"
+                  onChange={(next) =>
+                    void onUpdateTamperProtectionConfig({
+                      onlyWhileLockedOrScheduled: next,
+                    })
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Log blocked tamper attempts locally</span>
+                <Switch
+                  checked={tamperProtection.logTamperAttempts}
+                  aria-label="Log blocked tamper attempts locally"
+                  onChange={(next) =>
+                    void onUpdateTamperProtectionConfig({
+                      logTamperAttempts: next,
+                    })
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Tamper Attempt Log */}
+            <div
+              className="flex flex-col gap-2 border-t pt-3 text-xs"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">
+                  Recent Tamper Attempts ({tamperLog.events.length})
+                </span>
+                <button
+                  type="button"
+                  disabled={tamperLog.events.length === 0}
+                  onClick={() => void onClearTamperLog()}
+                  className="h-6 cursor-pointer rounded border px-2 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                    color: 'var(--fl-text-secondary)',
+                  }}
+                >
+                  Clear Log
+                </button>
+              </div>
+              {tamperLog.events.length === 0 ? (
+                <p
+                  className="text-[11px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  No blocked tamper attempts recorded.
+                </p>
+              ) : (
+                <ul
+                  data-fl-tamper-attempts="true"
+                  className="flex flex-col gap-1"
+                >
+                  {tamperLog.events.slice(0, 6).map((evt) => (
+                    <li
+                      key={evt.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 font-mono text-[11px]"
+                      style={{
+                        backgroundColor: 'var(--fl-surface-elevated)',
+                        borderColor: 'var(--fl-border)',
+                      }}
+                    >
+                      <span className="truncate">{evt.sanitizedUrl}</span>
+                      <span style={{ color: 'var(--fl-text-muted)' }}>
+                        {evt.dateKey}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {/* Offline OS / Enterprise Policy Generator */}
+            {(() => {
+              let runtimeExtId = '<EXTENSION_ID>';
+              try {
+                if (typeof browser.runtime?.id === 'string' && browser.runtime.id) {
+                  runtimeExtId = browser.runtime.id;
+                }
+              } catch {
+                runtimeExtId = '<EXTENSION_ID>';
+              }
+              const artifact = generateUninstallLockPolicy(
+                policyTarget,
+                runtimeExtId,
+              );
+              const handleCopyPolicy = () => {
+                void navigator.clipboard?.writeText?.(artifact.content);
+                setPolicyCopied(true);
+                window.setTimeout(() => setPolicyCopied(false), 1800);
+              };
+              const handleDownloadPolicy = () => {
+                const blob = new Blob([artifact.content], {
+                  type: 'text/plain;charset=utf-8',
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = artifact.filename;
+                a.click();
+                URL.revokeObjectURL(url);
+              };
+
+              return (
+                <div
+                  className="flex flex-col gap-2.5 border-t pt-3 text-xs"
+                  style={{ borderColor: 'var(--fl-border)' }}
+                >
+                  <div>
+                    <h3 className="text-xs font-semibold">
+                      Hard OS / Enterprise Uninstall Lock (Offline Policy Generator)
+                    </h3>
+                    <p
+                      className="mt-0.5 text-[11px]"
+                      style={{ color: 'var(--fl-text-muted)' }}
+                    >
+                      Browsers do not allow extensions to block their own removal
+                      directly. Generate an optional OS-level policy file for
+                      strict administrator-enforced lock-in.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {POLICY_TARGETS.map((target) => {
+                      const active = policyTarget === target.id;
+                      return (
+                        <button
+                          key={target.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setPolicyTarget(target.id)}
+                          className="h-7 cursor-pointer rounded border px-2.5 text-[11px] font-medium"
+                          style={{
+                            backgroundColor: active
+                              ? 'var(--fl-segment-active-bg)'
+                              : 'var(--fl-surface-elevated)',
+                            borderColor: active
+                              ? 'var(--fl-segment-active-bg)'
+                              : 'var(--fl-border)',
+                            color: active
+                              ? 'var(--fl-segment-active-text)'
+                              : 'var(--fl-text-muted)',
+                          }}
+                        >
+                          {target.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <textarea
+                    readOnly
+                    rows={6}
+                    aria-label="Generated uninstall lock policy"
+                    value={artifact.content}
+                    className="w-full rounded-md border p-2.5 font-mono text-[10.5px] leading-relaxed"
+                    style={{
+                      backgroundColor: 'var(--fl-surface-elevated)',
+                      borderColor: 'var(--fl-border)',
+                      color: 'var(--fl-text)',
+                    }}
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className="max-w-md text-[10.5px]"
+                      style={{ color: 'var(--fl-text-muted)' }}
+                    >
+                      {artifact.instructions}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopyPolicy}
+                        className="h-7 cursor-pointer rounded border px-2.5 text-[11px] font-medium"
+                        style={{
+                          backgroundColor: 'var(--fl-surface-elevated)',
+                          borderColor: 'var(--fl-border)',
+                          color: 'var(--fl-text)',
+                        }}
+                      >
+                        {policyCopied ? 'Copied' : 'Copy Policy'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadPolicy}
+                        className="h-7 cursor-pointer rounded px-2.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: 'var(--fl-segment-active-bg)',
+                          color: 'var(--fl-segment-active-text)',
+                        }}
+                      >
+                        Download {artifact.filename}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </section>
         </div>
 

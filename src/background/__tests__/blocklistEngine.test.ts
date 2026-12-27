@@ -1390,4 +1390,102 @@ describe('blocklistEngine', () => {
     await engine.syncRules();
     expect(windowsApi.remove).toHaveBeenCalledWith(10);
   });
+
+  it('guards chrome://extensions, about:addons, and flags during locked state and honors unlock & settings bypass', async () => {
+    const tabsApi = {
+      query: vi.fn(async () => []),
+      update: vi.fn(async () => ({} as Browser.tabs.Tab)),
+      remove: vi.fn(async () => {}),
+    };
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => []),
+      updateDynamicRules: vi.fn(async () => {}),
+    };
+    const engine = createBlocklistEngine({
+      store,
+      storageArea: fakeBrowser.storage.local,
+      dnrApi,
+      tabsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(NOW_ISO),
+    });
+
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      frictionLock: {
+        pinHash: '0'.repeat(64),
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+      tamperProtection: {
+        enabled: true,
+        blockExtensionsPage: true,
+        blockDeveloperToolsPages: true,
+        onlyWhileLockedOrScheduled: true,
+        logTamperAttempts: true,
+      },
+    });
+
+    const blockedExt = await engine.handleTabUpdated(
+      50,
+      { url: 'chrome://extensions/?id=test' },
+      { id: 50, url: 'chrome://extensions/?id=test' } as Browser.tabs.Tab,
+    );
+    expect(blockedExt).toBe(true);
+    expect(tabsApi.update).toHaveBeenCalledWith(50, {
+      url: expect.stringContaining('reason=tamper_guard'),
+    });
+
+    const blockedFlags = await engine.handleTabUpdated(
+      51,
+      { url: 'about:config' },
+      { id: 51, url: 'about:config' } as Browser.tabs.Tab,
+    );
+    expect(blockedFlags).toBe(true);
+
+    const log = await store.getTamperLog();
+    expect(log.events).toHaveLength(2);
+    expect(log.events.map((e) => e.sanitizedUrl)).toEqual([
+      'about:config',
+      'chrome://extensions',
+    ]);
+
+    // Temporary settings bypass allows chrome://extensions
+    tabsApi.update.mockClear();
+    engine.grantExtensionSettingsBypass(60_000);
+    const bypassed = await engine.handleTabUpdated(
+      52,
+      { url: 'chrome://extensions/' },
+      { id: 52, url: 'chrome://extensions/' } as Browser.tabs.Tab,
+    );
+    expect(bypassed).toBe(false);
+    expect(tabsApi.update).not.toHaveBeenCalled();
+
+    // Unlocked Friction Lock allows chrome://extensions when onlyWhileLockedOrScheduled is true
+    const unlockedEngine = createBlocklistEngine({
+      store,
+      storageArea: fakeBrowser.storage.local,
+      dnrApi,
+      tabsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(NOW_ISO),
+    });
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      frictionLock: {
+        pinHash: '0'.repeat(64),
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: Date.parse(NOW_ISO) + 60_000,
+      },
+    });
+    const allowedUnlocked = await unlockedEngine.handleTabUpdated(
+      53,
+      { url: 'chrome://extensions/' },
+      { id: 53, url: 'chrome://extensions/' } as Browser.tabs.Tab,
+    );
+    expect(allowedUnlocked).toBe(false);
+    expect(tabsApi.update).not.toHaveBeenCalled();
+  });
 });

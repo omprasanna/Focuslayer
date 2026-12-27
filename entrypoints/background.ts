@@ -178,9 +178,8 @@ export default defineBackground(() => {
   });
 
   browser.tabs.onCreated?.addListener((tab) => {
-    if (!tab.incognito) return;
     runSafely('blocklist.onTabCreated', () =>
-      blocklistEngine.handleIncognitoTabCreated(tab),
+      blocklistEngine.handleTabCreated(tab),
     );
   });
 

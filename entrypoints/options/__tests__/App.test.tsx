@@ -1730,4 +1730,59 @@ describe('OptionsApp', () => {
       container.querySelector('[data-fl-incognito-adult-override="true"]'),
     ).not.toBeNull();
   });
+
+  it('configures Uninstall Prevention & Tamper Protection and switches policy generator targets at #tamper', async () => {
+    await store.recordTamperAttempt(
+      {
+        id: 'tp-ui-1',
+        timestamp: fixedNow.toISOString(),
+        dateKey: '2026-12-20',
+        category: 'extensions_page',
+        targetLabel: 'Browser Extensions Page',
+        sanitizedUrl: 'chrome://extensions',
+      },
+      fixedNow,
+    );
+
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    try {
+      await renderOptions('#tamper');
+
+      expect(
+        container.querySelector('[data-fl-tamper-section="true"]'),
+      ).not.toBeNull();
+      expect(scrollSpy).toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-fl-tamper-attempts="true"]')?.textContent,
+      ).toContain('chrome://extensions');
+
+      await clickEl(
+        container.querySelector(
+          'button[aria-label="Enable Uninstall Prevention & Tamper Protection"]',
+        ) as HTMLButtonElement,
+      );
+      await clickEl(
+        container.querySelector(
+          'button[aria-label="Guard browser flags and reset pages"]',
+        ) as HTMLButtonElement,
+      );
+
+      const saved = (await store.getSettings()).tamperProtection;
+      expect(saved?.enabled).toBe(true);
+      expect(saved?.blockDeveloperToolsPages).toBe(true);
+
+      await clickEl(findButton('Firefox'));
+      const policyText = (
+        container.querySelector(
+          'textarea[aria-label="Generated uninstall lock policy"]',
+        ) as HTMLTextAreaElement
+      ).value;
+      expect(policyText).toContain('focuslayer@focuslayer.dev');
+      expect(policyText).toContain('"locked": true');
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });

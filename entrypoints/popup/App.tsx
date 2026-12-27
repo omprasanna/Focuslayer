@@ -2440,6 +2440,62 @@ export function PopupApp({
             </div>
           ) : null}
 
+          {/* Tamper Guard (when enabled) */}
+          {effectiveState?.tamperProtection?.enabled
+            ? (() => {
+                const tp = effectiveState.tamperProtection;
+                const hasActiveScheduleOrStrictPomodoro = Boolean(
+                  effectiveState.activeScheduleName ||
+                    effectiveState.activeScheduleWhitelistOnly,
+                );
+                const isArmed =
+                  !tp.onlyWhileLockedOrScheduled ||
+                  effectiveState.isFrictionLocked ||
+                  hasActiveScheduleOrStrictPomodoro;
+                const statusColor =
+                  effectiveState.isPaused || !isArmed
+                    ? 'var(--fl-text-muted)'
+                    : 'var(--fl-accent)';
+                const statusLabel = effectiveState.isPaused
+                  ? 'Paused'
+                  : isArmed
+                    ? 'Armed'
+                    : 'Standby';
+                return (
+                  <div
+                    className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+                    style={{ borderColor: 'var(--fl-border)' }}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Lock
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: statusColor }}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="truncate text-[11.5px]"
+                        style={{ color: 'var(--fl-text-muted)' }}
+                      >
+                        Tamper Guard:{' '}
+                        <span style={{ color: 'var(--fl-text)' }}>
+                          {statusLabel}
+                        </span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Manage Tamper Protection"
+                      onClick={() => void openOptions('tamper')}
+                      className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                      style={{ color: 'var(--fl-text-muted)' }}
+                    >
+                      Manage
+                    </button>
+                  </div>
+                );
+              })()
+            : null}
+
           {/* Friction Lock */}
           <div
             className="flex items-center justify-between gap-2 border-t px-2.5 py-2"

@@ -13,6 +13,7 @@ import {
   createDefaultPiiMonitorConfig,
   createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
+  createDefaultTamperProtectionConfig,
   createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
   createDefaultWhitelistOnlyModeConfig,
@@ -103,6 +104,8 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPDATE_ADULT_CONTENT_CONFIG',
   'GET_INCOGNITO_STATUS',
   'UPDATE_INCOGNITO_BLOCKING_CONFIG',
+  'UPDATE_TAMPER_PROTECTION_CONFIG',
+  'CLEAR_TAMPER_LOG',
   'OPEN_EXTENSION_SETTINGS',
   'UPDATE_POMODORO_CONFIG',
   'POMODORO_CONTROL',
@@ -1059,7 +1062,9 @@ export function registerBackgroundMessageRouter(
     ),
 
     CLEAR_ANALYTICS: guard('CLEAR_ANALYTICS', async () => {
-      await deps.store.clearAnalytics();
+      const settings = await deps.store.getSettings();
+      const includeTamperLog = !isSettingsLocked(settings, now().getTime());
+      await deps.store.clearAnalytics({ includeTamperLog });
       deps.trackerMonitor?.clearLiveState();
       deps.threatMonitor?.clearLiveState();
       deps.piiMonitor?.clearLiveState();
@@ -2211,7 +2216,90 @@ export function registerBackgroundMessageRouter(
       },
     ),
 
+    UPDATE_TAMPER_PROTECTION_CONFIG: guard(
+      'UPDATE_TAMPER_PROTECTION_CONFIG',
+      async (payload) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev =
+          settings.tamperProtection ?? createDefaultTamperProtectionConfig();
+        const next = {
+          enabled: payload.enabled ?? prev.enabled,
+          blockExtensionsPage:
+            payload.blockExtensionsPage ?? prev.blockExtensionsPage,
+          blockDeveloperToolsPages:
+            payload.blockDeveloperToolsPages ?? prev.blockDeveloperToolsPages,
+          onlyWhileLockedOrScheduled:
+            payload.onlyWhileLockedOrScheduled ??
+            prev.onlyWhileLockedOrScheduled,
+          logTamperAttempts:
+            payload.logTamperAttempts ?? prev.logTamperAttempts,
+        };
+
+        const isLoosening =
+          (prev.enabled && !next.enabled) ||
+          (prev.enabled &&
+            prev.blockExtensionsPage &&
+            !next.blockExtensionsPage) ||
+          (prev.enabled &&
+            prev.blockDeveloperToolsPages &&
+            !next.blockDeveloperToolsPages) ||
+          (prev.enabled &&
+            !prev.onlyWhileLockedOrScheduled &&
+            next.onlyWhileLockedOrScheduled) ||
+          (prev.enabled && prev.logTamperAttempts && !next.logTamperAttempts);
+
+        if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before disabling or loosening Tamper Protection.',
+          };
+        }
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          tamperProtection: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    CLEAR_TAMPER_LOG: guard('CLEAR_TAMPER_LOG', async () => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (isSettingsLocked(settings, currentTime.getTime())) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message: 'Unlock Friction Lock before clearing tamper attempt logs.',
+        };
+      }
+      await deps.store.clearTamperLog();
+      await publishCurrentState();
+      return { ok: true, data: undefined };
+    }),
+
     OPEN_EXTENSION_SETTINGS: guard('OPEN_EXTENSION_SETTINGS', async () => {
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      if (
+        settings.tamperProtection?.enabled &&
+        settings.tamperProtection.blockExtensionsPage &&
+        !settings.isPaused &&
+        isSettingsLocked(settings, currentTime.getTime())
+      ) {
+        return {
+          ok: false,
+          error: 'LOCKED_BY_FRICTION',
+          message:
+            'Unlock Friction Lock before opening browser extension settings while Tamper Protection is active.',
+        };
+      }
       const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
       if (/firefox/i.test(ua)) {
         return {
@@ -2237,6 +2325,7 @@ export function registerBackgroundMessageRouter(
         ? `edge://extensions/?id=${browser.runtime.id}`
         : `chrome://extensions/?id=${browser.runtime.id}`;
       try {
+        deps.blocklistEngine?.grantExtensionSettingsBypass?.();
         await browser.tabs.create({ url });
         return { ok: true, data: { opened: true } };
       } catch {

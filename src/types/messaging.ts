@@ -21,6 +21,7 @@ import {
   PlatformIdSchema,
   PomodoroConfigSchema,
   SiteAccessConfigSchema,
+  TamperProtectionConfigSchema,
   ThreatProtectionConfigSchema,
   TrackingMonitorConfigSchema,
   WebmailProviderSchema,
@@ -219,6 +220,8 @@ export const RequestPayloadSchemas = {
   }),
   GET_INCOGNITO_STATUS: z.void(),
   UPDATE_INCOGNITO_BLOCKING_CONFIG: IncognitoBlockingConfigSchema.partial(),
+  UPDATE_TAMPER_PROTECTION_CONFIG: TamperProtectionConfigSchema.partial(),
+  CLEAR_TAMPER_LOG: z.void(),
   OPEN_EXTENSION_SETTINGS: z.void(),
   UPDATE_POMODORO_CONFIG: PomodoroConfigSchema.partial(),
   POMODORO_CONTROL: z.object({
@@ -425,6 +428,14 @@ export interface RequestPayloadMap {
     blockDuringSchedulesOnly?: boolean;
     warnWhenPermissionMissing?: boolean;
   };
+  UPDATE_TAMPER_PROTECTION_CONFIG: {
+    enabled?: boolean;
+    blockExtensionsPage?: boolean;
+    blockDeveloperToolsPages?: boolean;
+    onlyWhileLockedOrScheduled?: boolean;
+    logTamperAttempts?: boolean;
+  };
+  CLEAR_TAMPER_LOG: void;
   OPEN_EXTENSION_SETTINGS: void;
   UPDATE_POMODORO_CONFIG: {
     workMinutes?: number;
@@ -603,6 +614,8 @@ export interface RequestResponseMap {
     effectiveActive: boolean;
   };
   UPDATE_INCOGNITO_BLOCKING_CONFIG: GlobalSettings;
+  UPDATE_TAMPER_PROTECTION_CONFIG: GlobalSettings;
+  CLEAR_TAMPER_LOG: void;
   OPEN_EXTENSION_SETTINGS: { opened: boolean; manualHint?: string };
   UPDATE_POMODORO_CONFIG: GlobalSettings;
   POMODORO_CONTROL: PomodoroRuntimeState;

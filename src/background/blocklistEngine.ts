@@ -37,6 +37,8 @@ import {
   type ThreatRuleId,
   type ThreatSeverity,
 } from '../utils/threatCatalog.ts';
+import { matchBrowserTamperUrl } from '../utils/tamperProtection.ts';
+import { getLocalDateKey } from '../storage/defaults.ts';
 import {
   TRACKER_DOMAINS,
   TRACKING_QUERY_PARAMS,
@@ -222,7 +224,8 @@ export function buildBlockedPageUrl(
     | 'whitelist_only'
     | 'adult_content'
     | 'threat'
-    | 'incognito_blocked' = 'blocklist',
+    | 'incognito_blocked'
+    | 'tamper_guard' = 'blocklist',
 ): string {
   const params = new URLSearchParams();
   if (entry.domain) {
@@ -1040,6 +1043,101 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
   const enqueueUnlockMutation = createSerialQueue();
   const TempUnlocksArraySchema = z.array(TempSiteUnlockSchema);
   const detectedAdultHosts = new Set<string>();
+  const recentTamperDedup = new Map<string, number>();
+  let extensionSettingsBypassUntil = 0;
+
+  function grantExtensionSettingsBypass(durationMs: number = 60_000): void {
+    extensionSettingsBypassUntil = Math.max(
+      extensionSettingsBypassUntil,
+      now().getTime() + durationMs,
+    );
+  }
+
+  function isTamperGuardActive(
+    settings: GlobalSettings,
+    nowDate: Date,
+    hasScheduleOrStrictPomodoro: boolean,
+    isPaused: boolean,
+  ): boolean {
+    if (isPaused || !settings.tamperProtection?.enabled) return false;
+    const nowMs = nowDate.getTime();
+    if (nowMs < extensionSettingsBypassUntil) return false;
+    if (!settings.tamperProtection.onlyWhileLockedOrScheduled) return true;
+
+    const lock = settings.frictionLock;
+    const hasLock =
+      lock.pinHash !== null || lock.cooldownSeconds > 0 || lock.phraseLockEnabled;
+    const isLocked =
+      hasLock && (lock.unlockedUntil === null || lock.unlockedUntil <= nowMs);
+    return isLocked || hasScheduleOrStrictPomodoro;
+  }
+
+  async function enforceTamperGuardOnTab(
+    tabId: number,
+    urlStr: string,
+    settings: GlobalSettings,
+    nowDate: Date,
+    hasScheduleOrStrictPomodoro: boolean,
+    isPaused: boolean,
+  ): Promise<boolean> {
+    if (
+      !tabsApi ||
+      !isTamperGuardActive(
+        settings,
+        nowDate,
+        hasScheduleOrStrictPomodoro,
+        isPaused,
+      )
+    ) {
+      return false;
+    }
+    const config = settings.tamperProtection!;
+    const match = matchBrowserTamperUrl(urlStr, {
+      blockExtensionsPage: config.blockExtensionsPage,
+      blockDeveloperToolsPages: config.blockDeveloperToolsPages,
+    });
+    if (!match.matched) return false;
+
+    const destination = getExtensionUrl(
+      buildBlockedPageUrl(
+        {
+          domain: match.targetLabel,
+          label: 'Tamper & Uninstall Protection',
+        },
+        'tamper_guard',
+      ),
+    );
+    try {
+      await tabsApi.update(tabId, { url: destination });
+    } catch {
+      return false;
+    }
+
+    if (config.logTamperAttempts) {
+      const nowMs = nowDate.getTime();
+      const dedupKey = `${match.category}:${match.sanitizedUrl}`;
+      const lastTs = recentTamperDedup.get(dedupKey);
+      if (lastTs === undefined || nowMs - lastTs >= 10_000) {
+        recentTamperDedup.set(dedupKey, nowMs);
+        try {
+          await store.recordTamperAttempt(
+            {
+              id: crypto.randomUUID(),
+              timestamp: nowDate.toISOString(),
+              dateKey: getLocalDateKey(nowDate),
+              category: match.category,
+              targetLabel: match.targetLabel,
+              sanitizedUrl: match.sanitizedUrl,
+            },
+            nowDate,
+          );
+        } catch {
+          // Ignore non-fatal logging errors.
+        }
+      }
+    }
+    return true;
+  }
 
   async function getActiveTempUnlocks(
     nowDate: Date = now(),
@@ -1152,6 +1250,8 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     threatProtection?: ThreatProtectionConfig,
     incognitoMode?: IncognitoBlockingMode | null,
     skipHandledIncognito = false,
+    settingsForTamper?: GlobalSettings,
+    hasScheduleForTamper = false,
   ): Promise<number> {
     if (isPaused || !tabsApi) return 0;
 
@@ -1185,6 +1285,20 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
             await redirectIncognitoTabToBlockedPage(tab.id);
             redirected += 1;
           }
+          continue;
+        }
+      }
+      if (settingsForTamper) {
+        const guarded = await enforceTamperGuardOnTab(
+          tab.id,
+          tab.url,
+          settingsForTamper,
+          new Date(nowMs),
+          hasScheduleForTamper,
+          isPaused,
+        );
+        if (guarded) {
+          redirected += 1;
           continue;
         }
       }
@@ -1688,6 +1802,11 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       threatProtection,
       effectiveIncognitoMode,
       true,
+      settings,
+      Boolean(scheduledBlock) ||
+        (settings.tamperProtection?.enabled === true &&
+          settings.tamperProtection.onlyWhileLockedOrScheduled &&
+          (await hasAnyActiveSchedule(currentNow))),
     );
   }
 
@@ -1914,7 +2033,46 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       return res.blocked;
     }
 
-    if (!targetUrl || !/^https?:\/\//i.test(targetUrl) || !tabsApi) {
+    if (!targetUrl || !tabsApi) {
+      return false;
+    }
+
+    // Fast tamper guard check BEFORE the http(s)-only gate so chrome:// / about:
+    // extension and settings pages are guarded reliably.
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      const lowered = targetUrl.toLowerCase();
+      if (
+        lowered.startsWith('chrome://') ||
+        lowered.startsWith('edge://') ||
+        lowered.startsWith('brave://') ||
+        lowered.startsWith('opera://') ||
+        lowered.startsWith('vivaldi://') ||
+        lowered.startsWith('about:')
+      ) {
+        const currentNow = now();
+        const [settings, baseScheduled] = await Promise.all([
+          store.getSettings(),
+          resolveActiveScheduledBlock(currentNow),
+        ]);
+        const { isPaused, scheduledBlock } = await resolvePomodoroOverlay(
+          settings,
+          currentNow.getTime(),
+          baseScheduled,
+        );
+        const hasSched =
+          Boolean(scheduledBlock) ||
+          (settings.tamperProtection?.enabled === true &&
+            settings.tamperProtection.onlyWhileLockedOrScheduled &&
+            (await hasAnyActiveSchedule(currentNow)));
+        return enforceTamperGuardOnTab(
+          tabId,
+          targetUrl,
+          settings,
+          currentNow,
+          hasSched,
+          isPaused,
+        );
+      }
       return false;
     }
 
@@ -1996,14 +2154,68 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     }
   }
 
+  async function hasAnyActiveSchedule(nowDate: Date): Promise<boolean> {
+    const [schedules, profiles] = await Promise.all([
+      store.getSchedules(),
+      store.getProfiles(),
+    ]);
+    return findActiveSchedule(schedules, profiles, nowDate) !== undefined;
+  }
+
+  async function handleTabCreated(tab: Browser.tabs.Tab): Promise<boolean> {
+    if (tab.incognito) {
+      const handled = await handleIncognitoTabCreated(tab);
+      if (handled) return true;
+    }
+    const candidateUrl =
+      (tab as Browser.tabs.Tab & { pendingUrl?: string }).pendingUrl ?? tab.url;
+    if (!candidateUrl || typeof tab.id !== 'number') return false;
+    const lowered = candidateUrl.toLowerCase();
+    if (
+      !lowered.startsWith('chrome://') &&
+      !lowered.startsWith('edge://') &&
+      !lowered.startsWith('brave://') &&
+      !lowered.startsWith('opera://') &&
+      !lowered.startsWith('vivaldi://') &&
+      !lowered.startsWith('about:')
+    ) {
+      return false;
+    }
+    const currentNow = now();
+    const [settings, baseScheduled] = await Promise.all([
+      store.getSettings(),
+      resolveActiveScheduledBlock(currentNow),
+    ]);
+    const { isPaused, scheduledBlock } = await resolvePomodoroOverlay(
+      settings,
+      currentNow.getTime(),
+      baseScheduled,
+    );
+    const hasSched =
+      Boolean(scheduledBlock) ||
+      (settings.tamperProtection?.enabled === true &&
+        settings.tamperProtection.onlyWhileLockedOrScheduled &&
+        (await hasAnyActiveSchedule(currentNow)));
+    return enforceTamperGuardOnTab(
+      tab.id,
+      candidateUrl,
+      settings,
+      currentNow,
+      hasSched,
+      isPaused,
+    );
+  }
+
   return {
     syncRules,
     enforceOpenTabs,
     enforceIncognitoBlock,
     handleIncognitoWindowCreated,
     handleIncognitoTabCreated,
+    handleTabCreated,
     handleContentAdultDetected,
     handleTabUpdated,
+    grantExtensionSettingsBypass,
     getActiveTempUnlocks,
     grantTempUnlock,
     revokeTempUnlock,

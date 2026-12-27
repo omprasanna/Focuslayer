@@ -2275,4 +2275,110 @@ describe('background message router', () => {
       expect(idleScheduledStatus.data.mode).toBe(null);
     }
   });
+
+  it('gates UPDATE_TAMPER_PROTECTION_CONFIG and CLEAR_TAMPER_LOG behind Friction Lock and grants bypass on OPEN_EXTENSION_SETTINGS', async () => {
+    const grantExtensionSettingsBypass = vi.fn();
+    unsub?.();
+    unsub = registerBackgroundMessageRouter({
+      store,
+      analytics: createAnalyticsEngine({ store }),
+      scheduler: createFocusScheduler({
+        store,
+        storageArea: fakeBrowser.storage.local,
+      }),
+      timeTracker: createTimeTracker({
+        store,
+        storageArea: fakeBrowser.storage.local,
+      }),
+      blocklistEngine: {
+        syncRules: vi.fn(async () => {}),
+        enforceOpenTabs: vi.fn(async () => 0),
+        enforceIncognitoBlock: vi.fn(async () => 0),
+        handleIncognitoWindowCreated: vi.fn(async () => false),
+        handleIncognitoTabCreated: vi.fn(async () => false),
+        handleTabCreated: vi.fn(async () => false),
+        handleContentAdultDetected: vi.fn(async () => ({
+          blocked: false,
+          redirectUrl: null,
+        })),
+        handleTabUpdated: vi.fn(async () => false),
+        grantExtensionSettingsBypass,
+        getActiveTempUnlocks: vi.fn(async () => []),
+        grantTempUnlock: vi.fn(async () => []),
+        revokeTempUnlock: vi.fn(async () => []),
+        handleExpiryAlarm: vi.fn(async () => []),
+      },
+      storageArea: fakeBrowser.storage.local,
+      now: () => fixedNow,
+    });
+
+    const pinHash = await sha256Hex('2468');
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      tamperProtection: {
+        enabled: true,
+        blockExtensionsPage: true,
+        blockDeveloperToolsPages: false,
+        onlyWhileLockedOrScheduled: true,
+        logTamperAttempts: true,
+      },
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    const lockedDisable = await sendRequest('UPDATE_TAMPER_PROTECTION_CONFIG', {
+      enabled: false,
+    });
+    expect(lockedDisable.ok).toBe(false);
+    if (!lockedDisable.ok) expect(lockedDisable.error).toBe('LOCKED_BY_FRICTION');
+
+    const lockedClear = await sendRequest('CLEAR_TAMPER_LOG');
+    expect(lockedClear.ok).toBe(false);
+    if (!lockedClear.ok) expect(lockedClear.error).toBe('LOCKED_BY_FRICTION');
+
+    await store.recordTamperAttempt(
+      {
+        id: 'tp-lock-1',
+        timestamp: fixedNow.toISOString(),
+        dateKey: '2026-12-20',
+        category: 'extensions_page',
+        targetLabel: 'Browser Extensions Page',
+        sanitizedUrl: 'chrome://extensions',
+      },
+      fixedNow,
+    );
+    expect((await sendRequest('CLEAR_ANALYTICS')).ok).toBe(true);
+    expect((await store.getTamperLog()).events).toHaveLength(1);
+
+    const createSpy = vi
+      .spyOn(fakeBrowser.tabs, 'create')
+      .mockResolvedValueOnce(undefined);
+    const lockedOpenRes = await sendRequest('OPEN_EXTENSION_SETTINGS');
+    expect(lockedOpenRes.ok).toBe(false);
+    if (!lockedOpenRes.ok) expect(lockedOpenRes.error).toBe('LOCKED_BY_FRICTION');
+    expect(grantExtensionSettingsBypass).not.toHaveBeenCalled();
+    expect(createSpy).not.toHaveBeenCalled();
+
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    const openRes = await sendRequest('OPEN_EXTENSION_SETTINGS');
+    expect(openRes.ok).toBe(true);
+    expect(grantExtensionSettingsBypass).toHaveBeenCalledTimes(1);
+    createSpy.mockRestore();
+
+    expect((await sendRequest('CLEAR_TAMPER_LOG')).ok).toBe(true);
+    expect((await store.getTamperLog()).events).toHaveLength(0);
+    const updated = await sendRequest('UPDATE_TAMPER_PROTECTION_CONFIG', {
+      blockDeveloperToolsPages: true,
+    });
+    expect(updated.ok).toBe(true);
+    if (updated.ok) {
+      expect(updated.data.tamperProtection?.blockDeveloperToolsPages).toBe(true);
+    }
+  });
 });

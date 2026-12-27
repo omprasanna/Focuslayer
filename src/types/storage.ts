@@ -9,6 +9,7 @@ import type {
   GlobalSettings,
   KeywordFilter,
   PiiLeakLog,
+  TamperLog,
   ThreatLog,
   TrackerLogMap,
   WebUsageMap,
@@ -35,6 +36,7 @@ export const STORAGE_KEYS = {
   THREAT_LOG: 'fl:threat_log',
   EMAIL_ALERT_LOG: 'fl:email_alert_log',
   PII_LEAK_LOG: 'fl:pii_leak_log',
+  TAMPER_LOG: 'fl:tamper_log',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
@@ -55,6 +57,7 @@ export interface StorageSchemaMap {
   [STORAGE_KEYS.THREAT_LOG]: ThreatLog;
   [STORAGE_KEYS.EMAIL_ALERT_LOG]: EmailAlertLog;
   [STORAGE_KEYS.PII_LEAK_LOG]: PiiLeakLog;
+  [STORAGE_KEYS.TAMPER_LOG]: TamperLog;
 }
 
 export const SUPPORTED_HOST_PATTERNS = [

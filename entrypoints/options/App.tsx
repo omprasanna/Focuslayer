@@ -33,6 +33,8 @@ import {
   createDefaultPomodoroConfig,
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
+  createDefaultTamperLog,
+  createDefaultTamperProtectionConfig,
   createDefaultThreatLog,
   createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
@@ -64,6 +66,8 @@ import type {
   KeywordFilter,
   PlatformId,
   PomodoroConfig,
+  TamperLog,
+  TamperProtectionConfig,
   ThreatLog,
   ThreatProtectionConfig,
   TrackerLogMap,
@@ -151,12 +155,16 @@ function resolveScrollTargetId(rawHash: string): string | null {
     clean === 'threats' ||
     clean === 'email' ||
     clean === 'pii' ||
-    clean === 'incognito'
+    clean === 'incognito' ||
+    clean === 'tamper'
   ) {
     return clean;
   }
   if (clean === 'private') {
     return 'incognito';
+  }
+  if (clean === 'uninstall') {
+    return 'tamper';
   }
   return null;
 }
@@ -212,6 +220,9 @@ export function OptionsApp({
   const [piiLeakLog, setPiiLeakLog] = useState<PiiLeakLog>(() =>
     createDefaultPiiLeakLog(),
   );
+  const [tamperLog, setTamperLog] = useState<TamperLog>(() =>
+    createDefaultTamperLog(),
+  );
   const [incognitoAllowed, setIncognitoAllowed] = useState(false);
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
@@ -257,6 +268,7 @@ export function OptionsApp({
       nextThreatLog,
       nextEmailAlertLog,
       nextPiiLeakLog,
+      nextTamperLog,
     ] = await Promise.all([
       storageStore.getSettings(),
       storageStore.getProfiles(),
@@ -272,6 +284,7 @@ export function OptionsApp({
       storageStore.getThreatLog(),
       storageStore.getEmailAlertLog(),
       storageStore.getPiiLeakLog(),
+      storageStore.getTamperLog(),
     ]);
 
     const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
@@ -297,6 +310,7 @@ export function OptionsApp({
     setThreatLog(nextThreatLog);
     setEmailAlertLog(nextEmailAlertLog);
     setPiiLeakLog(nextPiiLeakLog);
+    setTamperLog(nextTamperLog);
     setEffectiveState(nextEffective);
 
     const nextActiveId = nextEffective.effectiveProfileId;
@@ -331,6 +345,7 @@ export function OptionsApp({
         nextThreatLog,
         nextEmailAlertLog,
         nextPiiLeakLog,
+        nextTamperLog,
       });
       setStorageBytes(serialized.length);
     } catch {
@@ -945,7 +960,21 @@ export function OptionsApp({
 
   const handleOpenExtensionSettings = async (): Promise<void> => {
     const res = await sendRequest('OPEN_EXTENSION_SETTINGS');
-    if (res.ok && !res.data.opened && res.data.manualHint) {
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Open browser extension settings',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleOpenExtensionSettings();
+          },
+        });
+        return;
+      }
+      showError(res.message, res.error);
+      return;
+    }
+    if (!res.data.opened && res.data.manualHint) {
       showNotice({ kind: 'warning', message: res.data.manualHint });
     }
   };
@@ -1529,6 +1558,57 @@ export function OptionsApp({
     return true;
   };
 
+  const handleUpdateTamperProtectionConfig = async (
+    patch: Partial<TamperProtectionConfig>,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_TAMPER_PROTECTION_CONFIG', patch);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Update Tamper Protection',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateTamperProtectionConfig(patch);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Tamper Protection settings.',
+    });
+    return true;
+  };
+
+  const handleClearTamperLog = async (): Promise<boolean> => {
+    const res = await sendRequest('CLEAR_TAMPER_LOG');
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Clear tamper attempt log',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleClearTamperLog();
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Cleared tamper attempt log.',
+    });
+    return true;
+  };
+
   const handleExportJson = async (
     includeAnalytics: boolean,
   ): Promise<FocusLayerExportV1 | null> => {
@@ -1986,9 +2066,16 @@ export function OptionsApp({
                 createDefaultIncognitoBlockingConfig()
               }
               incognitoAllowed={incognitoAllowed}
+              tamperProtection={
+                settings.tamperProtection ??
+                createDefaultTamperProtectionConfig()
+              }
+              tamperLog={tamperLog}
               now={now}
               onUpdateFrictionLock={handleUpdateFrictionLock}
               onUpdateIncognitoBlockingConfig={handleUpdateIncognitoBlockingConfig}
+              onUpdateTamperProtectionConfig={handleUpdateTamperProtectionConfig}
+              onClearTamperLog={handleClearTamperLog}
               onOpenExtensionSettings={handleOpenExtensionSettings}
               onLockNow={handleLockNow}
               onOpenUnlockModal={(opts) =>

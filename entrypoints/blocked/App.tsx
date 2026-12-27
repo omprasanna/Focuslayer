@@ -53,7 +53,9 @@ function readBlockedParams(): BlockedPageInfo {
             ? 'Flagged website'
             : reason === 'incognito_blocked'
               ? 'Incognito / Private Window'
-              : 'This website'),
+              : reason === 'tamper_guard'
+                ? 'Browser Extensions / Settings'
+                : 'This website'),
     hasDomain: rawDomain.length > 0,
     pathPrefix: rawPath || null,
     label: rawLabel || null,
@@ -184,7 +186,9 @@ export function BlockedApp() {
         ? 'threats'
         : info.reason === 'incognito_blocked'
           ? 'incognito'
-          : info.reason === 'scheduled_block'
+          : info.reason === 'tamper_guard'
+            ? 'tamper'
+            : info.reason === 'scheduled_block'
           ? 'schedules'
           : 'blocklist';
     try {
@@ -264,12 +268,15 @@ export function BlockedApp() {
   const isScheduledBlock = info.reason === 'scheduled_block';
   const isAdultContent = info.reason === 'adult_content';
   const isIncognitoBlocked = info.reason === 'incognito_blocked';
+  const isTamperGuard = info.reason === 'tamper_guard';
   const displayTarget = info.pathPrefix
     ? `${effectiveDomain}${info.pathPrefix}`
     : effectiveDomain;
-  const subtitle = isIncognitoBlocked
-    ? 'FocusLayer · Incognito-Mode Blocking'
-    : isThreat
+  const subtitle = isTamperGuard
+    ? 'FocusLayer · Tamper & Uninstall Protection'
+    : isIncognitoBlocked
+      ? 'FocusLayer · Incognito-Mode Blocking'
+      : isThreat
       ? `FocusLayer · Threat Protection${info.threatCategory ? ` (${info.threatCategory})` : ''}`
       : isAdultContent
         ? 'FocusLayer · Adult Content Blocker'
@@ -282,9 +289,11 @@ export function BlockedApp() {
               ? `FocusLayer · Whitelist-Only (${info.scheduleName})`
               : 'FocusLayer · Whitelist-Only Mode'
             : 'FocusLayer · Custom Blocklist';
-  const defaultBlockedMessage = isIncognitoBlocked
-    ? 'Incognito / Private Mode is blocked by FocusLayer. Use a normal browser window or adjust Incognito-Mode Blocking in Settings.'
-    : isThreat
+  const defaultBlockedMessage = isTamperGuard
+    ? 'Browser extension and settings pages are guarded while Tamper Protection is active. Unlock Friction Lock in FocusLayer Settings to manage or remove extensions.'
+    : isIncognitoBlocked
+      ? 'Incognito / Private Mode is blocked by FocusLayer. Use a normal browser window or adjust Incognito-Mode Blocking in Settings.'
+      : isThreat
       ? info.threatLabel
         ? `Blocked locally by FocusLayer Threat Protection: ${info.threatLabel}. Close this tab to stay safe.`
         : 'This website was flagged by FocusLayer Threat Protection as potentially malicious or deceptive. Close this tab to stay safe.'
@@ -336,11 +345,13 @@ export function BlockedApp() {
               id="fl-blocked-heading"
               className="text-lg font-semibold tracking-tight"
             >
-              {isIncognitoBlocked
-                ? 'Incognito Mode Disabled'
-                : isThreat
-                  ? 'Malicious Website Blocked'
-                  : appearance.customHeadline.trim() || 'Website Blocked'}
+              {isTamperGuard
+                ? 'Tamper Protection Active'
+                : isIncognitoBlocked
+                  ? 'Incognito Mode Disabled'
+                  : isThreat
+                    ? 'Malicious Website Blocked'
+                    : appearance.customHeadline.trim() || 'Website Blocked'}
             </h1>
             <p className="text-xs" style={{ color: 'var(--fl-text-muted)' }}>
               {subtitle}
@@ -412,7 +423,7 @@ export function BlockedApp() {
           </div>
         ) : null}
 
-        {!isThreat && !isIncognitoBlocked && siteAccess?.enabled && siteAccess.hasPassword ? (
+        {!isThreat && !isIncognitoBlocked && !isTamperGuard && siteAccess?.enabled && siteAccess.hasPassword ? (
           <form
             onSubmit={(e) => void handleUnlockSite(e)}
             data-fl-site-unlock-form="true"
@@ -567,11 +578,15 @@ export function BlockedApp() {
             }}
           >
             <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-            {isThreat
-              ? 'Manage Threat Protection'
-              : isScheduledBlock
-                ? 'Manage Schedules'
-                : 'Manage Blocklist'}
+            {isTamperGuard
+              ? 'Manage Tamper Protection'
+              : isIncognitoBlocked
+                ? 'Manage Incognito Blocking'
+                : isThreat
+                  ? 'Manage Threat Protection'
+                  : isScheduledBlock
+                    ? 'Manage Schedules'
+                    : 'Manage Blocklist'}
           </button>
         </div>
 

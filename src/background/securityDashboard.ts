@@ -357,11 +357,19 @@ export function computeSecurityDashboardSummary(
     {
       id: 'friction',
       name: 'Friction Lock',
-      status: frictionEnabled ? 'active' : 'off',
+      status: frictionEnabled
+        ? 'active'
+        : input.settings.tamperProtection?.enabled
+          ? 'partial'
+          : 'off',
       enabled: frictionEnabled,
       summary: frictionEnabled
-        ? 'Anti-bypass protection configured'
-        : 'No PIN, cool-down, or phrase lock',
+        ? input.settings.tamperProtection?.enabled
+          ? 'Anti-bypass lock + Tamper Guard active'
+          : 'Anti-bypass protection configured'
+        : input.settings.tamperProtection?.enabled
+          ? 'Tamper Guard active (add Friction Lock)'
+          : 'No PIN, cool-down, or phrase lock',
       targetHash: 'friction',
       canQuickToggle: false,
     },
