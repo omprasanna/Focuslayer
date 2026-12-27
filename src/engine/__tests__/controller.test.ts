@@ -288,6 +288,21 @@ describe('contentEngine live toggling integration', () => {
     });
     await wait(40);
     expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
+
+    await store.recordPiiLeak({
+      id: 'pii-ignore-1',
+      fingerprint: 'pii_ignore01',
+      timestamp: '2026-12-20T12:00:00.000Z',
+      dateKey: '2026-12-20',
+      domain: 'checkout.example',
+      leakType: 'credit_card',
+      severity: 'high',
+      source: 'clipboard_paste',
+      label: 'Payment card number detected',
+      redactedPreview: '****-****-****-4242',
+    });
+    await wait(40);
+    expect(getEffectiveSpy.mock.calls.length).toBe(callsBeforeLimitTick);
   });
 
   it('releases muted zapped media and avoids whitelist re-apply loops during Master Pause', async () => {

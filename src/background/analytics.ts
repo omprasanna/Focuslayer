@@ -14,6 +14,9 @@ import {
   type ContentType,
   type EmailAlertEvent,
   type EmailAlertLog,
+  type PiiLeakEvent,
+  type PiiLeakLog,
+  type PiiLeakType,
   type PlatformId,
   type ThreatCategory,
   type ThreatEvent,
@@ -881,6 +884,77 @@ export function computeEmailSecurityReport(
   };
 }
 
+export interface PiiLeakReport {
+  range: WebUsageRange;
+  startDateKey: string;
+  endDateKey: string;
+  totalEvents: number;
+  highRiskCount: number;
+  mediumRiskCount: number;
+  unreadAlerts: number;
+  byType: Record<PiiLeakType, number>;
+  recentEvents: PiiLeakEvent[];
+}
+
+/**
+ * Aggregates local redacted PII leak alerts across `today`, `7d`, `30d`, or
+ * `84d` (12 weeks) windows.
+ */
+export function computePiiLeakReport(
+  log: PiiLeakLog,
+  options: { range?: WebUsageRange; now?: Date } = {},
+): PiiLeakReport {
+  const range: WebUsageRange = options.range ?? '7d';
+  const now = options.now ?? new Date();
+  const windowDays = WEB_USAGE_RANGE_DAYS[range];
+  const endDateKey = getLocalDateKey(now);
+  const startDateKey = dateKeyDaysAgo(now, windowDays - 1);
+
+  const byType: Record<PiiLeakType, number> = {
+    credit_card: 0,
+    ssn: 0,
+    api_key: 0,
+    private_key: 0,
+    insecure_password: 0,
+    url_pii: 0,
+    monitored_identity: 0,
+  };
+  const filtered: PiiLeakEvent[] = [];
+  let highRiskCount = 0;
+  let mediumRiskCount = 0;
+  let unreadAlerts = 0;
+  const lastAckMs = log.lastAcknowledgedAt
+    ? Date.parse(log.lastAcknowledgedAt)
+    : 0;
+
+  for (const event of log.events) {
+    const evtMs = Date.parse(event.timestamp);
+    if (!Number.isNaN(evtMs) && evtMs > lastAckMs) {
+      unreadAlerts += 1;
+    }
+    if (event.dateKey < startDateKey || event.dateKey > endDateKey) continue;
+    filtered.push(event);
+    if (event.severity === 'high') {
+      highRiskCount += 1;
+    } else {
+      mediumRiskCount += 1;
+    }
+    byType[event.leakType] += 1;
+  }
+
+  return {
+    range,
+    startDateKey,
+    endDateKey,
+    totalEvents: filtered.length,
+    highRiskCount,
+    mediumRiskCount,
+    unreadAlerts,
+    byType,
+    recentEvents: filtered.slice(0, 25),
+  };
+}
+
 /**
  * 12-week local analytics engine managing `ITEMS_HIDDEN` / `BLOCKED_REDIRECT`
  * aggregation, weighted time-reclaimed heuristics, weekly summaries, and
@@ -955,6 +1029,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}) {
     await store.pruneExpiredTrackerLog(now);
     await store.pruneExpiredThreatLog(now);
     await store.pruneExpiredEmailAlertLog(now);
+    await store.pruneExpiredPiiLeakLog(now);
     const nextAlarmMs = await scheduleMidnightAlarm(now);
 
     return {

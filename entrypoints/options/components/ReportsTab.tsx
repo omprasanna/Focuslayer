@@ -5,20 +5,27 @@ import {
   Clock,
   Eye,
   Globe,
+  KeyRound,
   MailWarning,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   TrendingUp,
 } from 'lucide-react';
 import {
   computeEmailSecurityReport,
   computeFilteredTwelveWeekReport,
+  computePiiLeakReport,
   computeThreatReport,
   computeTrackerReport,
   computeWebUsageReport,
   type WebUsageRange,
 } from '../../../src/background/analytics.ts';
+import {
+  auditBreachedDomains,
+  checkLocalPasswordHygiene,
+} from '../../../src/utils/piiSecurity.ts';
 import { Switch } from '../../../src/components/Switch.tsx';
 import {
   CONTENT_TYPES,
@@ -29,6 +36,8 @@ import {
   type ContentType,
   type EmailAlertLog,
   type EmailMonitorConfig,
+  type PiiLeakLog,
+  type PiiMonitorConfig,
   type PlatformId,
   type ThreatCategory,
   type ThreatLog,
@@ -46,10 +55,12 @@ export interface ReportsTabProps {
   trackerLog: TrackerLogMap;
   threatLog: ThreatLog;
   emailAlertLog: EmailAlertLog;
+  piiLeakLog: PiiLeakLog;
   trackBrowserWideUsage: boolean;
   trackingMonitor: TrackingMonitorConfig;
   threatProtection: ThreatProtectionConfig;
   emailMonitor: EmailMonitorConfig;
+  piiMonitor: PiiMonitorConfig;
   now: () => Date;
   onClearAnalytics: () => Promise<boolean>;
   onToggleWebUsageTracking: (enabled: boolean) => Promise<boolean>;
@@ -67,6 +78,17 @@ export interface ReportsTabProps {
   onDismissEmailAlerts: () => Promise<boolean>;
   onClearEmailAlertLog: () => Promise<boolean>;
   onTrustEmailSenderDomain: (domain: string) => Promise<boolean>;
+  onUpdatePiiMonitorConfig: (
+    patch: Partial<Omit<PiiMonitorConfig, 'monitoredIdentities'>>,
+  ) => Promise<boolean>;
+  onAddMonitoredIdentity: (
+    kind: 'email' | 'phone',
+    value: string,
+  ) => Promise<boolean>;
+  onRemoveMonitoredIdentity: (id: string) => Promise<boolean>;
+  onDismissPiiAlerts: () => Promise<boolean>;
+  onClearPiiLeakLog: () => Promise<boolean>;
+  onTrustPiiDomain: (domain: string) => Promise<boolean>;
 }
 
 const THREAT_CATEGORY_LABELS: Readonly<Record<ThreatCategory, string>> = {
@@ -152,10 +174,12 @@ export function ReportsTab({
   trackerLog,
   threatLog,
   emailAlertLog,
+  piiLeakLog,
   trackBrowserWideUsage,
   trackingMonitor,
   threatProtection,
   emailMonitor,
+  piiMonitor,
   now,
   onClearAnalytics,
   onToggleWebUsageTracking,
@@ -167,6 +191,12 @@ export function ReportsTab({
   onDismissEmailAlerts,
   onClearEmailAlertLog,
   onTrustEmailSenderDomain,
+  onUpdatePiiMonitorConfig,
+  onAddMonitoredIdentity,
+  onRemoveMonitoredIdentity,
+  onDismissPiiAlerts,
+  onClearPiiLeakLog,
+  onTrustPiiDomain,
 }: ReportsTabProps) {
   const siteFilterId = useId();
   const typeFilterId = useId();
@@ -180,6 +210,10 @@ export function ReportsTab({
   const [usageRange, setUsageRange] = useState<WebUsageRange>('7d');
   const [showAllDomains, setShowAllDomains] = useState(false);
   const [trustedDomainInput, setTrustedDomainInput] = useState('');
+  const [identityKind, setIdentityKind] = useState<'email' | 'phone'>('email');
+  const [identityInput, setIdentityInput] = useState('');
+  const [passwordCheckInput, setPasswordCheckInput] = useState('');
+  const [piiTrustedDomainInput, setPiiTrustedDomainInput] = useState('');
 
   const usageReport = useMemo(
     () =>
@@ -215,6 +249,32 @@ export function ReportsTab({
         now: now(),
       }),
     [emailAlertLog, usageRange, now],
+  );
+
+  const piiReport = useMemo(
+    () =>
+      computePiiLeakReport(piiLeakLog, {
+        range: usageRange,
+        now: now(),
+      }),
+    [piiLeakLog, usageRange, now],
+  );
+
+  const breachAuditMatches = useMemo(() => {
+    const visitedDomains = Object.values(webUsage).map((entry) => entry.domain);
+    const emailDomains = piiMonitor.monitoredIdentities
+      .filter((item) => item.kind === 'email')
+      .map((item) => item.maskedLabel.split('@')[1] ?? '')
+      .filter(Boolean);
+    return auditBreachedDomains(visitedDomains, emailDomains);
+  }, [webUsage, piiMonitor.monitoredIdentities]);
+
+  const passwordHygiene = useMemo(
+    () =>
+      passwordCheckInput
+        ? checkLocalPasswordHygiene(passwordCheckInput)
+        : null,
+    [passwordCheckInput],
   );
 
   const maxDomainSeconds = useMemo(
@@ -2100,6 +2160,614 @@ export function ReportsTab({
         )}
       </section>
 
+      {/* Personal Information Leak Monitoring */}
+      <section
+        id="pii"
+        data-fl-pii-section="true"
+        className="flex flex-col gap-4 rounded-lg border p-5"
+        style={{
+          backgroundColor: 'var(--fl-surface)',
+          borderColor: 'var(--fl-border)',
+        }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck
+              className="mt-0.5 h-4 w-4 shrink-0"
+              style={{
+                color:
+                  piiReport.unreadAlerts > 0
+                    ? 'var(--fl-danger)'
+                    : 'var(--fl-accent)',
+              }}
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-sm font-semibold">
+                Personal Information Leak Monitoring
+              </h2>
+              <p
+                className="text-[11.5px]"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Detects exposed cards, SSNs, API keys, URL credentials, and
+                insecure HTTP password forms locally — raw values are never
+                stored or transmitted.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {piiReport.unreadAlerts > 0 ? (
+              <button
+                type="button"
+                onClick={() => void onDismissPiiAlerts()}
+                className="h-7 cursor-pointer rounded border px-2 text-[11px] font-medium"
+                style={{
+                  backgroundColor: 'var(--fl-warning-subtle)',
+                  borderColor: 'var(--fl-warning-border)',
+                  color: 'var(--fl-warning)',
+                }}
+              >
+                Dismiss alerts ({piiReport.unreadAlerts})
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={piiLeakLog.events.length === 0}
+              onClick={() => void onClearPiiLeakLog()}
+              className="h-7 cursor-pointer rounded border px-2 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text-secondary)',
+              }}
+            >
+              Clear Leak Log
+            </button>
+            <span
+              className="rounded border px-2 py-0.5 font-mono text-[10.5px] font-medium"
+              style={{
+                backgroundColor: piiMonitor.enabled
+                  ? 'var(--fl-accent-subtle)'
+                  : 'var(--fl-surface-elevated)',
+                borderColor: piiMonitor.enabled
+                  ? 'var(--fl-accent-border)'
+                  : 'var(--fl-border)',
+                color: piiMonitor.enabled
+                  ? 'var(--fl-accent)'
+                  : 'var(--fl-text-muted)',
+              }}
+            >
+              {piiMonitor.enabled ? 'Active' : 'Off'}
+            </span>
+          </div>
+        </div>
+
+        <div
+          className="grid grid-cols-1 gap-x-6 gap-y-2.5 rounded-md border p-3 text-xs sm:grid-cols-2 lg:grid-cols-3"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span>Monitor PII leaks</span>
+            <Switch
+              checked={piiMonitor.enabled}
+              aria-label="Enable Personal Information Leak Monitoring"
+              onChange={(next) =>
+                void onUpdatePiiMonitorConfig({ enabled: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Show inline warning banner</span>
+            <Switch
+              checked={piiMonitor.showInlineBanner}
+              aria-label="Show inline PII warning banner"
+              onChange={(next) =>
+                void onUpdatePiiMonitorConfig({ showInlineBanner: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Scan URLs for secrets</span>
+            <Switch
+              checked={piiMonitor.scanUrls}
+              aria-label="Scan URLs for sensitive data"
+              onChange={(next) =>
+                void onUpdatePiiMonitorConfig({ scanUrls: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Scan form &amp; paste inputs</span>
+            <Switch
+              checked={piiMonitor.scanForms}
+              aria-label="Scan form and clipboard paste inputs"
+              onChange={(next) =>
+                void onUpdatePiiMonitorConfig({ scanForms: next })
+              }
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Warn HTTP password fields</span>
+            <Switch
+              checked={piiMonitor.warnInsecureHttp}
+              aria-label="Warn on insecure HTTP password fields"
+              onChange={(next) =>
+                void onUpdatePiiMonitorConfig({ warnInsecureHttp: next })
+              }
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div
+            data-fl-pii-kpi="events"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Leak Warnings
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {piiReport.totalEvents.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-pii-kpi="high-risk"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              High-Risk Leaks
+            </span>
+            <span
+              className="tabular-nums text-xl font-semibold"
+              style={{ color: 'var(--fl-danger)' }}
+            >
+              {piiReport.highRiskCount.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-pii-kpi="unread"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Unread Alerts
+            </span>
+            <span className="tabular-nums text-xl font-semibold">
+              {piiReport.unreadAlerts.toLocaleString()}
+            </span>
+          </div>
+          <div
+            data-fl-pii-kpi="breaches"
+            className="flex flex-col gap-1 rounded-md border p-3"
+            style={{
+              backgroundColor: 'var(--fl-surface-elevated)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <span className="text-[11px]" style={{ color: 'var(--fl-text-muted)' }}>
+              Breach Audit Hits
+            </span>
+            <span
+              className="tabular-nums text-xl font-semibold"
+              style={{
+                color:
+                  breachAuditMatches.length > 0
+                    ? 'var(--fl-warning)'
+                    : 'var(--fl-text)',
+              }}
+            >
+              {breachAuditMatches.length.toLocaleString()}
+            </span>
+          </div>
+        </div>
+
+        {/* Monitored Identities (hashed locally with SHA-256) */}
+        <div
+          className="flex flex-col gap-2.5 rounded-md border p-3 text-xs"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div>
+            <h3 className="text-xs font-semibold">
+              Monitored Identities (SHA-256 Hashed Locally)
+            </h3>
+            <p
+              className="text-[11px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              Add personal email addresses or phone numbers to get warned if
+              they are pasted or typed on untrusted pages. Only a SHA-256 hash
+              and masked preview are saved.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={identityKind}
+              aria-label="Monitored identity type"
+              onChange={(e) =>
+                setIdentityKind(e.target.value === 'phone' ? 'phone' : 'email')
+              }
+              className="h-8 rounded-md border px-2 text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            >
+              <option value="email">Email</option>
+              <option value="phone">Phone</option>
+            </select>
+            <input
+              type="text"
+              value={identityInput}
+              onChange={(e) => setIdentityInput(e.target.value)}
+              placeholder={
+                identityKind === 'email'
+                  ? 'you@example.com'
+                  : '+1 555 234 5678'
+              }
+              aria-label="Identity value to monitor"
+              className="h-8 min-w-[200px] flex-1 rounded-md border px-2.5 font-mono text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const candidate = identityInput.trim();
+                if (!candidate) return;
+                void (async () => {
+                  const ok = await onAddMonitoredIdentity(
+                    identityKind,
+                    candidate,
+                  );
+                  if (ok) setIdentityInput('');
+                })();
+              }}
+              className="h-8 cursor-pointer rounded-md px-3 text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--fl-segment-active-bg)',
+                color: 'var(--fl-segment-active-text)',
+              }}
+            >
+              Add Identity
+            </button>
+          </div>
+          {piiMonitor.monitoredIdentities.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {piiMonitor.monitoredIdentities.map((item) => (
+                <span
+                  key={item.id}
+                  className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--fl-surface)',
+                    borderColor: 'var(--fl-border)',
+                  }}
+                >
+                  <span
+                    className="text-[10px] uppercase"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    {item.kind}
+                  </span>
+                  {item.maskedLabel}
+                  <button
+                    type="button"
+                    aria-label={`Remove monitored identity ${item.maskedLabel}`}
+                    onClick={() => void onRemoveMonitoredIdentity(item.id)}
+                    className="cursor-pointer opacity-70 hover:opacity-100"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Local Breach Exposure Audit */}
+        <div
+          className="flex flex-col gap-2 rounded-md border p-3 text-xs"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <h3 className="text-xs font-semibold">
+            Local Breach Exposure Audit (Offline Catalog)
+          </h3>
+          {breachAuditMatches.length === 0 ? (
+            <p
+              className="text-[11px]"
+              style={{ color: 'var(--fl-text-muted)' }}
+            >
+              None of your locally tracked sites or monitored email domains
+              match the bundled historic breach catalog.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {breachAuditMatches.slice(0, 8).map((match) => (
+                <li
+                  key={match.domain}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5"
+                  style={{
+                    backgroundColor: 'var(--fl-surface)',
+                    borderColor: 'var(--fl-border)',
+                  }}
+                >
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                        style={{
+                          backgroundColor:
+                            match.severity === 'high'
+                              ? 'var(--fl-danger-subtle)'
+                              : 'var(--fl-warning-subtle)',
+                          borderColor:
+                            match.severity === 'high'
+                              ? 'var(--fl-danger-border)'
+                              : 'var(--fl-warning-border)',
+                          color:
+                            match.severity === 'high'
+                              ? 'var(--fl-danger)'
+                              : 'var(--fl-warning)',
+                        }}
+                      >
+                        {match.year}
+                      </span>
+                      <span className="font-semibold">{match.name}</span>
+                      <span
+                        className="font-mono text-[11px]"
+                        style={{ color: 'var(--fl-text-muted)' }}
+                      >
+                        {match.matchedDomain}
+                      </span>
+                    </div>
+                    <span
+                      className="text-[11px]"
+                      style={{ color: 'var(--fl-text-muted)' }}
+                    >
+                      Exposed: {match.exposedData.join(', ')} · {match.summary}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {/* In-Memory Password Hygiene Check */}
+        <div
+          className="flex flex-col gap-2 rounded-md border p-3 text-xs"
+          style={{
+            backgroundColor: 'var(--fl-surface-elevated)',
+            borderColor: 'var(--fl-border)',
+          }}
+        >
+          <div className="flex items-center gap-1.5">
+            <KeyRound
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: 'var(--fl-text-muted)' }}
+              aria-hidden="true"
+            />
+            <h3 className="text-xs font-semibold">
+              Local Password Hygiene Check (In-Memory Only)
+            </h3>
+          </div>
+          <input
+            type="password"
+            autoComplete="off"
+            value={passwordCheckInput}
+            onChange={(e) => setPasswordCheckInput(e.target.value)}
+            placeholder="Test a password locally (never saved or sent)"
+            aria-label="Local password hygiene check input"
+            className="h-8 rounded-md border px-2.5 text-xs"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text)',
+            }}
+          />
+          {passwordHygiene ? (
+            <div className="flex flex-col gap-1 text-[11px]">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold">
+                  Strength: {passwordHygiene.verdict} ({passwordHygiene.score}/4)
+                </span>
+                {passwordHygiene.isCommon ? (
+                  <span style={{ color: 'var(--fl-danger)' }}>
+                    Found in common breached passwords list
+                  </span>
+                ) : null}
+              </div>
+              {passwordHygiene.warnings.length > 0 ? (
+                <ul
+                  className="ml-4 list-disc"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  {passwordHygiene.warnings.map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Trusted Sites */}
+        <div className="flex flex-col gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={piiTrustedDomainInput}
+              onChange={(e) => setPiiTrustedDomainInput(e.target.value)}
+              placeholder="Trust site domain (e.g. bank.com)"
+              aria-label="Trusted PII monitoring domain"
+              className="h-8 min-w-[200px] flex-1 rounded-md border px-2.5 font-mono text-xs"
+              style={{
+                backgroundColor: 'var(--fl-surface-elevated)',
+                borderColor: 'var(--fl-border)',
+                color: 'var(--fl-text)',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const candidate = piiTrustedDomainInput.trim();
+                if (!candidate) return;
+                void (async () => {
+                  const ok = await onTrustPiiDomain(candidate);
+                  if (ok) setPiiTrustedDomainInput('');
+                })();
+              }}
+              className="h-8 cursor-pointer rounded-md px-3 text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--fl-segment-active-bg)',
+                color: 'var(--fl-segment-active-text)',
+              }}
+            >
+              Add Trusted Site
+            </button>
+          </div>
+          {piiMonitor.trustedDomains.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {piiMonitor.trustedDomains.map((domain) => (
+                <span
+                  key={domain}
+                  className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--fl-surface-elevated)',
+                    borderColor: 'var(--fl-border)',
+                  }}
+                >
+                  {domain}
+                  <button
+                    type="button"
+                    aria-label={`Remove trusted PII site ${domain}`}
+                    onClick={() =>
+                      void onUpdatePiiMonitorConfig({
+                        trustedDomains: piiMonitor.trustedDomains.filter(
+                          (d) => d !== domain,
+                        ),
+                      })
+                    }
+                    className="cursor-pointer opacity-70 hover:opacity-100"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        {piiReport.recentEvents.length === 0 ? (
+          <div
+            className="rounded-md border border-dashed px-4 py-6 text-center text-xs"
+            style={{
+              borderColor: 'var(--fl-border)',
+              color: 'var(--fl-text-muted)',
+            }}
+          >
+            No personal information leak warnings recorded for this range.
+          </div>
+        ) : (
+          <ul data-fl-pii-events="true" className="flex flex-col gap-1.5">
+            {piiReport.recentEvents.slice(0, 12).map((evt) => (
+              <li
+                key={evt.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--fl-surface-elevated)',
+                  borderColor: 'var(--fl-border)',
+                }}
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                      style={{
+                        backgroundColor:
+                          evt.severity === 'high'
+                            ? 'var(--fl-danger-subtle)'
+                            : 'var(--fl-warning-subtle)',
+                        borderColor:
+                          evt.severity === 'high'
+                            ? 'var(--fl-danger-border)'
+                            : 'var(--fl-warning-border)',
+                        color:
+                          evt.severity === 'high'
+                            ? 'var(--fl-danger)'
+                            : 'var(--fl-warning)',
+                      }}
+                    >
+                      {evt.severity}
+                    </span>
+                    <span className="truncate font-mono font-medium">
+                      {evt.domain}
+                    </span>
+                    <span
+                      className="truncate font-mono text-[11px]"
+                      style={{ color: 'var(--fl-text-muted)' }}
+                    >
+                      {evt.redactedPreview}
+                    </span>
+                  </div>
+                  <span
+                    className="truncate text-[11px]"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    {evt.label} · {evt.source}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void onTrustPiiDomain(evt.domain)}
+                    className="h-6 cursor-pointer rounded border px-2 text-[10.5px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--fl-surface)',
+                      borderColor: 'var(--fl-border)',
+                      color: 'var(--fl-text-secondary)',
+                    }}
+                  >
+                    Trust site
+                  </button>
+                  <span
+                    className="tabular-nums font-mono text-[10.5px]"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    {evt.dateKey}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       {/* Clear History Confirmation Dialog */}
       <dialog
         ref={clearDialogRef}
@@ -2134,9 +2802,9 @@ export function ReportsTab({
               >
                 This permanently removes your local 12-week count history,
                 estimated time reclaimed stats, browser-wide usage statistics,
-                tracker detection logs, blocked threat logs, and suspicious
-                email alert logs. Your profiles, schedules, limits, and filters
-                will not be affected.
+                tracker detection logs, blocked threat logs, suspicious email
+                alert logs, and personal information leak logs. Your profiles,
+                schedules, limits, and filters will not be affected.
               </p>
             </div>
           </div>

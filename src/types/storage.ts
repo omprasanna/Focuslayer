@@ -8,6 +8,7 @@ import type {
   FocusSchedule,
   GlobalSettings,
   KeywordFilter,
+  PiiLeakLog,
   ThreatLog,
   TrackerLogMap,
   WebUsageMap,
@@ -33,6 +34,7 @@ export const STORAGE_KEYS = {
   TRACKER_LOG: 'fl:tracker_log',
   THREAT_LOG: 'fl:threat_log',
   EMAIL_ALERT_LOG: 'fl:email_alert_log',
+  PII_LEAK_LOG: 'fl:pii_leak_log',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];
@@ -52,6 +54,7 @@ export interface StorageSchemaMap {
   [STORAGE_KEYS.TRACKER_LOG]: TrackerLogMap;
   [STORAGE_KEYS.THREAT_LOG]: ThreatLog;
   [STORAGE_KEYS.EMAIL_ALERT_LOG]: EmailAlertLog;
+  [STORAGE_KEYS.PII_LEAK_LOG]: PiiLeakLog;
 }
 
 export const SUPPORTED_HOST_PATTERNS = [

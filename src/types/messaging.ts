@@ -13,6 +13,10 @@ import {
   FrictionLockConfigSchema,
   IntentionalityConfigSchema,
   KeywordFilterSchema,
+  PiiLeakSourceSchema,
+  PiiLeakTypeSchema,
+  PiiMonitorConfigSchema,
+  PiiSeveritySchema,
   PlatformIdSchema,
   PomodoroConfigSchema,
   SiteAccessConfigSchema,
@@ -35,6 +39,10 @@ import {
   type GlobalSettings,
   type IntentionalityConfig,
   type KeywordFilter,
+  type PiiLeakLog,
+  type PiiLeakSource,
+  type PiiLeakType,
+  type PiiSeverity,
   type PlatformId,
   type PomodoroRuntimeState,
   type TabThreatSnapshot,
@@ -249,6 +257,28 @@ export const RequestPayloadSchemas = {
   TRUST_EMAIL_SENDER_DOMAIN: z.object({
     domain: z.string().min(1).max(253),
   }),
+  UPDATE_PII_MONITOR_CONFIG: PiiMonitorConfigSchema.omit({
+    monitoredIdentities: true,
+  }).partial(),
+  ADD_MONITORED_IDENTITY: z.object({
+    kind: z.enum(['email', 'phone']),
+    value: z.string().min(3).max(254),
+  }),
+  REMOVE_MONITORED_IDENTITY: z.object({
+    id: z.string().min(1),
+  }),
+  REPORT_PII_LEAK: z.object({
+    leakType: PiiLeakTypeSchema,
+    severity: PiiSeveritySchema,
+    source: PiiLeakSourceSchema,
+    label: z.string().min(1).max(200),
+    redactedPreview: z.string().min(1).max(160),
+  }),
+  DISMISS_PII_ALERTS: z.void(),
+  CLEAR_PII_LEAK_LOG: z.void(),
+  TRUST_PII_DOMAIN: z.object({
+    domain: z.string().min(1).max(253),
+  }),
   UNLOCK_SITE_TEMPORARILY: z.object({
     domain: z.string().min(1),
     pathPrefix: z.string().optional(),
@@ -456,6 +486,33 @@ export interface RequestPayloadMap {
   TRUST_EMAIL_SENDER_DOMAIN: {
     domain: string;
   };
+  UPDATE_PII_MONITOR_CONFIG: {
+    enabled?: boolean;
+    showInlineBanner?: boolean;
+    scanUrls?: boolean;
+    scanForms?: boolean;
+    warnInsecureHttp?: boolean;
+    trustedDomains?: string[];
+  };
+  ADD_MONITORED_IDENTITY: {
+    kind: 'email' | 'phone';
+    value: string;
+  };
+  REMOVE_MONITORED_IDENTITY: {
+    id: string;
+  };
+  REPORT_PII_LEAK: {
+    leakType: PiiLeakType;
+    severity: PiiSeverity;
+    source: PiiLeakSource;
+    label: string;
+    redactedPreview: string;
+  };
+  DISMISS_PII_ALERTS: void;
+  CLEAR_PII_LEAK_LOG: void;
+  TRUST_PII_DOMAIN: {
+    domain: string;
+  };
   UNLOCK_SITE_TEMPORARILY: {
     domain: string;
     pathPrefix?: string;
@@ -548,6 +605,13 @@ export interface RequestResponseMap {
   DISMISS_EMAIL_ALERTS: EmailAlertLog;
   CLEAR_EMAIL_ALERT_LOG: void;
   TRUST_EMAIL_SENDER_DOMAIN: GlobalSettings;
+  UPDATE_PII_MONITOR_CONFIG: GlobalSettings;
+  ADD_MONITORED_IDENTITY: GlobalSettings;
+  REMOVE_MONITORED_IDENTITY: GlobalSettings;
+  REPORT_PII_LEAK: { recorded: boolean; unreadCount: number };
+  DISMISS_PII_ALERTS: PiiLeakLog;
+  CLEAR_PII_LEAK_LOG: void;
+  TRUST_PII_DOMAIN: GlobalSettings;
   UNLOCK_SITE_TEMPORARILY: {
     unlock: TempSiteUnlock;
     activeUnlocks: TempSiteUnlock[];

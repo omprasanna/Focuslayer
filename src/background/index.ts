@@ -8,6 +8,7 @@ export * from './blocklistEngine.ts';
 export * from './pomodoro.ts';
 export * from './trackerMonitor.ts';
 export * from './threatMonitor.ts';
+export * from './piiMonitor.ts';
 export * from './timeTracker.ts';
 export * from './scheduler.ts';
 export * from './analytics.ts';

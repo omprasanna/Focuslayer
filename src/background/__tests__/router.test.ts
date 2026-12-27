@@ -2010,4 +2010,152 @@ describe('background message router', () => {
     expect((await sendRequest('CLEAR_EMAIL_ALERT_LOG')).ok).toBe(true);
     expect((await store.getEmailAlertLog()).events).toHaveLength(0);
   });
+
+  it('handles PII leak monitoring config, hashed monitored identities, reporting, dedup, trust, dismiss, and clear', async () => {
+    let capturedListener:
+      | ((
+          message: unknown,
+          sender: Browser.runtime.MessageSender,
+          sendResponse: (resp: unknown) => void,
+        ) => unknown)
+      | undefined;
+    const addListenerSpy = vi
+      .spyOn(fakeBrowser.runtime.onMessage, 'addListener')
+      .mockImplementation((fn) => {
+        capturedListener = fn as typeof capturedListener;
+      });
+    mountRouter();
+    addListenerSpy.mockRestore();
+
+    const dispatchWithSender = (
+      type: string,
+      payload: unknown,
+      sender: Browser.runtime.MessageSender,
+    ) =>
+      new Promise<{ ok: boolean; data?: unknown }>((resolve) => {
+        capturedListener?.(
+          { kind: 'FL_REQUEST', type, payload },
+          sender,
+          (r) => resolve(r as { ok: boolean; data?: unknown }),
+        );
+      });
+
+    const piiPayload = {
+      leakType: 'credit_card',
+      severity: 'high',
+      source: 'clipboard_paste',
+      label: 'Payment card number detected',
+      redactedPreview: '****-****-****-4242',
+    };
+
+    const webSender = {
+      tab: { id: 7, url: 'https://checkout.example/pay' } as Browser.tabs.Tab,
+    };
+    const first = await dispatchWithSender(
+      'REPORT_PII_LEAK',
+      piiPayload,
+      webSender,
+    );
+    expect(first.ok).toBe(true);
+    expect(first.data).toEqual({ recorded: true, unreadCount: 1 });
+
+    const dup = await dispatchWithSender(
+      'REPORT_PII_LEAK',
+      piiPayload,
+      webSender,
+    );
+    expect(dup.ok).toBe(true);
+    expect(dup.data).toMatchObject({ recorded: false });
+
+    // Localhost senders are ignored
+    const localIgnored = await dispatchWithSender(
+      'REPORT_PII_LEAK',
+      piiPayload,
+      { tab: { id: 8, url: 'http://localhost:3000/pay' } as Browser.tabs.Tab },
+    );
+    expect(localIgnored.ok).toBe(true);
+    expect(localIgnored.data).toMatchObject({ recorded: false });
+
+    // Respects scanForms: false and warnInsecureHttp: false
+    const curSettings = await store.getSettings();
+    await store.saveSettings({
+      ...curSettings,
+      piiMonitor: {
+        ...curSettings.piiMonitor!,
+        scanForms: false,
+        warnInsecureHttp: false,
+      },
+    });
+    const formOff = await dispatchWithSender(
+      'REPORT_PII_LEAK',
+      { ...piiPayload, redactedPreview: '****-****-****-1111' },
+      webSender,
+    );
+    expect(formOff.data).toMatchObject({ recorded: false });
+    const httpOff = await dispatchWithSender(
+      'REPORT_PII_LEAK',
+      {
+        leakType: 'insecure_password',
+        severity: 'high',
+        source: 'form_input',
+        label: 'Password field on HTTP page',
+        redactedPreview: 'http://checkout.example',
+      },
+      webSender,
+    );
+    expect(httpOff.data).toMatchObject({ recorded: false });
+    await store.saveSettings(curSettings);
+
+    unsub?.();
+    unsub = null;
+    mountRouter();
+
+    const addIdRes = await sendRequest('ADD_MONITORED_IDENTITY', {
+      kind: 'email',
+      value: 'Alice@Example.com',
+    });
+    expect(addIdRes.ok).toBe(true);
+    const savedIdentities =
+      (await store.getSettings()).piiMonitor?.monitoredIdentities ?? [];
+    expect(savedIdentities).toHaveLength(1);
+    expect(savedIdentities[0]?.maskedLabel).toBe('a***@example.com');
+    expect(JSON.stringify(savedIdentities)).not.toContain('alice@example.com');
+    expect(savedIdentities[0]?.valueHash).toMatch(/^[a-f0-9]{64}$/);
+
+    // Exported backups must NEVER include monitoredIdentities
+    const exportedBeforeRemove = await store.exportConfig({
+      includeAnalytics: true,
+      now: fixedNow,
+    });
+    expect(
+      exportedBeforeRemove.data.settings.piiMonitor?.monitoredIdentities,
+    ).toEqual([]);
+    expect(exportedBeforeRemove.data.piiLeakLog?.events).toHaveLength(1);
+
+    const removeIdRes = await sendRequest('REMOVE_MONITORED_IDENTITY', {
+      id: savedIdentities[0]!.id,
+    });
+    expect(removeIdRes.ok).toBe(true);
+    expect(
+      (await store.getSettings()).piiMonitor?.monitoredIdentities ?? [],
+    ).toHaveLength(0);
+
+    const trustRes = await sendRequest('TRUST_PII_DOMAIN', {
+      domain: 'checkout.example',
+    });
+    expect(trustRes.ok).toBe(true);
+    expect(
+      (await store.getSettings()).piiMonitor?.trustedDomains,
+    ).toContain('checkout.example');
+
+    const exported = await store.exportConfig({
+      includeAnalytics: true,
+      now: fixedNow,
+    });
+    expect(exported.data.piiLeakLog?.events).toHaveLength(1);
+
+    expect((await sendRequest('DISMISS_PII_ALERTS')).ok).toBe(true);
+    expect((await sendRequest('CLEAR_PII_LEAK_LOG')).ok).toBe(true);
+    expect((await store.getPiiLeakLog()).events).toHaveLength(0);
+  });
 });

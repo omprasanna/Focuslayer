@@ -23,6 +23,7 @@ import {
 import { browser, type Browser } from 'wxt/browser';
 import {
   computeEmailSecurityReport,
+  computePiiLeakReport,
   computeThreatReport,
   computeWeeklySummary,
   type WeeklyAnalyticsSummary,
@@ -189,6 +190,7 @@ export function PopupApp({
     useState<TabThreatSnapshot | null>(null);
   const [unreadThreatAlerts, setUnreadThreatAlerts] = useState(0);
   const [unreadEmailAlerts, setUnreadEmailAlerts] = useState(0);
+  const [unreadPiiAlerts, setUnreadPiiAlerts] = useState(0);
   const [incognitoAllowed, setIncognitoAllowed] = useState(false);
   const [notice, setNotice] = useState<PopupNotice | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -239,6 +241,7 @@ export function PopupApp({
       nextWebUsage,
       nextThreatLog,
       nextEmailAlertLog,
+      nextPiiLeakLog,
     ] = await Promise.all([
       storageStore.getSettings(),
       storageStore.getProfiles(),
@@ -247,6 +250,7 @@ export function PopupApp({
       storageStore.getWebUsage(),
       storageStore.getThreatLog(),
       storageStore.getEmailAlertLog(),
+      storageStore.getPiiLeakLog(),
     ]);
 
     const [effectiveRes, incognitoRes] = await Promise.all([
@@ -274,6 +278,9 @@ export function PopupApp({
     setUnreadEmailAlerts(
       computeEmailSecurityReport(nextEmailAlertLog, { now: currentNow })
         .unreadAlerts,
+    );
+    setUnreadPiiAlerts(
+      computePiiLeakReport(nextPiiLeakLog, { now: currentNow }).unreadAlerts,
     );
   }, [storageStore]);
 
@@ -2244,6 +2251,50 @@ export function PopupApp({
                 type="button"
                 aria-label="Manage Suspicious Email Monitoring"
                 onClick={() => void openOptions('email')}
+                className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Manage
+              </button>
+            </div>
+          ) : null}
+
+          {/* PII Guard (when monitoring enabled) */}
+          {effectiveState?.piiMonitor?.enabled !== false ? (
+            <div
+              className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldCheck
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{
+                    color:
+                      unreadPiiAlerts > 0
+                        ? 'var(--fl-danger)'
+                        : 'var(--fl-accent)',
+                  }}
+                  aria-hidden="true"
+                />
+                <span
+                  className="truncate text-[11.5px]"
+                  style={{ color: 'var(--fl-text-muted)' }}
+                >
+                  PII Guard:{' '}
+                  <span
+                    className="tabular-nums"
+                    style={{ color: 'var(--fl-text)' }}
+                  >
+                    {unreadPiiAlerts > 0
+                      ? `${unreadPiiAlerts} alert${unreadPiiAlerts === 1 ? '' : 's'}`
+                      : 'Active'}
+                  </span>
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="Manage Personal Information Leak Monitoring"
+                onClick={() => void openOptions('pii')}
                 className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
                 style={{ color: 'var(--fl-text-muted)' }}
               >

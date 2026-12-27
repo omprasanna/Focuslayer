@@ -10,6 +10,7 @@ import {
   createAnalyticsEngine,
   createBlocklistEngine,
   createFocusScheduler,
+  createPiiMonitor,
   createPomodoroEngine,
   createThreatMonitor,
   createTimeTracker,
@@ -28,6 +29,7 @@ function runSafely(label: string, task: () => Promise<unknown>): void {
 export default defineBackground(() => {
   const analytics = createAnalyticsEngine({ store: storageStore });
   const threatMonitor = createThreatMonitor({ store: storageStore });
+  const piiMonitor = createPiiMonitor({ store: storageStore });
   const blocklistEngine = createBlocklistEngine({
     store: storageStore,
     onThreatBlocked: (payload) => {
@@ -57,6 +59,7 @@ export default defineBackground(() => {
     const results = await Promise.allSettled([
       trackerMonitor.refreshConfig(),
       threatMonitor.refreshConfig(),
+      piiMonitor.refreshConfig(),
       blocklistEngine.syncRules(),
       timeTracker.ensureAlarm(),
       timeTracker.syncFromBrowserState(now),
@@ -81,12 +84,14 @@ export default defineBackground(() => {
     pomodoro,
     trackerMonitor,
     threatMonitor,
+    piiMonitor,
   });
 
   browser.webRequest?.onBeforeRequest?.addListener(
     (details) => {
       trackerMonitor.handleBeforeRequest(details);
       threatMonitor.handleBeforeRequest(details);
+      piiMonitor.handleBeforeRequest(details);
       return undefined;
     },
     { urls: ['<all_urls>'] },
@@ -94,6 +99,7 @@ export default defineBackground(() => {
 
   runSafely('trackerMonitor init', () => trackerMonitor.refreshConfig());
   runSafely('threatMonitor init', () => threatMonitor.refreshConfig());
+  runSafely('piiMonitor init', () => piiMonitor.refreshConfig());
 
   browser.runtime.onInstalled.addListener(() => {
     runSafely('onInstalled bootstrap', bootstrap);

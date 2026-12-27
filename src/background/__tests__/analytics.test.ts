@@ -6,6 +6,7 @@ import {
   computeEmailSecurityReport,
   computeFilteredTwelveWeekReport,
   computeNextMidnightMs,
+  computePiiLeakReport,
   computeThreatReport,
   computeTrackerReport,
   computeWebUsageReport,
@@ -396,6 +397,70 @@ describe('analyticsEngine', () => {
     await engine.runMidnightMaintenance(now);
     expect((await store.getEmailAlertLog()).events.map((e) => e.id)).toEqual([
       'em-new',
+    ]);
+  });
+
+  it('computes PII leak reports and prunes >84-day entries on midnight maintenance', async () => {
+    const now = new Date(2026, 11, 20, 12, 0, 0);
+    const expiredDay = new Date(2026, 8, 20, 12, 0, 0);
+
+    await store.recordPiiLeak(
+      {
+        id: 'pii-new',
+        fingerprint: 'pii_00000002',
+        timestamp: now.toISOString(),
+        dateKey: getLocalDateKey(now),
+        domain: 'example.com',
+        leakType: 'credit_card',
+        severity: 'high',
+        source: 'clipboard_paste',
+        label: 'Payment card number detected',
+        redactedPreview: '****-****-****-4242',
+      },
+      now,
+    );
+
+    const currentLog = await store.getPiiLeakLog();
+    await fakeBrowser.storage.local.set({
+      'fl:pii_leak_log': {
+        ...currentLog,
+        events: [
+          ...currentLog.events,
+          {
+            id: 'pii-old',
+            fingerprint: 'pii_00000001',
+            timestamp: expiredDay.toISOString(),
+            dateKey: getLocalDateKey(expiredDay),
+            domain: 'old.example',
+            leakType: 'url_pii',
+            severity: 'medium',
+            source: 'url',
+            label: 'Email exposed in URL',
+            redactedPreview: 'email=a***@old.example',
+          },
+        ],
+      },
+    });
+
+    const report = computePiiLeakReport(await store.getPiiLeakLog(), {
+      range: '7d',
+      now,
+    });
+    expect(report.totalEvents).toBe(1);
+    expect(report.highRiskCount).toBe(1);
+    expect(report.unreadAlerts).toBe(2);
+    expect(report.byType.credit_card).toBe(1);
+
+    await store.acknowledgePiiAlerts(now);
+    expect(
+      computePiiLeakReport(await store.getPiiLeakLog(), { range: '7d', now })
+        .unreadAlerts,
+    ).toBe(0);
+
+    const engine = createAnalyticsEngine({ store });
+    await engine.runMidnightMaintenance(now);
+    expect((await store.getPiiLeakLog()).events.map((e) => e.id)).toEqual([
+      'pii-new',
     ]);
   });
 });

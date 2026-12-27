@@ -11,6 +11,8 @@ import {
   type EmailAlertLog,
   type EmailMonitorConfig,
   type GlobalSettings,
+  type PiiLeakLog,
+  type PiiMonitorConfig,
   type PlatformId,
   type PlatformRulesMap,
   type PomodoroConfig,
@@ -389,6 +391,25 @@ export function createDefaultEmailAlertLog(): EmailAlertLog {
   };
 }
 
+export function createDefaultPiiMonitorConfig(): PiiMonitorConfig {
+  return {
+    enabled: true,
+    showInlineBanner: true,
+    scanUrls: true,
+    scanForms: true,
+    warnInsecureHttp: true,
+    monitoredIdentities: [],
+    trustedDomains: [],
+  };
+}
+
+export function createDefaultPiiLeakLog(): PiiLeakLog {
+  return {
+    events: [],
+    lastAcknowledgedAt: null,
+  };
+}
+
 export function createDefaultPomodoroConfig(): PomodoroConfig {
   return {
     workMinutes: 25,
@@ -456,6 +477,7 @@ export function createDefaultGlobalSettings(
     trackingMonitor: createDefaultTrackingMonitorConfig(),
     threatProtection: createDefaultThreatProtectionConfig(),
     emailMonitor: createDefaultEmailMonitorConfig(),
+    piiMonitor: createDefaultPiiMonitorConfig(),
     pomodoro: createDefaultPomodoroConfig(),
     trackBrowserWideUsage: true,
     updatedAt: timestamp,
@@ -539,5 +561,6 @@ export function createDefaultStorageState(
     [STORAGE_KEYS.TRACKER_LOG]: {},
     [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
     [STORAGE_KEYS.EMAIL_ALERT_LOG]: createDefaultEmailAlertLog(),
+    [STORAGE_KEYS.PII_LEAK_LOG]: createDefaultPiiLeakLog(),
   };
 }

@@ -26,6 +26,8 @@ import {
   createDefaultBlockedPageAppearance,
   createDefaultEmailAlertLog,
   createDefaultEmailMonitorConfig,
+  createDefaultPiiLeakLog,
+  createDefaultPiiMonitorConfig,
   createDefaultPomodoroConfig,
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
@@ -50,6 +52,8 @@ import type {
   EffectiveState,
   EmailAlertLog,
   EmailMonitorConfig,
+  PiiLeakLog,
+  PiiMonitorConfig,
   FocusLayerExportV1,
   FocusSchedule,
   GlobalSettings,
@@ -178,6 +182,9 @@ export function OptionsApp({
   const [emailAlertLog, setEmailAlertLog] = useState<EmailAlertLog>(() =>
     createDefaultEmailAlertLog(),
   );
+  const [piiLeakLog, setPiiLeakLog] = useState<PiiLeakLog>(() =>
+    createDefaultPiiLeakLog(),
+  );
   const [incognitoAllowed, setIncognitoAllowed] = useState(false);
   const [effectiveState, setEffectiveState] = useState<EffectiveState | null>(
     null,
@@ -222,6 +229,7 @@ export function OptionsApp({
       nextTrackerLog,
       nextThreatLog,
       nextEmailAlertLog,
+      nextPiiLeakLog,
     ] = await Promise.all([
       storageStore.getSettings(),
       storageStore.getProfiles(),
@@ -236,6 +244,7 @@ export function OptionsApp({
       storageStore.getTrackerLog(),
       storageStore.getThreatLog(),
       storageStore.getEmailAlertLog(),
+      storageStore.getPiiLeakLog(),
     ]);
 
     const effectiveRes = await sendRequest('GET_EFFECTIVE_STATE', {});
@@ -260,6 +269,7 @@ export function OptionsApp({
     setTrackerLog(nextTrackerLog);
     setThreatLog(nextThreatLog);
     setEmailAlertLog(nextEmailAlertLog);
+    setPiiLeakLog(nextPiiLeakLog);
     setEffectiveState(nextEffective);
 
     const nextActiveId = nextEffective.effectiveProfileId;
@@ -293,6 +303,7 @@ export function OptionsApp({
         nextTrackerLog,
         nextThreatLog,
         nextEmailAlertLog,
+        nextPiiLeakLog,
       });
       setStorageBytes(serialized.length);
     } catch {
@@ -1313,6 +1324,91 @@ export function OptionsApp({
     return true;
   };
 
+  const handleUpdatePiiMonitorConfig = async (
+    patch: Partial<Omit<PiiMonitorConfig, 'monitoredIdentities'>>,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_PII_MONITOR_CONFIG', patch);
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Personal Information Leak Monitoring settings.',
+    });
+    return true;
+  };
+
+  const handleAddMonitoredIdentity = async (
+    kind: 'email' | 'phone',
+    value: string,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('ADD_MONITORED_IDENTITY', { kind, value });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: `Added hashed ${kind} identity for local leak monitoring.`,
+    });
+    return true;
+  };
+
+  const handleRemoveMonitoredIdentity = async (
+    id: string,
+  ): Promise<boolean> => {
+    const res = await sendRequest('REMOVE_MONITORED_IDENTITY', { id });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleDismissPiiAlerts = async (): Promise<boolean> => {
+    const res = await sendRequest('DISMISS_PII_ALERTS');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    return true;
+  };
+
+  const handleClearPiiLeakLog = async (): Promise<boolean> => {
+    const res = await sendRequest('CLEAR_PII_LEAK_LOG');
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Cleared personal information leak log.',
+    });
+    return true;
+  };
+
+  const handleTrustPiiDomain = async (domain: string): Promise<boolean> => {
+    const res = await sendRequest('TRUST_PII_DOMAIN', { domain });
+    if (!res.ok) {
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: `Added ${domain} to trusted PII monitoring domains.`,
+    });
+    return true;
+  };
+
   const handleExportJson = async (
     includeAnalytics: boolean,
   ): Promise<FocusLayerExportV1 | null> => {
@@ -1782,6 +1878,7 @@ export function OptionsApp({
               trackerLog={trackerLog}
               threatLog={threatLog}
               emailAlertLog={emailAlertLog}
+              piiLeakLog={piiLeakLog}
               trackBrowserWideUsage={settings.trackBrowserWideUsage !== false}
               trackingMonitor={
                 settings.trackingMonitor ?? createDefaultTrackingMonitorConfig()
@@ -1792,6 +1889,9 @@ export function OptionsApp({
               }
               emailMonitor={
                 settings.emailMonitor ?? createDefaultEmailMonitorConfig()
+              }
+              piiMonitor={
+                settings.piiMonitor ?? createDefaultPiiMonitorConfig()
               }
               now={now}
               onClearAnalytics={handleClearAnalytics}
@@ -1804,6 +1904,12 @@ export function OptionsApp({
               onDismissEmailAlerts={handleDismissEmailAlerts}
               onClearEmailAlertLog={handleClearEmailAlertLog}
               onTrustEmailSenderDomain={handleTrustEmailSenderDomain}
+              onUpdatePiiMonitorConfig={handleUpdatePiiMonitorConfig}
+              onAddMonitoredIdentity={handleAddMonitoredIdentity}
+              onRemoveMonitoredIdentity={handleRemoveMonitoredIdentity}
+              onDismissPiiAlerts={handleDismissPiiAlerts}
+              onClearPiiLeakLog={handleClearPiiLeakLog}
+              onTrustPiiDomain={handleTrustPiiDomain}
             />
           ) : (
             <BackupSettingsTab

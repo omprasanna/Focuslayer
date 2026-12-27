@@ -1468,4 +1468,60 @@ describe('OptionsApp', () => {
       (await store.getSettings()).emailMonitor?.trustedSenderDomains,
     ).toContain('phish.example');
   });
+
+  it('displays Personal Information Leak Monitoring KPIs, breach audit, password hygiene check, dismisses alerts, and trusts site in #pii', async () => {
+    await store.recordDomainUsage('dropbox.com', 120, true, fixedNow);
+    await store.recordPiiLeak(
+      {
+        id: 'pii-ui-1',
+        fingerprint: 'pii_12345678',
+        timestamp: fixedNow.toISOString(),
+        dateKey: '2026-12-20',
+        domain: 'untrusted.example',
+        leakType: 'credit_card',
+        severity: 'high',
+        source: 'clipboard_paste',
+        label: 'Payment card number detected (Luhn verified)',
+        redactedPreview: '****-****-****-4242',
+      },
+      fixedNow,
+    );
+
+    await renderOptions('#pii');
+
+    expect(
+      container.querySelector('[data-fl-pii-section="true"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-fl-pii-kpi="events"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-pii-kpi="high-risk"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-pii-kpi="breaches"]')?.textContent,
+    ).toContain('1');
+    expect(
+      container.querySelector('[data-fl-pii-events="true"]')?.textContent,
+    ).toContain('****-****-****-4242');
+
+    await clickEl(findButton('Dismiss alerts (1)'));
+    expect(
+      container.querySelector('[data-fl-pii-kpi="unread"]')?.textContent,
+    ).toContain('0');
+
+    await clickEl(findButton('Trust site'));
+    expect(
+      (await store.getSettings()).piiMonitor?.trustedDomains,
+    ).toContain('untrusted.example');
+
+    const removeTrustedBtn = container.querySelector(
+      'button[aria-label="Remove trusted PII site untrusted.example"]',
+    ) as HTMLButtonElement | null;
+    expect(removeTrustedBtn).not.toBeNull();
+    await clickEl(removeTrustedBtn!);
+    expect(
+      (await store.getSettings()).piiMonitor?.trustedDomains,
+    ).not.toContain('untrusted.example');
+  });
 });

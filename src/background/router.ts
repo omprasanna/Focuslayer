@@ -9,6 +9,7 @@ import {
   BUILT_IN_PROFILE_IDS,
   createDefaultAdultContentConfig,
   createDefaultEmailMonitorConfig,
+  createDefaultPiiMonitorConfig,
   createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
   createDefaultThreatProtectionConfig,
@@ -33,6 +34,7 @@ import type {
 import type { AnalyticsEngine } from './analytics.ts';
 import type { BlocklistEngine } from './blocklistEngine.ts';
 import { createPomodoroEngine, type PomodoroEngine } from './pomodoro.ts';
+import type { PiiMonitor } from './piiMonitor.ts';
 import type { ThreatMonitor } from './threatMonitor.ts';
 import type { TrackerMonitor } from './trackerMonitor.ts';
 import { sha256Hex } from '../utils/crypto.ts';
@@ -45,6 +47,12 @@ import {
 import { findOverlappingSchedule } from '../utils/scheduleOverlap.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
 import { resolveWebmailProvider } from '../utils/emailSecurity.ts';
+import {
+  computePiiLeakFingerprint,
+  isPrivateOrLoopbackHost,
+  maskIdentityValue,
+  normalizeIdentityValue,
+} from '../utils/piiSecurity.ts';
 import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
 
 export { sha256Hex };
@@ -109,6 +117,12 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'DISMISS_EMAIL_ALERTS',
   'CLEAR_EMAIL_ALERT_LOG',
   'TRUST_EMAIL_SENDER_DOMAIN',
+  'UPDATE_PII_MONITOR_CONFIG',
+  'ADD_MONITORED_IDENTITY',
+  'REMOVE_MONITORED_IDENTITY',
+  'DISMISS_PII_ALERTS',
+  'CLEAR_PII_LEAK_LOG',
+  'TRUST_PII_DOMAIN',
   'REVOKE_SITE_UNLOCK',
   'RESET_ALL_SETTINGS',
   'CLEAR_ANALYTICS',
@@ -160,6 +174,7 @@ export interface BackgroundRouterDeps {
   pomodoro?: PomodoroEngine;
   trackerMonitor?: TrackerMonitor;
   threatMonitor?: ThreatMonitor;
+  piiMonitor?: PiiMonitor;
   storageArea?: StorageAreaLike;
   now?: () => Date;
   broadcastState?: (effectiveState: EffectiveState) => Promise<void>;
@@ -478,6 +493,7 @@ export function registerBackgroundMessageRouter(
       const updated = await deps.store.setPaused(paused);
       await deps.trackerMonitor?.refreshConfig();
       await deps.threatMonitor?.refreshConfig();
+      await deps.piiMonitor?.refreshConfig();
       await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: updated };
@@ -1043,6 +1059,7 @@ export function registerBackgroundMessageRouter(
       await deps.store.clearAnalytics();
       deps.trackerMonitor?.clearLiveState();
       deps.threatMonitor?.clearLiveState();
+      deps.piiMonitor?.clearLiveState();
       await publishCurrentState();
       return { ok: true, data: undefined };
     }),
@@ -1338,6 +1355,7 @@ export function registerBackgroundMessageRouter(
       await deps.analytics.scheduleMidnightAlarm(currentTime);
       await deps.trackerMonitor?.refreshConfig();
       await deps.threatMonitor?.refreshConfig();
+      await deps.piiMonitor?.refreshConfig();
       await deps.blocklistEngine?.syncRules();
       await publishCurrentState();
       return { ok: true, data: result.data };
@@ -2843,6 +2861,238 @@ export function registerBackgroundMessageRouter(
       },
     ),
 
+    UPDATE_PII_MONITOR_CONFIG: guard(
+      'UPDATE_PII_MONITOR_CONFIG',
+      async (payload) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev = settings.piiMonitor ?? createDefaultPiiMonitorConfig();
+        const nextTrusted =
+          payload.trustedDomains !== undefined
+            ? [
+                ...new Set(
+                  payload.trustedDomains
+                    .map((raw) => normalizeDomainInput(raw))
+                    .filter(
+                      (
+                        res,
+                      ): res is { ok: true; domain: string; pathPrefix?: string } =>
+                        res.ok,
+                    )
+                    .map((res) => res.domain),
+                ),
+              ].slice(0, 200)
+            : prev.trustedDomains;
+
+        const next = {
+          enabled: payload.enabled ?? prev.enabled,
+          showInlineBanner: payload.showInlineBanner ?? prev.showInlineBanner,
+          scanUrls: payload.scanUrls ?? prev.scanUrls,
+          scanForms: payload.scanForms ?? prev.scanForms,
+          warnInsecureHttp: payload.warnInsecureHttp ?? prev.warnInsecureHttp,
+          monitoredIdentities: prev.monitoredIdentities,
+          trustedDomains: nextTrusted,
+        };
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          piiMonitor: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.piiMonitor?.refreshConfig();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    ADD_MONITORED_IDENTITY: guard(
+      'ADD_MONITORED_IDENTITY',
+      async ({ kind, value }) => {
+        const normalized = normalizeIdentityValue(kind, value);
+        if (!normalized) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message:
+              kind === 'email'
+                ? 'Enter a valid email address.'
+                : 'Enter a valid phone number (7–15 digits).',
+          };
+        }
+        const valueHash = await sha256Hex(normalized);
+        const maskedLabel = maskIdentityValue(kind, value);
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev = settings.piiMonitor ?? createDefaultPiiMonitorConfig();
+        if (prev.monitoredIdentities.length >= 50) {
+          return {
+            ok: false,
+            error: 'INVALID_PAYLOAD',
+            message: 'Maximum of 50 monitored identities reached.',
+          };
+        }
+        if (
+          prev.monitoredIdentities.some(
+            (item) => item.kind === kind && item.valueHash === valueHash,
+          )
+        ) {
+          return { ok: true, data: settings };
+        }
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          piiMonitor: {
+            ...prev,
+            monitoredIdentities: [
+              ...prev.monitoredIdentities,
+              {
+                id: crypto.randomUUID(),
+                kind,
+                maskedLabel,
+                valueHash,
+                createdAt: currentTime.toISOString(),
+              },
+            ],
+          },
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.piiMonitor?.refreshConfig();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    REMOVE_MONITORED_IDENTITY: guard(
+      'REMOVE_MONITORED_IDENTITY',
+      async ({ id }) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev = settings.piiMonitor ?? createDefaultPiiMonitorConfig();
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          piiMonitor: {
+            ...prev,
+            monitoredIdentities: prev.monitoredIdentities.filter(
+              (item) => item.id !== id,
+            ),
+          },
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.piiMonitor?.refreshConfig();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
+
+    REPORT_PII_LEAK: async (payload, sender) => {
+      const senderUrl = sender.tab?.url;
+      const domain = extractRegistrableHost(senderUrl);
+      if (!domain || isPrivateOrLoopbackHost(domain)) {
+        return { ok: true, data: { recorded: false, unreadCount: 0 } };
+      }
+
+      const currentTime = now();
+      const settings = await deps.store.getSettings();
+      const piiConfig = settings.piiMonitor ?? createDefaultPiiMonitorConfig();
+      if (!piiConfig.enabled || settings.isPaused) {
+        return { ok: true, data: { recorded: false, unreadCount: 0 } };
+      }
+      if (
+        payload.leakType === 'insecure_password' &&
+        !piiConfig.warnInsecureHttp
+      ) {
+        return { ok: true, data: { recorded: false, unreadCount: 0 } };
+      }
+      if (
+        payload.leakType !== 'insecure_password' &&
+        (payload.source === 'form_input' ||
+          payload.source === 'clipboard_paste') &&
+        !piiConfig.scanForms
+      ) {
+        return { ok: true, data: { recorded: false, unreadCount: 0 } };
+      }
+
+      if (
+        piiConfig.trustedDomains.some(
+          (d) => domain === d || domain.endsWith(`.${d}`),
+        )
+      ) {
+        return { ok: true, data: { recorded: false, unreadCount: 0 } };
+      }
+
+      const fingerprint = computePiiLeakFingerprint(
+        domain,
+        payload.leakType,
+        payload.source,
+        payload.redactedPreview,
+      );
+      const { log, recorded } = await deps.store.recordPiiLeak(
+        {
+          id: crypto.randomUUID(),
+          fingerprint,
+          timestamp: currentTime.toISOString(),
+          dateKey: getLocalDateKey(currentTime),
+          domain,
+          leakType: payload.leakType,
+          severity: payload.severity,
+          source: payload.source,
+          label: payload.label,
+          redactedPreview: payload.redactedPreview,
+        },
+        currentTime,
+      );
+
+      const lastAckMs = log.lastAcknowledgedAt
+        ? Date.parse(log.lastAcknowledgedAt)
+        : 0;
+      const unreadCount = log.events.filter((e) => {
+        const ts = Date.parse(e.timestamp);
+        return !Number.isNaN(ts) && ts > lastAckMs;
+      }).length;
+
+      if (recorded) {
+        await publishCurrentState();
+      }
+      return { ok: true, data: { recorded, unreadCount } };
+    },
+
+    DISMISS_PII_ALERTS: guard('DISMISS_PII_ALERTS', async () => {
+      const updated = await deps.store.acknowledgePiiAlerts(now());
+      await publishCurrentState();
+      return { ok: true, data: updated };
+    }),
+
+    CLEAR_PII_LEAK_LOG: guard('CLEAR_PII_LEAK_LOG', async () => {
+      await deps.store.clearPiiLeakLog();
+      deps.piiMonitor?.clearLiveState();
+      await publishCurrentState();
+      return { ok: true, data: undefined };
+    }),
+
+    TRUST_PII_DOMAIN: guard('TRUST_PII_DOMAIN', async ({ domain }) => {
+      const currentTime = now();
+      const result = normalizeDomainInput(domain);
+      if (!result.ok) {
+        return {
+          ok: false,
+          error: 'INVALID_PAYLOAD',
+          message: result.error,
+        };
+      }
+      const settings = await deps.store.getSettings();
+      const prev = settings.piiMonitor ?? createDefaultPiiMonitorConfig();
+      const merged = [
+        ...new Set([...prev.trustedDomains, result.domain]),
+      ].slice(0, 200);
+      const updated = await deps.store.saveSettings({
+        ...settings,
+        piiMonitor: { ...prev, trustedDomains: merged },
+        updatedAt: currentTime.toISOString(),
+      });
+      await deps.piiMonitor?.refreshConfig();
+      await publishCurrentState();
+      return { ok: true, data: updated };
+    }),
+
     RESET_ALL_SETTINGS: guard('RESET_ALL_SETTINGS', async () => {
       const currentTime = now();
       const settings = await deps.store.getSettings();
@@ -2864,8 +3114,10 @@ export function registerBackgroundMessageRouter(
       const resetSettings = await deps.store.resetAllSettings(currentTime);
       deps.trackerMonitor?.clearLiveState();
       deps.threatMonitor?.clearLiveState();
+      deps.piiMonitor?.clearLiveState();
       await deps.trackerMonitor?.refreshConfig();
       await deps.threatMonitor?.refreshConfig();
+      await deps.piiMonitor?.refreshConfig();
       await deps.timeTracker.resetMidnight(currentTime);
       await deps.scheduler.evaluateSchedules(currentTime);
       await deps.analytics.scheduleMidnightAlarm(currentTime);

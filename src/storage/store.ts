@@ -25,6 +25,8 @@ import {
   IntentionalityConfigSchema,
   KeywordFilterSchema,
   PLATFORM_IDS,
+  PiiLeakLogSchema,
+  PiiMonitorConfigSchema,
   PlatformIdSchema,
   PomodoroConfigSchema,
   PomodoroRuntimeStateSchema,
@@ -59,6 +61,8 @@ import {
   type FocusSchedule,
   type GlobalSettings,
   type KeywordFilter,
+  type PiiLeakEvent,
+  type PiiLeakLog,
   type PlatformId,
   type StorageKey,
   type StorageSchemaMap,
@@ -82,6 +86,8 @@ import {
   createDefaultEmailAlertLog,
   createDefaultEmailMonitorConfig,
   createDefaultGlobalSettings,
+  createDefaultPiiLeakLog,
+  createDefaultPiiMonitorConfig,
   createDefaultPomodoroConfig,
   createDefaultPomodoroRuntimeState,
   createDefaultSiteAccessConfig,
@@ -269,6 +275,23 @@ function pruneEmailAlertLog(
   const events = log.events
     .filter((event) => event.dateKey >= cutoffKey)
     .slice(0, MAX_EMAIL_ALERTS);
+  return {
+    events,
+    lastAcknowledgedAt: log.lastAcknowledgedAt,
+  };
+}
+
+const MAX_PII_LEAK_EVENTS = 500;
+
+function prunePiiLeakLog(
+  log: PiiLeakLog,
+  now: Date = new Date(),
+  retentionDays: number = ANALYTICS_RETENTION_DAYS,
+): PiiLeakLog {
+  const cutoffKey = getCutoffDateKey(now, retentionDays);
+  const events = log.events
+    .filter((event) => event.dateKey >= cutoffKey)
+    .slice(0, MAX_PII_LEAK_EVENTS);
   return {
     events,
     lastAcknowledgedAt: log.lastAcknowledgedAt,
@@ -474,6 +497,9 @@ export function migrateRawStorage(
       const parsedEmailMonitor = EmailMonitorConfigSchema.safeParse(
         legacy['emailMonitor'],
       );
+      const parsedPiiMonitor = PiiMonitorConfigSchema.safeParse(
+        legacy['piiMonitor'],
+      );
       const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
@@ -513,6 +539,9 @@ export function migrateRawStorage(
         emailMonitor: parsedEmailMonitor.success
           ? parsedEmailMonitor.data
           : createDefaultEmailMonitorConfig(),
+        piiMonitor: parsedPiiMonitor.success
+          ? parsedPiiMonitor.data
+          : createDefaultPiiMonitorConfig(),
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
@@ -751,6 +780,19 @@ export function migrateRawStorage(
     didMigrate = true;
   }
 
+  // Personal Information Leak Log (prune >84 days, cap 500)
+  const piiLeakLogNorm = normalizeRecord(
+    raw[STORAGE_KEYS.PII_LEAK_LOG],
+    PiiLeakLogSchema,
+    defaults[STORAGE_KEYS.PII_LEAK_LOG],
+  );
+  if (piiLeakLogNorm.usedFallback) didMigrate = true;
+
+  const prunedPiiLeakLog = prunePiiLeakLog(piiLeakLogNorm.value, now);
+  if (prunedPiiLeakLog.events.length !== piiLeakLogNorm.value.events.length) {
+    didMigrate = true;
+  }
+
   let migrated: StorageSchemaMap = {
     [STORAGE_KEYS.SETTINGS]: settings,
     [STORAGE_KEYS.PROFILES]: profiles,
@@ -766,6 +808,7 @@ export function migrateRawStorage(
     [STORAGE_KEYS.TRACKER_LOG]: prunedTrackerLog,
     [STORAGE_KEYS.THREAT_LOG]: prunedThreatLog,
     [STORAGE_KEYS.EMAIL_ALERT_LOG]: prunedEmailAlertLog,
+    [STORAGE_KEYS.PII_LEAK_LOG]: prunedPiiLeakLog,
   };
 
   for (const step of MIGRATIONS) {
@@ -1635,6 +1678,63 @@ export function createStorageStore(
     return pruned;
   }
 
+  // --- Personal Information Leak Log (84-day rolling window, newest-first, max 500) ---
+
+  async function getPiiLeakLog(): Promise<PiiLeakLog> {
+    return readValidatedKey(
+      STORAGE_KEYS.PII_LEAK_LOG,
+      PiiLeakLogSchema,
+      createDefaultPiiLeakLog(),
+    );
+  }
+
+  async function recordPiiLeak(
+    event: PiiLeakEvent,
+    now: Date = new Date(),
+  ): Promise<{ log: PiiLeakLog; recorded: boolean }> {
+    const current = await getPiiLeakLog();
+    const alreadyExists = current.events.some(
+      (existing) =>
+        existing.fingerprint === event.fingerprint &&
+        existing.dateKey === event.dateKey,
+    );
+    if (alreadyExists) {
+      return { log: current, recorded: false };
+    }
+    const next = prunePiiLeakLog(
+      {
+        events: [event, ...current.events],
+        lastAcknowledgedAt: current.lastAcknowledgedAt,
+      },
+      now,
+    );
+    await writeKey(STORAGE_KEYS.PII_LEAK_LOG, next);
+    return { log: next, recorded: true };
+  }
+
+  async function acknowledgePiiAlerts(
+    now: Date = new Date(),
+  ): Promise<PiiLeakLog> {
+    const current = await getPiiLeakLog();
+    const next: PiiLeakLog = {
+      ...current,
+      lastAcknowledgedAt: now.toISOString(),
+    };
+    await writeKey(STORAGE_KEYS.PII_LEAK_LOG, next);
+    return next;
+  }
+
+  async function pruneExpiredPiiLeakLog(
+    now: Date = new Date(),
+  ): Promise<PiiLeakLog> {
+    const current = await getPiiLeakLog();
+    const pruned = prunePiiLeakLog(current, now);
+    if (pruned.events.length !== current.events.length) {
+      await writeKey(STORAGE_KEYS.PII_LEAK_LOG, pruned);
+    }
+    return pruned;
+  }
+
   // --- Effective State Resolver ---
 
   async function getEffectiveState(options?: {
@@ -1801,6 +1901,7 @@ export function createStorageStore(
       threatProtection:
         settings.threatProtection ?? createDefaultThreatProtectionConfig(),
       emailMonitor: settings.emailMonitor ?? createDefaultEmailMonitorConfig(),
+      piiMonitor: settings.piiMonitor ?? createDefaultPiiMonitorConfig(),
       pomodoroConfig,
       pomodoro,
       trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
@@ -1922,6 +2023,10 @@ export function createStorageStore(
           emailMonitor:
             settingsWithoutLock.emailMonitor ??
             createDefaultEmailMonitorConfig(),
+          piiMonitor: {
+            ...(settingsWithoutLock.piiMonitor ?? createDefaultPiiMonitorConfig()),
+            monitoredIdentities: [],
+          },
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
           trackBrowserWideUsage:
@@ -1942,6 +2047,7 @@ export function createStorageStore(
               trackerLog: await getTrackerLog(),
               threatLog: await getThreatLog(),
               emailAlertLog: await getEmailAlertLog(),
+              piiLeakLog: await getPiiLeakLog(),
             }
           : {}),
       },
@@ -2031,6 +2137,15 @@ export function createStorageStore(
           createDefaultThreatProtectionConfig(),
         emailMonitor:
           data.settings.emailMonitor ?? createDefaultEmailMonitorConfig(),
+        piiMonitor: data.settings.piiMonitor
+          ? {
+              ...data.settings.piiMonitor,
+              monitoredIdentities:
+                data.settings.piiMonitor.monitoredIdentities.length > 0
+                  ? data.settings.piiMonitor.monitoredIdentities
+                  : (existingSettings.piiMonitor?.monitoredIdentities ?? []),
+            }
+          : (existingSettings.piiMonitor ?? createDefaultPiiMonitorConfig()),
         pomodoro: sanitizedPomodoro,
         trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,
@@ -2088,6 +2203,13 @@ export function createStorageStore(
       if (data.emailAlertLog !== undefined) {
         updates[STORAGE_KEYS.EMAIL_ALERT_LOG] = pruneEmailAlertLog(
           data.emailAlertLog,
+          now,
+        );
+      }
+
+      if (data.piiLeakLog !== undefined) {
+        updates[STORAGE_KEYS.PII_LEAK_LOG] = prunePiiLeakLog(
+          data.piiLeakLog,
           now,
         );
       }
@@ -2163,6 +2285,13 @@ export function createStorageStore(
     clearEmailAlertLog: exclusive(async (): Promise<void> => {
       await writeKey(STORAGE_KEYS.EMAIL_ALERT_LOG, createDefaultEmailAlertLog());
     }),
+    getPiiLeakLog,
+    recordPiiLeak: exclusive(recordPiiLeak),
+    acknowledgePiiAlerts: exclusive(acknowledgePiiAlerts),
+    pruneExpiredPiiLeakLog: exclusive(pruneExpiredPiiLeakLog),
+    clearPiiLeakLog: exclusive(async (): Promise<void> => {
+      await writeKey(STORAGE_KEYS.PII_LEAK_LOG, createDefaultPiiLeakLog());
+    }),
     clearAnalytics: exclusive(async (): Promise<void> => {
       await storageArea.set({
         [STORAGE_KEYS.ANALYTICS]: {},
@@ -2170,6 +2299,7 @@ export function createStorageStore(
         [STORAGE_KEYS.TRACKER_LOG]: {},
         [STORAGE_KEYS.THREAT_LOG]: createDefaultThreatLog(),
         [STORAGE_KEYS.EMAIL_ALERT_LOG]: createDefaultEmailAlertLog(),
+        [STORAGE_KEYS.PII_LEAK_LOG]: createDefaultPiiLeakLog(),
       });
     }),
     getEffectiveState,

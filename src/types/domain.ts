@@ -481,6 +481,71 @@ export const EmailAlertLogSchema = z.object({
 });
 export type EmailAlertLog = z.infer<typeof EmailAlertLogSchema>;
 
+export const PII_LEAK_TYPES = [
+  'credit_card',
+  'ssn',
+  'api_key',
+  'private_key',
+  'insecure_password',
+  'url_pii',
+  'monitored_identity',
+] as const;
+export const PiiLeakTypeSchema = z.enum(PII_LEAK_TYPES);
+export type PiiLeakType = z.infer<typeof PiiLeakTypeSchema>;
+
+export const PII_LEAK_SOURCES = [
+  'url',
+  'form_input',
+  'clipboard_paste',
+] as const;
+export const PiiLeakSourceSchema = z.enum(PII_LEAK_SOURCES);
+export type PiiLeakSource = z.infer<typeof PiiLeakSourceSchema>;
+
+export const PiiSeveritySchema = z.enum(['high', 'medium']);
+export type PiiSeverity = z.infer<typeof PiiSeveritySchema>;
+
+export const MonitoredIdentitySchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(['email', 'phone']),
+  maskedLabel: z.string().min(1).max(160),
+  valueHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/i, 'Expected 64-character SHA-256 hex digest'),
+  createdAt: IsoDateTimeSchema,
+});
+export type MonitoredIdentity = z.infer<typeof MonitoredIdentitySchema>;
+
+export const PiiMonitorConfigSchema = z.object({
+  enabled: z.boolean(),
+  showInlineBanner: z.boolean(),
+  scanUrls: z.boolean(),
+  scanForms: z.boolean(),
+  warnInsecureHttp: z.boolean(),
+  monitoredIdentities: z.array(MonitoredIdentitySchema).max(50),
+  trustedDomains: z.array(z.string().min(1).max(253)).max(200),
+});
+export type PiiMonitorConfig = z.infer<typeof PiiMonitorConfigSchema>;
+
+export const PiiLeakEventSchema = z.object({
+  id: z.string().min(1),
+  fingerprint: z.string().min(1).max(64),
+  timestamp: IsoDateTimeSchema,
+  dateKey: IsoDateSchema,
+  domain: z.string().min(1).max(253),
+  leakType: PiiLeakTypeSchema,
+  severity: PiiSeveritySchema,
+  source: PiiLeakSourceSchema,
+  label: z.string().min(1).max(200),
+  redactedPreview: z.string().min(1).max(160),
+});
+export type PiiLeakEvent = z.infer<typeof PiiLeakEventSchema>;
+
+export const PiiLeakLogSchema = z.object({
+  events: z.array(PiiLeakEventSchema).max(500),
+  lastAcknowledgedAt: IsoDateTimeSchema.nullable(),
+});
+export type PiiLeakLog = z.infer<typeof PiiLeakLogSchema>;
+
 export const POMODORO_PHASES = [
   'IDLE',
   'WORK',
@@ -532,6 +597,7 @@ export const GlobalSettingsSchema = z.object({
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
   threatProtection: ThreatProtectionConfigSchema.optional(),
   emailMonitor: EmailMonitorConfigSchema.optional(),
+  piiMonitor: PiiMonitorConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -809,6 +875,7 @@ export const EffectiveStateSchema = z.object({
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
   threatProtection: ThreatProtectionConfigSchema.optional(),
   emailMonitor: EmailMonitorConfigSchema.optional(),
+  piiMonitor: PiiMonitorConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
@@ -841,6 +908,7 @@ export const ExportedSettingsSchema = z.strictObject({
   trackingMonitor: TrackingMonitorConfigSchema.optional(),
   threatProtection: ThreatProtectionConfigSchema.optional(),
   emailMonitor: EmailMonitorConfigSchema.optional(),
+  piiMonitor: PiiMonitorConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -877,6 +945,7 @@ export const FocusLayerExportV1Schema = z
       trackerLog: TrackerLogMapSchema.optional(),
       threatLog: ThreatLogSchema.optional(),
       emailAlertLog: EmailAlertLogSchema.optional(),
+      piiLeakLog: PiiLeakLogSchema.optional(),
     }),
   })
   .superRefine((envelope, ctx) => {
