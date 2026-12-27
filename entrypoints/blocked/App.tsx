@@ -182,7 +182,9 @@ export function BlockedApp() {
     const hash =
       info.reason === 'threat'
         ? 'threats'
-        : info.reason === 'scheduled_block'
+        : info.reason === 'incognito_blocked'
+          ? 'incognito'
+          : info.reason === 'scheduled_block'
           ? 'schedules'
           : 'blocklist';
     try {
@@ -266,7 +268,7 @@ export function BlockedApp() {
     ? `${effectiveDomain}${info.pathPrefix}`
     : effectiveDomain;
   const subtitle = isIncognitoBlocked
-    ? 'FocusLayer · Adult Content Blocker'
+    ? 'FocusLayer · Incognito-Mode Blocking'
     : isThreat
       ? `FocusLayer · Threat Protection${info.threatCategory ? ` (${info.threatCategory})` : ''}`
       : isAdultContent
@@ -281,7 +283,7 @@ export function BlockedApp() {
               : 'FocusLayer · Whitelist-Only Mode'
             : 'FocusLayer · Custom Blocklist';
   const defaultBlockedMessage = isIncognitoBlocked
-    ? 'Incognito / Private Mode is disabled while Adult Content Blocking is active. Use a normal browser window to continue browsing safely.'
+    ? 'Incognito / Private Mode is blocked by FocusLayer. Use a normal browser window or adjust Incognito-Mode Blocking in Settings.'
     : isThreat
       ? info.threatLabel
         ? `Blocked locally by FocusLayer Threat Protection: ${info.threatLabel}. Close this tab to stay safe.`

@@ -2078,6 +2078,79 @@ export function PopupApp({
             </div>
           ) : null}
 
+          {/* Standalone Incognito-Mode Blocking (when enabled) */}
+          {effectiveState?.incognitoBlocking?.enabled
+            ? (() => {
+                const inc = effectiveState.incognitoBlocking;
+                const adultForcesClose = Boolean(
+                  effectiveState.adultContent?.enabled &&
+                    effectiveState.adultContent.blockIncognito,
+                );
+                const hasActiveScheduleOrStrictPomodoro = Boolean(
+                  effectiveState.activeScheduleName ||
+                    effectiveState.activeScheduleWhitelistOnly,
+                );
+                const waitingForSchedule =
+                  !adultForcesClose &&
+                  inc.blockDuringSchedulesOnly &&
+                  !hasActiveScheduleOrStrictPomodoro;
+                const effectiveMode = adultForcesClose
+                  ? 'close_windows'
+                  : inc.mode;
+                const statusColor = effectiveState.isPaused
+                  ? 'var(--fl-text-muted)'
+                  : !incognitoAllowed && inc.warnWhenPermissionMissing
+                    ? 'var(--fl-warning)'
+                    : waitingForSchedule
+                      ? 'var(--fl-text-muted)'
+                      : 'var(--fl-accent)';
+                const statusLabel = effectiveState.isPaused
+                  ? 'Paused'
+                  : !incognitoAllowed && inc.warnWhenPermissionMissing
+                    ? 'Allow Incognito!'
+                    : waitingForSchedule
+                      ? 'Schedule only (idle)'
+                      : effectiveMode === 'close_windows'
+                        ? 'Auto-closing'
+                        : effectiveMode === 'block_page'
+                          ? 'Blocked page'
+                          : 'Enforcing rules';
+
+                return (
+                  <div
+                    className="flex items-center justify-between gap-2 border-t px-2.5 py-2"
+                    style={{ borderColor: 'var(--fl-border)' }}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ShieldCheck
+                        className="h-3.5 w-3.5 shrink-0"
+                        style={{ color: statusColor }}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="truncate text-[11.5px]"
+                        style={{ color: 'var(--fl-text-muted)' }}
+                      >
+                        Incognito:{' '}
+                        <span style={{ color: 'var(--fl-text)' }}>
+                          {statusLabel}
+                        </span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Manage Incognito-Mode Blocking"
+                      onClick={() => void openOptions('incognito')}
+                      className="shrink-0 cursor-pointer text-[11px] font-medium underline-offset-2 hover:underline"
+                      style={{ color: 'var(--fl-text-muted)' }}
+                    >
+                      Manage
+                    </button>
+                  </div>
+                );
+              })()
+            : null}
+
           {/* Adult Content Filter (when active) */}
           {effectiveState?.adultContent?.enabled ? (
             <div

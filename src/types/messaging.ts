@@ -11,6 +11,7 @@ import {
   EmailRiskLevelSchema,
   FocusScheduleSchema,
   FrictionLockConfigSchema,
+  IncognitoBlockingConfigSchema,
   IntentionalityConfigSchema,
   KeywordFilterSchema,
   PiiLeakSourceSchema,
@@ -37,6 +38,7 @@ import {
   type FocusLayerExportV1,
   type FocusSchedule,
   type GlobalSettings,
+  type IncognitoBlockingMode,
   type IntentionalityConfig,
   type KeywordFilter,
   type PiiLeakLog,
@@ -216,6 +218,7 @@ export const RequestPayloadSchemas = {
     signals: z.array(z.string()).max(10),
   }),
   GET_INCOGNITO_STATUS: z.void(),
+  UPDATE_INCOGNITO_BLOCKING_CONFIG: IncognitoBlockingConfigSchema.partial(),
   OPEN_EXTENSION_SETTINGS: z.void(),
   UPDATE_POMODORO_CONFIG: PomodoroConfigSchema.partial(),
   POMODORO_CONTROL: z.object({
@@ -416,6 +419,12 @@ export interface RequestPayloadMap {
     signals: string[];
   };
   GET_INCOGNITO_STATUS: void;
+  UPDATE_INCOGNITO_BLOCKING_CONFIG: {
+    enabled?: boolean;
+    mode?: IncognitoBlockingMode;
+    blockDuringSchedulesOnly?: boolean;
+    warnWhenPermissionMissing?: boolean;
+  };
   OPEN_EXTENSION_SETTINGS: void;
   UPDATE_POMODORO_CONFIG: {
     workMinutes?: number;
@@ -587,7 +596,13 @@ export interface RequestResponseMap {
   UPDATE_WHITELIST_ONLY_MODE: GlobalSettings;
   UPDATE_ADULT_CONTENT_CONFIG: GlobalSettings;
   REPORT_ADULT_PAGE_DETECTED: { blocked: boolean; redirectUrl: string | null };
-  GET_INCOGNITO_STATUS: { allowed: boolean; blockIncognitoActive: boolean };
+  GET_INCOGNITO_STATUS: {
+    allowed: boolean;
+    blockIncognitoActive: boolean;
+    mode: IncognitoBlockingMode | null;
+    effectiveActive: boolean;
+  };
+  UPDATE_INCOGNITO_BLOCKING_CONFIG: GlobalSettings;
   OPEN_EXTENSION_SETTINGS: { opened: boolean; manualHint?: string };
   UPDATE_POMODORO_CONFIG: GlobalSettings;
   POMODORO_CONTROL: PomodoroRuntimeState;

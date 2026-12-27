@@ -22,6 +22,7 @@ import {
   FocusScheduleSchema,
   FrictionLockConfigSchema,
   GlobalSettingsSchema,
+  IncognitoBlockingConfigSchema,
   IntentionalityConfigSchema,
   KeywordFilterSchema,
   PLATFORM_IDS,
@@ -86,6 +87,7 @@ import {
   createDefaultEmailAlertLog,
   createDefaultEmailMonitorConfig,
   createDefaultGlobalSettings,
+  createDefaultIncognitoBlockingConfig,
   createDefaultPiiLeakLog,
   createDefaultPiiMonitorConfig,
   createDefaultPomodoroConfig,
@@ -500,6 +502,9 @@ export function migrateRawStorage(
       const parsedPiiMonitor = PiiMonitorConfigSchema.safeParse(
         legacy['piiMonitor'],
       );
+      const parsedIncognitoBlocking = IncognitoBlockingConfigSchema.safeParse(
+        legacy['incognitoBlocking'],
+      );
       const parsedPomodoro = PomodoroConfigSchema.safeParse(legacy['pomodoro']);
 
       settings = {
@@ -542,6 +547,9 @@ export function migrateRawStorage(
         piiMonitor: parsedPiiMonitor.success
           ? parsedPiiMonitor.data
           : createDefaultPiiMonitorConfig(),
+        incognitoBlocking: parsedIncognitoBlocking.success
+          ? parsedIncognitoBlocking.data
+          : createDefaultIncognitoBlockingConfig(),
         pomodoro: parsedPomodoro.success
           ? parsedPomodoro.data
           : createDefaultPomodoroConfig(),
@@ -1902,6 +1910,8 @@ export function createStorageStore(
         settings.threatProtection ?? createDefaultThreatProtectionConfig(),
       emailMonitor: settings.emailMonitor ?? createDefaultEmailMonitorConfig(),
       piiMonitor: settings.piiMonitor ?? createDefaultPiiMonitorConfig(),
+      incognitoBlocking:
+        settings.incognitoBlocking ?? createDefaultIncognitoBlockingConfig(),
       pomodoroConfig,
       pomodoro,
       trackBrowserWideUsage: settings.trackBrowserWideUsage !== false,
@@ -2027,6 +2037,9 @@ export function createStorageStore(
             ...(settingsWithoutLock.piiMonitor ?? createDefaultPiiMonitorConfig()),
             monitoredIdentities: [],
           },
+          incognitoBlocking:
+            settingsWithoutLock.incognitoBlocking ??
+            createDefaultIncognitoBlockingConfig(),
           pomodoro:
             settingsWithoutLock.pomodoro ?? createDefaultPomodoroConfig(),
           trackBrowserWideUsage:
@@ -2146,6 +2159,9 @@ export function createStorageStore(
                   : (existingSettings.piiMonitor?.monitoredIdentities ?? []),
             }
           : (existingSettings.piiMonitor ?? createDefaultPiiMonitorConfig()),
+        incognitoBlocking:
+          data.settings.incognitoBlocking ??
+          createDefaultIncognitoBlockingConfig(),
         pomodoro: sanitizedPomodoro,
         trackBrowserWideUsage: data.settings.trackBrowserWideUsage !== false,
         updatedAt: importedAt,

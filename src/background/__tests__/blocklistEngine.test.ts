@@ -1272,4 +1272,122 @@ describe('blocklistEngine', () => {
     );
     expect(tabsApi.update).not.toHaveBeenCalled();
   });
+
+  it('enforces standalone incognitoBlocking across close_windows, block_page, enforce_rules, and blockDuringSchedulesOnly', async () => {
+    const mockTabs: Browser.tabs.Tab[] = [
+      { id: 101, windowId: 10, incognito: true, url: 'https://blocked.example/' } as Browser.tabs.Tab,
+      { id: 102, windowId: 10, incognito: true, url: 'https://allowed.example/' } as Browser.tabs.Tab,
+      { id: 103, windowId: 10, incognito: true, url: 'chrome-extension://test-id/blocked.html?reason=incognito_blocked' } as Browser.tabs.Tab,
+    ];
+    const tabsApi = {
+      query: vi.fn(async () => mockTabs),
+      update: vi.fn(async () => ({} as Browser.tabs.Tab)),
+      remove: vi.fn(async () => {}),
+    };
+    const windowsApi = {
+      getAll: vi.fn(async () => [{ id: 10, incognito: true } as Browser.windows.Window]),
+      remove: vi.fn(async () => {}),
+    };
+    const dnrApi: DnrApiLike = {
+      getDynamicRules: vi.fn(async () => []),
+      updateDynamicRules: vi.fn(async () => {}),
+    };
+    const engine = createBlocklistEngine({
+      store,
+      storageArea: fakeBrowser.storage.local,
+      dnrApi,
+      tabsApi,
+      windowsApi,
+      getExtensionUrl: (p) => `chrome-extension://test-id${p}`,
+      now: () => new Date(NOW_ISO),
+    });
+
+    await store.saveBlocklist([
+      {
+        id: 'b-inc-1',
+        domain: 'blocked.example',
+        matchSubdomains: true,
+        redirectUrl: null,
+        enabled: true,
+        createdAt: NOW_ISO,
+      },
+    ]);
+
+    // 1. enforce_rules: blocks only blocked.example inside incognito, leaves allowed.example and window intact
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      incognitoBlocking: {
+        enabled: true,
+        mode: 'enforce_rules',
+        blockDuringSchedulesOnly: false,
+        warnWhenPermissionMissing: true,
+      },
+    });
+    await engine.syncRules();
+    expect(windowsApi.remove).not.toHaveBeenCalled();
+    expect(tabsApi.update).toHaveBeenCalledTimes(1);
+    expect(tabsApi.update).toHaveBeenCalledWith(101, {
+      url: expect.stringContaining('reason=blocklist'),
+    });
+
+    // 2. block_page: redirects non-extension incognito tabs, does NOT redirect-loop blocked.html
+    tabsApi.update.mockClear();
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      incognitoBlocking: {
+        enabled: true,
+        mode: 'block_page',
+        blockDuringSchedulesOnly: false,
+        warnWhenPermissionMissing: true,
+      },
+    });
+    await engine.syncRules();
+    expect(windowsApi.remove).not.toHaveBeenCalled();
+    expect(tabsApi.update).toHaveBeenCalledTimes(2);
+    const redirectedIds = (tabsApi.update.mock.calls as unknown[][]).map((c) => c[0]);
+    expect(redirectedIds).toContain(101);
+    expect(redirectedIds).toContain(102);
+    expect(redirectedIds).not.toContain(103);
+
+    // 2b. handleIncognitoTabCreated does NOT redirect an extension tab whose URL is only in pendingUrl
+    tabsApi.update.mockClear();
+    const pendingExtTab = {
+      id: 104,
+      windowId: 10,
+      incognito: true,
+      url: '',
+      pendingUrl: 'chrome-extension://test-id/options.html#incognito',
+    } as Browser.tabs.Tab;
+    const blockedPendingExt = await engine.handleIncognitoTabCreated(pendingExtTab);
+    expect(blockedPendingExt).toBe(false);
+    expect(tabsApi.update).not.toHaveBeenCalled();
+
+    // 3. blockDuringSchedulesOnly: inactive when no schedule matches
+    tabsApi.update.mockClear();
+    await store.saveSettings({
+      ...(await store.getSettings()),
+      incognitoBlocking: {
+        enabled: true,
+        mode: 'close_windows',
+        blockDuringSchedulesOnly: true,
+        warnWhenPermissionMissing: true,
+      },
+    });
+    await engine.syncRules();
+    expect(windowsApi.remove).not.toHaveBeenCalled();
+
+    // Activate a schedule matching NOW_ISO (Sunday/Monday check via Date.getDay)
+    const nowDate = new Date(NOW_ISO);
+    await store.upsertSchedule({
+      id: 'sched-inc-1',
+      name: 'Focus Incognito',
+      profileId: 'default',
+      daysOfWeek: [nowDate.getDay()],
+      startTime: '00:00',
+      endTime: '23:59',
+      enabled: true,
+    });
+    await engine.syncRules();
+    expect(windowsApi.remove).toHaveBeenCalledWith(10);
+  });
 });

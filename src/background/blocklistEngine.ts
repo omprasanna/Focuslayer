@@ -8,6 +8,7 @@ import {
   type CustomBlockEntry,
   type DomainExceptionEntry,
   type GlobalSettings,
+  type IncognitoBlockingMode,
   type ScheduledDomainRule,
   type TempSiteUnlock,
   type ThreatProtectionConfig,
@@ -1149,6 +1150,8 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     scheduledBlock?: ActiveScheduledBlockContext,
     adultContent?: AdultContentConfig,
     threatProtection?: ThreatProtectionConfig,
+    incognitoMode?: IncognitoBlockingMode | null,
+    skipHandledIncognito = false,
   ): Promise<number> {
     if (isPaused || !tabsApi) return 0;
 
@@ -1159,13 +1162,31 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       return 0;
     }
 
+    const effectiveIncognitoMode: IncognitoBlockingMode | null =
+      incognitoMode !== undefined
+        ? incognitoMode
+        : adultContent?.enabled && adultContent.blockIncognito
+          ? 'close_windows'
+          : null;
+
     let redirected = 0;
     for (const tab of tabs) {
       if (typeof tab.id !== 'number' || !tab.url) continue;
-      if (tab.incognito && adultContent?.enabled && adultContent.blockIncognito) {
-        await closeOrBlockIncognitoTab(tab.id);
-        redirected += 1;
-        continue;
+      if (tab.incognito) {
+        if (effectiveIncognitoMode === 'close_windows') {
+          if (skipHandledIncognito) continue;
+          await closeOrBlockIncognitoTab(tab.id);
+          redirected += 1;
+          continue;
+        }
+        if (effectiveIncognitoMode === 'block_page') {
+          if (skipHandledIncognito) continue;
+          if (!isExtensionTab(tab)) {
+            await redirectIncognitoTabToBlockedPage(tab.id);
+            redirected += 1;
+          }
+          continue;
+        }
       }
       const evaluation = evaluateCustomBlockForUrl(
         tab.url,
@@ -1256,6 +1277,44 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     return redirected;
   }
 
+  function isExtensionBlockedPageUrl(url: string | undefined): boolean {
+    if (!url) return false;
+    try {
+      const originPrefix = getExtensionUrl('');
+      if (!originPrefix) return false;
+      const normalizedPrefix = originPrefix.endsWith('/')
+        ? originPrefix
+        : `${originPrefix}/`;
+      return url.startsWith(normalizedPrefix);
+    } catch {
+      return false;
+    }
+  }
+
+  function isExtensionTab(
+    tab: { url?: string; pendingUrl?: string } | undefined,
+    changeInfoUrl?: string,
+  ): boolean {
+    return (
+      isExtensionBlockedPageUrl(changeInfoUrl) ||
+      isExtensionBlockedPageUrl(tab?.url) ||
+      isExtensionBlockedPageUrl(tab?.pendingUrl)
+    );
+  }
+
+  async function redirectIncognitoTabToBlockedPage(
+    tabId: number,
+  ): Promise<void> {
+    if (!tabsApi) return;
+    try {
+      await tabsApi.update(tabId, {
+        url: getExtensionUrl(buildBlockedPageUrl({}, 'incognito_blocked')),
+      });
+    } catch {
+      // Ignore if tab closed before redirect.
+    }
+  }
+
   async function closeOrBlockIncognitoTab(tabId: number): Promise<void> {
     if (tabsApi?.remove) {
       try {
@@ -1265,23 +1324,94 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
         // Fallback to redirecting to the blocked page below.
       }
     }
-    if (tabsApi) {
-      try {
-        await tabsApi.update(tabId, {
-          url: getExtensionUrl(buildBlockedPageUrl({}, 'incognito_blocked')),
-        });
-      } catch {
-        // Ignore if tab closed before fallback redirect.
-      }
+    await redirectIncognitoTabToBlockedPage(tabId);
+  }
+
+  function resolveEffectiveIncognitoMode(
+    settings: GlobalSettings,
+    hasActiveScheduleOrStrictPomodoro: boolean,
+    isPaused: boolean,
+  ): IncognitoBlockingMode | null {
+    if (isPaused) return null;
+    if (settings.adultContent?.enabled && settings.adultContent.blockIncognito) {
+      return 'close_windows';
     }
+    const standalone = settings.incognitoBlocking;
+    if (!standalone?.enabled) return null;
+    if (
+      standalone.blockDuringSchedulesOnly &&
+      !hasActiveScheduleOrStrictPomodoro
+    ) {
+      return null;
+    }
+    return standalone.mode;
+  }
+
+  async function resolveScheduleFlagForIncognito(
+    settings: GlobalSettings,
+    nowDate: Date,
+    scheduledBlock?: ActiveScheduledBlockContext,
+  ): Promise<boolean> {
+    if (scheduledBlock) return true;
+    if (
+      !settings.incognitoBlocking?.enabled ||
+      !settings.incognitoBlocking.blockDuringSchedulesOnly
+    ) {
+      return false;
+    }
+    const [schedules, profiles] = await Promise.all([
+      store.getSchedules(),
+      store.getProfiles(),
+    ]);
+    return findActiveSchedule(schedules, profiles, nowDate) !== undefined;
+  }
+
+  async function resolveCurrentIncognitoMode(
+    settings: GlobalSettings,
+    nowDate: Date = now(),
+    scheduledBlock?: ActiveScheduledBlockContext,
+    isPausedOverride?: boolean,
+  ): Promise<IncognitoBlockingMode | null> {
+    const isPaused = isPausedOverride ?? settings.isPaused === true;
+    if (isPaused) return null;
+    if (settings.adultContent?.enabled && settings.adultContent.blockIncognito) {
+      return 'close_windows';
+    }
+    if (!settings.incognitoBlocking?.enabled) return null;
+    const hasSchedule = await resolveScheduleFlagForIncognito(
+      settings,
+      nowDate,
+      scheduledBlock,
+    );
+    return resolveEffectiveIncognitoMode(settings, hasSchedule, isPaused);
   }
 
   async function enforceIncognitoBlock(
-    adultContent: AdultContentConfig | undefined,
-    isPaused: boolean,
+    effectiveMode: IncognitoBlockingMode | null,
   ): Promise<number> {
-    if (isPaused || !adultContent?.enabled || !adultContent.blockIncognito) {
+    if (!effectiveMode || effectiveMode === 'enforce_rules') {
       return 0;
+    }
+
+    if (effectiveMode === 'block_page') {
+      if (!tabsApi) return 0;
+      let redirectedCount = 0;
+      try {
+        const tabs = await tabsApi.query({});
+        for (const tab of tabs) {
+          if (
+            tab.incognito &&
+            typeof tab.id === 'number' &&
+            !isExtensionTab(tab)
+          ) {
+            await redirectIncognitoTabToBlockedPage(tab.id);
+            redirectedCount += 1;
+          }
+        }
+      } catch {
+        // Ignore tabs query errors.
+      }
+      return redirectedCount;
     }
 
     let closedCount = 0;
@@ -1325,12 +1455,19 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
   ): Promise<boolean> {
     if (!win.incognito || typeof win.id !== 'number') return false;
     const settings = await store.getSettings();
-    const adultContent = settings.adultContent;
-    if (
-      settings.isPaused ||
-      !adultContent?.enabled ||
-      !adultContent.blockIncognito
-    ) {
+    const baseScheduled = await resolveActiveScheduledBlock(now());
+    const { isPaused, scheduledBlock } = await resolvePomodoroOverlay(
+      settings,
+      now().getTime(),
+      baseScheduled,
+    );
+    const mode = await resolveCurrentIncognitoMode(
+      settings,
+      now(),
+      scheduledBlock,
+      isPaused,
+    );
+    if (mode !== 'close_windows') {
       return false;
     }
     if (windowsApi) {
@@ -1349,13 +1486,25 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
   ): Promise<boolean> {
     if (!tab.incognito || typeof tab.id !== 'number') return false;
     const settings = await store.getSettings();
-    const adultContent = settings.adultContent;
-    if (
-      settings.isPaused ||
-      !adultContent?.enabled ||
-      !adultContent.blockIncognito
-    ) {
+    const baseScheduled = await resolveActiveScheduledBlock(now());
+    const { isPaused, scheduledBlock } = await resolvePomodoroOverlay(
+      settings,
+      now().getTime(),
+      baseScheduled,
+    );
+    const mode = await resolveCurrentIncognitoMode(
+      settings,
+      now(),
+      scheduledBlock,
+      isPaused,
+    );
+    if (!mode || mode === 'enforce_rules') {
       return false;
+    }
+    if (mode === 'block_page') {
+      if (isExtensionTab(tab)) return false;
+      await redirectIncognitoTabToBlockedPage(tab.id);
+      return true;
     }
     if (typeof tab.windowId === 'number' && windowsApi) {
       try {
@@ -1520,7 +1669,13 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     }
 
     await scheduleNextExpiryAlarm(tempUnlocks);
-    await enforceIncognitoBlock(adultContent, isPaused);
+    const effectiveIncognitoMode = await resolveCurrentIncognitoMode(
+      settings,
+      currentNow,
+      scheduledBlock,
+      isPaused,
+    );
+    await enforceIncognitoBlock(effectiveIncognitoMode);
     await enforceOpenTabs(
       blocklist,
       exceptions,
@@ -1531,6 +1686,8 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
       scheduledBlock,
       adultContent,
       threatProtection,
+      effectiveIncognitoMode,
+      true,
     );
   }
 
@@ -1704,14 +1861,32 @@ export function createBlocklistEngine(options: BlocklistEngineOptions) {
     tab?: Browser.tabs.Tab,
   ): Promise<boolean> {
     if (tab?.incognito) {
-      const settings = await store.getSettings();
-      if (
-        !settings.isPaused &&
-        settings.adultContent?.enabled &&
-        settings.adultContent.blockIncognito
-      ) {
+      const currentNow = now();
+      const [settings, baseScheduled] = await Promise.all([
+        store.getSettings(),
+        resolveActiveScheduledBlock(currentNow),
+      ]);
+      const { isPaused, scheduledBlock } = await resolvePomodoroOverlay(
+        settings,
+        currentNow.getTime(),
+        baseScheduled,
+      );
+      const incognitoMode = await resolveCurrentIncognitoMode(
+        settings,
+        currentNow,
+        scheduledBlock,
+        isPaused,
+      );
+      if (incognitoMode === 'close_windows') {
         await handleIncognitoTabCreated(tab);
         return true;
+      }
+      if (incognitoMode === 'block_page') {
+        if (!isExtensionTab(tab, changeInfo.url)) {
+          await redirectIncognitoTabToBlockedPage(tabId);
+          return true;
+        }
+        return false;
       }
     }
 

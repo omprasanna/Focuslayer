@@ -27,6 +27,7 @@ import {
   createDefaultBlockedPageAppearance,
   createDefaultEmailAlertLog,
   createDefaultEmailMonitorConfig,
+  createDefaultIncognitoBlockingConfig,
   createDefaultPiiLeakLog,
   createDefaultPiiMonitorConfig,
   createDefaultPomodoroConfig,
@@ -58,6 +59,7 @@ import type {
   FocusLayerExportV1,
   FocusSchedule,
   GlobalSettings,
+  IncognitoBlockingConfig,
   IntentionalityConfig,
   KeywordFilter,
   PlatformId,
@@ -142,6 +144,23 @@ function getTabIcon(id: OptionsTabId) {
   }
 }
 
+function resolveScrollTargetId(rawHash: string): string | null {
+  const clean = rawHash.replace(/^#/, '').trim().toLowerCase();
+  if (
+    clean === 'tracking' ||
+    clean === 'threats' ||
+    clean === 'email' ||
+    clean === 'pii' ||
+    clean === 'incognito'
+  ) {
+    return clean;
+  }
+  if (clean === 'private') {
+    return 'incognito';
+  }
+  return null;
+}
+
 export function OptionsApp({
   storageStore = defaultStorageStore,
   now = DEFAULT_NOW,
@@ -165,10 +184,7 @@ export function OptionsApp({
   const [activeTab, setActiveTab] = useState<OptionsTabId>(initialRoute.tab);
   const [pendingScrollId, setPendingScrollId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
-    const clean = window.location.hash.replace(/^#/, '').trim().toLowerCase();
-    return ['tracking', 'threats', 'email', 'pii'].includes(clean)
-      ? clean
-      : null;
+    return resolveScrollTargetId(window.location.hash);
   });
   const [rulesSubSection, setRulesSubSection] = useState<RulesSubSection>(
     initialRoute.subSection ?? 'all',
@@ -362,9 +378,7 @@ export function OptionsApp({
       if (resolved.subSection) {
         setRulesSubSection(resolved.subSection);
       }
-      if (['tracking', 'threats', 'email', 'pii'].includes(clean)) {
-        setPendingScrollId(clean);
-      }
+      setPendingScrollId(resolveScrollTargetId(clean));
     };
     window.addEventListener('hashchange', handleHashChange);
 
@@ -399,11 +413,7 @@ export function OptionsApp({
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', `#${clean}`);
     }
-    if (['tracking', 'threats', 'email', 'pii'].includes(clean)) {
-      setPendingScrollId(clean);
-    } else {
-      setPendingScrollId(null);
-    }
+    setPendingScrollId(resolveScrollTargetId(clean));
   };
 
   useEffect(() => {
@@ -944,7 +954,9 @@ export function OptionsApp({
     if (
       activeTab !== 'blocklist' &&
       activeTab !== 'security' &&
-      !settings?.adultContent?.blockIncognito
+      activeTab !== 'friction' &&
+      !settings?.adultContent?.blockIncognito &&
+      !settings?.incognitoBlocking?.enabled
     ) {
       return;
     }
@@ -981,7 +993,11 @@ export function OptionsApp({
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [activeTab, settings?.adultContent?.blockIncognito]);
+  }, [
+    activeTab,
+    settings?.adultContent?.blockIncognito,
+    settings?.incognitoBlocking?.enabled,
+  ]);
 
   const handleUpdateAdultContentConfig = async (
     patch: Partial<AdultContentConfig>,
@@ -1486,6 +1502,33 @@ export function OptionsApp({
     return true;
   };
 
+  const handleUpdateIncognitoBlockingConfig = async (
+    patch: Partial<IncognitoBlockingConfig>,
+  ): Promise<boolean> => {
+    setNotice(null);
+    const res = await sendRequest('UPDATE_INCOGNITO_BLOCKING_CONFIG', patch);
+    if (!res.ok) {
+      if (res.error === 'LOCKED_BY_FRICTION') {
+        openFrictionGate({
+          actionLabel: 'Update Incognito-Mode Blocking',
+          cancelMessage: res.message,
+          retry: async () => {
+            await handleUpdateIncognitoBlockingConfig(patch);
+          },
+        });
+        return false;
+      }
+      showError(res.message, res.error);
+      return false;
+    }
+    await loadSnapshot();
+    showNotice({
+      kind: 'success',
+      message: 'Saved Incognito-Mode Blocking settings.',
+    });
+    return true;
+  };
+
   const handleExportJson = async (
     includeAnalytics: boolean,
   ): Promise<FocusLayerExportV1 | null> => {
@@ -1938,8 +1981,15 @@ export function OptionsApp({
             <FrictionLocksTab
               settings={settings}
               isFrictionLocked={effectiveState.isFrictionLocked}
+              incognitoBlocking={
+                settings.incognitoBlocking ??
+                createDefaultIncognitoBlockingConfig()
+              }
+              incognitoAllowed={incognitoAllowed}
               now={now}
               onUpdateFrictionLock={handleUpdateFrictionLock}
+              onUpdateIncognitoBlockingConfig={handleUpdateIncognitoBlockingConfig}
+              onOpenExtensionSettings={handleOpenExtensionSettings}
               onLockNow={handleLockNow}
               onOpenUnlockModal={(opts) =>
                 openFrictionGate({

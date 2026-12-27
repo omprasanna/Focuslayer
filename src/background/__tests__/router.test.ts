@@ -2206,4 +2206,73 @@ describe('background message router', () => {
       fixedNow.toISOString(),
     );
   });
+
+  it('gates loosening UPDATE_INCOGNITO_BLOCKING_CONFIG behind Friction Lock and reports unified GET_INCOGNITO_STATUS', async () => {
+    mountRouter();
+
+    const pinHash = await sha256Hex('2468');
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      incognitoBlocking: {
+        enabled: true,
+        mode: 'close_windows',
+        blockDuringSchedulesOnly: false,
+        warnWhenPermissionMissing: true,
+      },
+      frictionLock: {
+        pinHash,
+        cooldownSeconds: 0,
+        phraseLockEnabled: false,
+        unlockedUntil: null,
+      },
+    });
+
+    const status = await sendRequest('GET_INCOGNITO_STATUS');
+    expect(status.ok).toBe(true);
+    if (status.ok) {
+      expect(status.data.effectiveActive).toBe(true);
+      expect(status.data.blockIncognitoActive).toBe(true);
+      expect(status.data.mode).toBe('close_windows');
+    }
+
+    const lockedDisable = await sendRequest('UPDATE_INCOGNITO_BLOCKING_CONFIG', {
+      enabled: false,
+    });
+    expect(lockedDisable.ok).toBe(false);
+    if (!lockedDisable.ok) expect(lockedDisable.error).toBe('LOCKED_BY_FRICTION');
+
+    const lockedDowngrade = await sendRequest('UPDATE_INCOGNITO_BLOCKING_CONFIG', {
+      mode: 'enforce_rules',
+    });
+    expect(lockedDowngrade.ok).toBe(false);
+    if (!lockedDowngrade.ok) expect(lockedDowngrade.error).toBe('LOCKED_BY_FRICTION');
+
+    const lockedNarrow = await sendRequest('UPDATE_INCOGNITO_BLOCKING_CONFIG', {
+      blockDuringSchedulesOnly: true,
+    });
+    expect(lockedNarrow.ok).toBe(false);
+    if (!lockedNarrow.ok) expect(lockedNarrow.error).toBe('LOCKED_BY_FRICTION');
+
+    expect(
+      (await sendRequest('VERIFY_FRICTION_UNLOCK', { method: 'PIN', value: '2468' })).ok,
+    ).toBe(true);
+    const unlockedUpdate = await sendRequest('UPDATE_INCOGNITO_BLOCKING_CONFIG', {
+      mode: 'block_page',
+      blockDuringSchedulesOnly: true,
+    });
+    expect(unlockedUpdate.ok).toBe(true);
+    if (unlockedUpdate.ok) {
+      expect(unlockedUpdate.data.incognitoBlocking?.mode).toBe('block_page');
+      expect(unlockedUpdate.data.incognitoBlocking?.blockDuringSchedulesOnly).toBe(true);
+    }
+
+    const idleScheduledStatus = await sendRequest('GET_INCOGNITO_STATUS');
+    expect(idleScheduledStatus.ok).toBe(true);
+    if (idleScheduledStatus.ok) {
+      expect(idleScheduledStatus.data.effectiveActive).toBe(false);
+      expect(idleScheduledStatus.data.blockIncognitoActive).toBe(false);
+      expect(idleScheduledStatus.data.mode).toBe(null);
+    }
+  });
 });

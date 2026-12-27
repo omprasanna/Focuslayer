@@ -60,6 +60,8 @@ export function resolveTabFromHash(rawHash: string): {
       return { tab: 'schedules' };
     case 'friction':
     case 'locks':
+    case 'incognito':
+    case 'private':
       return { tab: 'friction' };
     case 'security':
     case 'safety':

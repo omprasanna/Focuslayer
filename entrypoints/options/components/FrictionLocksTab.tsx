@@ -18,24 +18,59 @@ import {
   Type,
 } from 'lucide-react';
 import { Switch } from '../../../src/components/Switch.tsx';
-import type { GlobalSettings } from '../../../src/types/index.ts';
+import type {
+  GlobalSettings,
+  IncognitoBlockingConfig,
+  IncognitoBlockingMode,
+} from '../../../src/types/index.ts';
 import { sha256Hex } from '../../../src/utils/crypto.ts';
 
 export interface FrictionLocksTabProps {
   settings: GlobalSettings;
   isFrictionLocked: boolean;
+  incognitoBlocking: IncognitoBlockingConfig;
+  incognitoAllowed: boolean;
   now: () => Date;
   onUpdateFrictionLock: (config: {
     pinHash?: string | null;
     cooldownSeconds?: number;
     phraseLockEnabled?: boolean;
   }) => Promise<boolean>;
+  onUpdateIncognitoBlockingConfig: (
+    patch: Partial<IncognitoBlockingConfig>,
+  ) => Promise<boolean>;
+  onOpenExtensionSettings: () => Promise<void>;
   onLockNow: () => Promise<boolean>;
   onOpenUnlockModal: (opts?: {
     actionLabel?: string;
     initialView?: 'default' | 'pin_recovery';
   }) => void;
 }
+
+const INCOGNITO_MODES: ReadonlyArray<{
+  id: IncognitoBlockingMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'enforce_rules',
+    label: 'Enforce Rules in Incognito',
+    description:
+      'Keep private windows open, but enforce your blocklist, schedules, Whitelist-Only, adult, and threat rules inside them.',
+  },
+  {
+    id: 'block_page',
+    label: 'Show Blocked Page',
+    description:
+      'Redirect every Incognito/Private tab to the FocusLayer blocked screen.',
+  },
+  {
+    id: 'close_windows',
+    label: 'Auto-Close Windows',
+    description:
+      'Immediately close any Incognito/Private window or tab that opens.',
+  },
+];
 
 const PREVIEW_SAMPLE_PHRASE = 'Kf9mXp2Q7vLw4nRt8bYs6cHj3dZg5eNa1uWc8pMk';
 
@@ -49,8 +84,12 @@ function formatRemainingMmSs(ms: number): string {
 export function FrictionLocksTab({
   settings,
   isFrictionLocked,
+  incognitoBlocking,
+  incognitoAllowed,
   now,
   onUpdateFrictionLock,
+  onUpdateIncognitoBlockingConfig,
+  onOpenExtensionSettings,
   onLockNow,
   onOpenUnlockModal,
 }: FrictionLocksTabProps) {
@@ -508,6 +547,199 @@ export function FrictionLocksTab({
               aria-label="Enable 40-Character Friction-Phrase Unlock"
               onChange={(next) => void handleTogglePhraseLock(next)}
             />
+          </section>
+
+          {/* Card 4: Incognito / Private Mode Blocking */}
+          <section
+            id="incognito"
+            data-fl-incognito-section="true"
+            aria-label="Incognito-Mode Blocking"
+            className="flex flex-col gap-4 rounded-lg border p-5"
+            style={{
+              backgroundColor: 'var(--fl-surface)',
+              borderColor: 'var(--fl-border)',
+            }}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  style={{
+                    color: incognitoBlocking.enabled
+                      ? 'var(--fl-accent)'
+                      : 'var(--fl-text-muted)',
+                  }}
+                  aria-hidden="true"
+                />
+                <div>
+                  <h2 className="text-sm font-semibold">
+                    Incognito / Private Mode Blocking
+                  </h2>
+                  <p
+                    className="mt-0.5 text-[11.5px] leading-snug"
+                    style={{ color: 'var(--fl-text-muted)' }}
+                  >
+                    Standalone enforcement across private windows — choose rule
+                    enforcement, a blocked screen, or automatic window closing.
+                  </p>
+                </div>
+              </div>
+              <Switch
+                checked={incognitoBlocking.enabled}
+                aria-label="Enable Incognito-Mode Blocking"
+                onChange={(next) =>
+                  void onUpdateIncognitoBlockingConfig({ enabled: next })
+                }
+              />
+            </div>
+
+            {settings.adultContent?.enabled &&
+            settings.adultContent?.blockIncognito ? (
+              <div
+                data-fl-incognito-adult-override="true"
+                className="flex items-start gap-2 rounded-md border px-3 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: 'var(--fl-accent-subtle)',
+                  borderColor: 'var(--fl-accent-border)',
+                  color: 'var(--fl-accent)',
+                }}
+              >
+                <ShieldCheck
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>
+                  Adult Content Blocking&apos;s &ldquo;Disable Incognito&rdquo;
+                  setting is currently active and forces{' '}
+                  <strong>Auto-Close Windows</strong> regardless of the
+                  standalone mode or schedule setting below.
+                </span>
+              </div>
+            ) : null}
+
+            {incognitoAllowed ? (
+              <div
+                className="inline-flex w-fit items-center gap-1.5 rounded border px-2 py-1 text-[11px] font-medium"
+                style={{
+                  backgroundColor: 'var(--fl-accent-subtle)',
+                  borderColor: 'var(--fl-accent-border)',
+                  color: 'var(--fl-accent)',
+                }}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Incognito access: Granted</span>
+              </div>
+            ) : incognitoBlocking.warnWhenPermissionMissing ? (
+              <div
+                data-fl-incognito-permission-warning="true"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: 'var(--fl-warning-subtle)',
+                  borderColor: 'var(--fl-warning-border)',
+                  color: 'var(--fl-warning)',
+                }}
+              >
+                <div className="flex items-center gap-2">
+                  <AlertTriangle
+                    className="h-4 w-4 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Enable <strong>&ldquo;Allow in Incognito&rdquo;</strong> in
+                    your browser&apos;s extension settings so FocusLayer can
+                    enforce rules in private windows.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void onOpenExtensionSettings()}
+                  className="h-7 cursor-pointer rounded border px-2.5 text-[11px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--fl-surface)',
+                    borderColor: 'var(--fl-warning-border)',
+                    color: 'var(--fl-warning)',
+                  }}
+                >
+                  Open Extension Settings
+                </button>
+              </div>
+            ) : null}
+
+            <div className="flex flex-col gap-2">
+              <span
+                className="text-[11px] font-medium uppercase tracking-wider"
+                style={{ color: 'var(--fl-text-muted)' }}
+              >
+                Enforcement Mode
+              </span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {INCOGNITO_MODES.map((opt) => {
+                  const selected = incognitoBlocking.mode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() =>
+                        void onUpdateIncognitoBlockingConfig({ mode: opt.id })
+                      }
+                      className="flex cursor-pointer flex-col gap-1 rounded-md border p-2.5 text-left transition-colors"
+                      style={{
+                        backgroundColor: selected
+                          ? 'var(--fl-accent-subtle)'
+                          : 'var(--fl-surface-elevated)',
+                        borderColor: selected
+                          ? 'var(--fl-accent-border)'
+                          : 'var(--fl-border)',
+                        color: selected
+                          ? 'var(--fl-accent)'
+                          : 'var(--fl-text)',
+                      }}
+                    >
+                      <span className="text-xs font-semibold">{opt.label}</span>
+                      <span
+                        className="text-[10.5px] leading-snug"
+                        style={{ color: 'var(--fl-text-muted)' }}
+                      >
+                        {opt.description}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              className="flex flex-col gap-2.5 border-t pt-3 text-xs"
+              style={{ borderColor: 'var(--fl-border)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  Only enforce during active Focus Schedules / strict Pomodoro
+                </span>
+                <Switch
+                  checked={incognitoBlocking.blockDuringSchedulesOnly}
+                  aria-label="Enforce Incognito blocking during schedules only"
+                  onChange={(next) =>
+                    void onUpdateIncognitoBlockingConfig({
+                      blockDuringSchedulesOnly: next,
+                    })
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Warn when Incognito permission is missing</span>
+                <Switch
+                  checked={incognitoBlocking.warnWhenPermissionMissing}
+                  aria-label="Warn when Incognito permission is missing"
+                  onChange={(next) =>
+                    void onUpdateIncognitoBlockingConfig({
+                      warnWhenPermissionMissing: next,
+                    })
+                  }
+                />
+              </div>
+            </div>
           </section>
         </div>
 

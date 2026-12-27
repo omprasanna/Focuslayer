@@ -308,6 +308,24 @@ export const AdultContentConfigSchema = z.object({
 });
 export type AdultContentConfig = z.infer<typeof AdultContentConfigSchema>;
 
+export const INCOGNITO_BLOCKING_MODES = [
+  'enforce_rules',
+  'close_windows',
+  'block_page',
+] as const;
+export const IncognitoBlockingModeSchema = z.enum(INCOGNITO_BLOCKING_MODES);
+export type IncognitoBlockingMode = z.infer<typeof IncognitoBlockingModeSchema>;
+
+export const IncognitoBlockingConfigSchema = z.object({
+  enabled: z.boolean(),
+  mode: IncognitoBlockingModeSchema,
+  blockDuringSchedulesOnly: z.boolean(),
+  warnWhenPermissionMissing: z.boolean(),
+});
+export type IncognitoBlockingConfig = z.infer<
+  typeof IncognitoBlockingConfigSchema
+>;
+
 export const TRACKER_CATEGORIES = [
   'advertising',
   'analytics',
@@ -598,6 +616,7 @@ export const GlobalSettingsSchema = z.object({
   threatProtection: ThreatProtectionConfigSchema.optional(),
   emailMonitor: EmailMonitorConfigSchema.optional(),
   piiMonitor: PiiMonitorConfigSchema.optional(),
+  incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,
@@ -876,6 +895,7 @@ export const EffectiveStateSchema = z.object({
   threatProtection: ThreatProtectionConfigSchema.optional(),
   emailMonitor: EmailMonitorConfigSchema.optional(),
   piiMonitor: PiiMonitorConfigSchema.optional(),
+  incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
   pomodoroConfig: PomodoroConfigSchema.optional(),
   pomodoro: PomodoroRuntimeStateSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
@@ -909,6 +929,7 @@ export const ExportedSettingsSchema = z.strictObject({
   threatProtection: ThreatProtectionConfigSchema.optional(),
   emailMonitor: EmailMonitorConfigSchema.optional(),
   piiMonitor: PiiMonitorConfigSchema.optional(),
+  incognitoBlocking: IncognitoBlockingConfigSchema.optional(),
   pomodoro: PomodoroConfigSchema.optional(),
   trackBrowserWideUsage: z.boolean().optional(),
   updatedAt: IsoDateTimeSchema,

@@ -11,6 +11,7 @@ import {
   type EmailAlertLog,
   type EmailMonitorConfig,
   type GlobalSettings,
+  type IncognitoBlockingConfig,
   type PiiLeakLog,
   type PiiMonitorConfig,
   type PlatformId,
@@ -345,6 +346,15 @@ export function createDefaultAdultContentConfig(): AdultContentConfig {
   };
 }
 
+export function createDefaultIncognitoBlockingConfig(): IncognitoBlockingConfig {
+  return {
+    enabled: false,
+    mode: 'enforce_rules',
+    blockDuringSchedulesOnly: false,
+    warnWhenPermissionMissing: true,
+  };
+}
+
 export function createDefaultTrackingMonitorConfig(): TrackingMonitorConfig {
   return {
     enabled: true,
@@ -478,6 +488,7 @@ export function createDefaultGlobalSettings(
     threatProtection: createDefaultThreatProtectionConfig(),
     emailMonitor: createDefaultEmailMonitorConfig(),
     piiMonitor: createDefaultPiiMonitorConfig(),
+    incognitoBlocking: createDefaultIncognitoBlockingConfig(),
     pomodoro: createDefaultPomodoroConfig(),
     trackBrowserWideUsage: true,
     updatedAt: timestamp,

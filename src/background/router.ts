@@ -9,6 +9,7 @@ import {
   BUILT_IN_PROFILE_IDS,
   createDefaultAdultContentConfig,
   createDefaultEmailMonitorConfig,
+  createDefaultIncognitoBlockingConfig,
   createDefaultPiiMonitorConfig,
   createDefaultPomodoroConfig,
   createDefaultSiteAccessConfig,
@@ -101,6 +102,7 @@ export const PRIVILEGED_REQUEST_TYPES: ReadonlySet<RequestType> = new Set([
   'UPDATE_WHITELIST_ONLY_MODE',
   'UPDATE_ADULT_CONTENT_CONFIG',
   'GET_INCOGNITO_STATUS',
+  'UPDATE_INCOGNITO_BLOCKING_CONFIG',
   'OPEN_EXTENSION_SETTINGS',
   'UPDATE_POMODORO_CONFIG',
   'POMODORO_CONTROL',
@@ -2117,7 +2119,7 @@ export function registerBackgroundMessageRouter(
     },
 
     GET_INCOGNITO_STATUS: guard('GET_INCOGNITO_STATUS', async () => {
-      const settings = await deps.store.getSettings();
+      const effective = await deps.store.getEffectiveState({ now: now() });
       let allowed = false;
       try {
         allowed =
@@ -2125,13 +2127,89 @@ export function registerBackgroundMessageRouter(
       } catch {
         allowed = false;
       }
-      const blockIncognitoActive = Boolean(
-        !settings.isPaused &&
-          settings.adultContent?.enabled &&
-          settings.adultContent.blockIncognito,
+      const adultForcesClose = Boolean(
+        effective.adultContent?.enabled &&
+          effective.adultContent.blockIncognito,
       );
-      return { ok: true, data: { allowed, blockIncognitoActive } };
+      const standalone =
+        effective.incognitoBlocking ?? createDefaultIncognitoBlockingConfig();
+      const hasActiveScheduleOrStrictPomodoro = Boolean(
+        effective.activeScheduleName || effective.activeScheduleWhitelistOnly,
+      );
+      const standaloneActive =
+        standalone.enabled &&
+        (!standalone.blockDuringSchedulesOnly ||
+          hasActiveScheduleOrStrictPomodoro);
+      const mode = effective.isPaused
+        ? null
+        : adultForcesClose
+          ? 'close_windows'
+          : standaloneActive
+            ? standalone.mode
+            : null;
+      const effectiveActive = mode !== null;
+      return {
+        ok: true,
+        data: {
+          allowed,
+          blockIncognitoActive: effectiveActive,
+          mode,
+          effectiveActive,
+        },
+      };
     }),
+
+    UPDATE_INCOGNITO_BLOCKING_CONFIG: guard(
+      'UPDATE_INCOGNITO_BLOCKING_CONFIG',
+      async (payload) => {
+        const currentTime = now();
+        const settings = await deps.store.getSettings();
+        const prev =
+          settings.incognitoBlocking ?? createDefaultIncognitoBlockingConfig();
+        const next = {
+          enabled: payload.enabled ?? prev.enabled,
+          mode: payload.mode ?? prev.mode,
+          blockDuringSchedulesOnly:
+            payload.blockDuringSchedulesOnly ?? prev.blockDuringSchedulesOnly,
+          warnWhenPermissionMissing:
+            payload.warnWhenPermissionMissing ?? prev.warnWhenPermissionMissing,
+        };
+
+        const modeRank = (m: typeof prev.mode): number => {
+          if (m === 'close_windows') return 3;
+          if (m === 'block_page') return 2;
+          return 1;
+        };
+
+        const isLoosening =
+          (prev.enabled && !next.enabled) ||
+          (prev.enabled && next.enabled && modeRank(next.mode) < modeRank(prev.mode)) ||
+          (prev.enabled &&
+            !prev.blockDuringSchedulesOnly &&
+            next.blockDuringSchedulesOnly) ||
+          (prev.enabled &&
+            prev.warnWhenPermissionMissing &&
+            !next.warnWhenPermissionMissing);
+
+        if (isLoosening && isSettingsLocked(settings, currentTime.getTime())) {
+          return {
+            ok: false,
+            error: 'LOCKED_BY_FRICTION',
+            message:
+              'Unlock Friction Lock before disabling or loosening Incognito-Mode Blocking.',
+          };
+        }
+
+        const updated = await deps.store.saveSettings({
+          ...settings,
+          incognitoBlocking: next,
+          updatedAt: currentTime.toISOString(),
+        });
+        await deps.blocklistEngine?.syncRules();
+        await publishCurrentState();
+        return { ok: true, data: updated };
+      },
+    ),
 
     OPEN_EXTENSION_SETTINGS: guard('OPEN_EXTENSION_SETTINGS', async () => {
       const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';

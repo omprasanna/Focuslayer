@@ -314,4 +314,29 @@ describe('securityDashboard', () => {
     expect(unreadRec).toBeDefined();
     expect(unreadRec?.severity).toBe('medium');
   });
+
+  it('recommends enabling Incognito access when standalone incognitoBlocking is enabled without permission', () => {
+    const settings = createDefaultGlobalSettings(fixedNow.toISOString());
+    settings.incognitoBlocking = {
+      enabled: true,
+      mode: 'enforce_rules',
+      blockDuringSchedulesOnly: false,
+      warnWhenPermissionMissing: true,
+    };
+    const summary = computeSecurityDashboardSummary(
+      {
+        settings,
+        trackerLog: {},
+        threatLog: createDefaultThreatLog(),
+        emailAlertLog: createDefaultEmailAlertLog(),
+        piiLeakLog: createDefaultPiiLeakLog(),
+        webUsage: {},
+        incognitoAllowed: false,
+      },
+      { range: '7d', now: fixedNow },
+    );
+    expect(summary.recommendations.map((r) => r.id)).toContain(
+      'incognito-permission',
+    );
+  });
 });

@@ -1,6 +1,7 @@
 import {
   createDefaultAdultContentConfig,
   createDefaultEmailMonitorConfig,
+  createDefaultIncognitoBlockingConfig,
   createDefaultPiiMonitorConfig,
   createDefaultThreatProtectionConfig,
   createDefaultTrackingMonitorConfig,
@@ -159,6 +160,8 @@ export function computeSecurityDashboardSummary(
     input.settings.trackingMonitor ?? createDefaultTrackingMonitorConfig();
   const adultConfig =
     input.settings.adultContent ?? createDefaultAdultContentConfig();
+  const incognitoConfig =
+    input.settings.incognitoBlocking ?? createDefaultIncognitoBlockingConfig();
   const frictionConfig = input.settings.frictionLock;
   const frictionEnabled =
     frictionConfig.pinHash !== null ||
@@ -571,9 +574,9 @@ export function computeSecurityDashboardSummary(
     });
   }
   if (
-    adultConfig.enabled &&
-    adultConfig.blockIncognito &&
-    !incognitoAllowed
+    !incognitoAllowed &&
+    ((adultConfig.enabled && adultConfig.blockIncognito) ||
+      (incognitoConfig.enabled && incognitoConfig.warnWhenPermissionMissing))
   ) {
     recommendations.push({
       id: 'incognito-permission',

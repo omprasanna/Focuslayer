@@ -1662,4 +1662,72 @@ describe('OptionsApp', () => {
     expect(container.querySelector('#email')).not.toBeNull();
     expect(container.querySelector('#pii')).not.toBeNull();
   });
+
+  it('configures standalone Incognito-Mode Blocking at #incognito inside Friction Locks', async () => {
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    try {
+      await renderOptions('#incognito');
+
+      expect(container.querySelector('h1')?.textContent).toContain(
+        'Friction Locks',
+      );
+      expect(
+        container.querySelector('[data-fl-incognito-section="true"]'),
+      ).not.toBeNull();
+      expect(scrollSpy).toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-fl-incognito-permission-warning="true"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-fl-incognito-adult-override="true"]'),
+      ).toBeNull();
+
+      await clickEl(
+        container.querySelector(
+          'button[aria-label="Enable Incognito-Mode Blocking"]',
+        ) as HTMLButtonElement,
+      );
+      await clickEl(findButton('Show Blocked Page'));
+      await clickEl(
+        container.querySelector(
+          'button[aria-label="Enforce Incognito blocking during schedules only"]',
+        ) as HTMLButtonElement,
+      );
+
+      const saved = (await store.getSettings()).incognitoBlocking;
+      expect(saved?.enabled).toBe(true);
+      expect(saved?.mode).toBe('block_page');
+      expect(saved?.blockDuringSchedulesOnly).toBe(true);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('shows the Adult Content override callout on #incognito when Adult Content blocks Incognito', async () => {
+    const settings = await store.getSettings();
+    await store.saveSettings({
+      ...settings,
+      adultContent: {
+        ...(settings.adultContent ?? {
+          enabled: false,
+          blockAdultDomains: true,
+          blockAdultTlds: true,
+          blockExplicitKeywords: true,
+          enforceSafeSearch: true,
+          allowExceptions: false,
+          redirectUrl: null,
+          blockIncognito: false,
+          scanPageContent: true,
+        }),
+        enabled: true,
+        blockIncognito: true,
+      },
+    });
+    await renderOptions('#incognito');
+    expect(
+      container.querySelector('[data-fl-incognito-adult-override="true"]'),
+    ).not.toBeNull();
+  });
 });
