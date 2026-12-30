@@ -295,6 +295,17 @@ describe('PopupApp', () => {
       )!,
     );
     expect(container.textContent).toContain('Hide Explore');
+
+    // Zap Element is enabled on any http(s) website (including example.com)
+    expect(findButtonByText('Zap Element').disabled).toBe(false);
+
+    // Zap Element is disabled on browser-internal pages (chrome://extensions/)
+    await act(async () => {
+      root?.unmount();
+    });
+    mockTabUrl = 'chrome://extensions/';
+    await renderPopup();
+    expect(findButtonByText('Zap Element').disabled).toBe(true);
   });
 
   it('launches Element Zapper and toggles channel Whitelist live', async () => {

@@ -80,6 +80,7 @@ import {
   type WebUsageMap,
   type WhitelistEntry,
   type ZappedElement,
+  type ZappedPlatform,
 } from '../types/index.ts';
 import { createSerialQueue } from '../utils/serialQueue.ts';
 import { whitelistIdentifiersMatch } from '../utils/whitelistKeys.ts';
@@ -1367,7 +1368,7 @@ export function createStorageStore(
   }
 
   async function addZappedElement(input: {
-    platform: PlatformId;
+    platform: ZappedPlatform;
     hostname: string;
     cssSelector: string;
     label: string;

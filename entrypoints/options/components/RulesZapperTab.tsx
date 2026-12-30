@@ -840,7 +840,7 @@ export function RulesZapperTab({
             >
               No zapped elements yet. Use &ldquo;Zap Element&rdquo; in the Popup
               or press <kbd className="rounded border px-1 font-mono">Alt+Shift+Z</kbd>{' '}
-              on any supported site.
+              on any website.
             </div>
           ) : (
             <div className="divide-y" style={{ borderColor: 'var(--fl-border)' }}>

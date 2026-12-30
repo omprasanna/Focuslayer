@@ -455,16 +455,36 @@ describe('background message router', () => {
   it('validates tab URLs on START_ZAPPER_MODE and records analytics batches', async () => {
     const { analytics } = mountRouter();
 
-    const unsupportedTab = await fakeBrowser.tabs.create({
-      url: 'https://example.com/',
+    const browserPageTab = await fakeBrowser.tabs.create({
+      url: 'chrome://settings/',
     });
     const zapBad = await sendRequest('START_ZAPPER_MODE', {
-      tabId: unsupportedTab.id!,
+      tabId: browserPageTab.id!,
     });
     expect(zapBad.ok).toBe(false);
     if (!zapBad.ok) {
       expect(zapBad.error).toBe('UNSUPPORTED_TAB');
     }
+
+    const webTab = await fakeBrowser.tabs.create({
+      url: 'https://example.com/',
+    });
+    const sendMsgSpy = vi
+      .spyOn(fakeBrowser.tabs, 'sendMessage')
+      .mockResolvedValueOnce(undefined);
+    const zapWeb = await sendRequest('START_ZAPPER_MODE', {
+      tabId: webTab.id!,
+    });
+    expect(zapWeb.ok).toBe(true);
+    expect(sendMsgSpy).toHaveBeenCalledWith(
+      webTab.id,
+      expect.objectContaining({
+        kind: 'FL_EVENT',
+        type: 'TOGGLE_ZAPPER_OVERLAY',
+        payload: { active: true },
+      }),
+    );
+    sendMsgSpy.mockRestore();
 
     const batchRes = await sendRequest('RECORD_ANALYTICS_BATCH', {
       events: [{ platform: 'youtube', contentType: 'shorts', count: 5 }],
@@ -725,6 +745,27 @@ describe('background message router', () => {
         openTabsCount: 1,
         matchedCount: 3,
       });
+    }
+
+    // TEST_ZAPPED_SELECTOR with platform 'web' queries all http(s) tabs
+    const querySpy = vi
+      .spyOn(fakeBrowser.tabs, 'query')
+      .mockImplementation(
+        (async () => [
+          { id: 42, url: 'https://blog.example.org/post' } as Browser.tabs.Tab,
+        ]) as typeof fakeBrowser.tabs.query,
+      );
+    const webTestRes = await sendRequest('TEST_ZAPPED_SELECTOR', {
+      platform: 'web',
+      hostname: 'blog.example.org',
+      cssSelector: '.banner',
+    });
+    expect(querySpy).toHaveBeenCalledWith({
+      url: ['http://*/*', 'https://*/*'],
+    });
+    expect(webTestRes.ok).toBe(true);
+    if (webTestRes.ok) {
+      expect(webTestRes.data.openTabsCount).toBe(1);
     }
 
     // Unlock and verify RESET_ALL_SETTINGS clears state back to defaults

@@ -27,6 +27,7 @@ import {
   WebmailProviderSchema,
   WhitelistEntrySchema,
   ZappedElementSchema,
+  ZappedPlatformSchema,
   type AppMode,
   type BlockedPageAppearance,
   type ContextProfile,
@@ -57,6 +58,7 @@ import {
   type WebmailProvider,
   type WhitelistEntry,
   type ZappedElement,
+  type ZappedPlatform,
 } from './domain.ts';
 
 // ---------------------------------------------------------------------------
@@ -154,7 +156,7 @@ export const RequestPayloadSchemas = {
     entries: z.array(WhitelistEntrySchema),
   }),
   SAVE_ZAPPED_ELEMENT: z.object({
-    platform: PlatformIdSchema,
+    platform: ZappedPlatformSchema,
     hostname: z.string().min(1),
     cssSelector: z.string().min(1),
     label: z.string().min(1),
@@ -182,7 +184,7 @@ export const RequestPayloadSchemas = {
     label: z.string().max(100).optional(),
   }),
   TEST_ZAPPED_SELECTOR: z.object({
-    platform: PlatformIdSchema,
+    platform: ZappedPlatformSchema,
     hostname: z.string().min(1),
     cssSelector: z.string().min(1),
   }),
@@ -376,7 +378,7 @@ export interface RequestPayloadMap {
   SAVE_KEYWORDS: { keywords: KeywordFilter[] };
   SAVE_WHITELIST: { entries: WhitelistEntry[] };
   SAVE_ZAPPED_ELEMENT: {
-    platform: PlatformId;
+    platform: ZappedPlatform;
     hostname: string;
     cssSelector: string;
     label: string;
@@ -398,7 +400,7 @@ export interface RequestPayloadMap {
     label?: string;
   };
   TEST_ZAPPED_SELECTOR: {
-    platform: PlatformId;
+    platform: ZappedPlatform;
     hostname: string;
     cssSelector: string;
   };

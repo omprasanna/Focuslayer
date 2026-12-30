@@ -838,9 +838,15 @@ export const WhitelistEntrySchema = z.object({
 });
 export type WhitelistEntry = z.infer<typeof WhitelistEntrySchema>;
 
+export const ZappedPlatformSchema = z.union([
+  PlatformIdSchema,
+  z.literal('web'),
+]);
+export type ZappedPlatform = z.infer<typeof ZappedPlatformSchema>;
+
 export const ZappedElementSchema = z.object({
   id: z.string().min(1),
-  platform: PlatformIdSchema,
+  platform: ZappedPlatformSchema,
   hostname: z.string().min(1),
   cssSelector: z.string().min(1),
   label: z.string().min(1),

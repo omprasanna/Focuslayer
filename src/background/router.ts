@@ -1308,12 +1308,11 @@ export function registerBackgroundMessageRouter(
         };
       }
 
-      const platform = resolvePlatformFromUrl(tabUrl);
-      if (!platform) {
+      if (!tabUrl || !/^https?:\/\//i.test(tabUrl)) {
         return {
           ok: false,
           error: 'UNSUPPORTED_TAB',
-          message: 'Element Zapper is only available on supported platforms.',
+          message: 'Element Zapper only works on http:// and https:// web pages.',
         };
       }
 
@@ -1938,7 +1937,10 @@ export function registerBackgroundMessageRouter(
         let tabs: Browser.tabs.Tab[] = [];
         try {
           tabs = await browser.tabs.query({
-            url: [...PLATFORM_URL_PATTERNS[platform]],
+            url:
+              platform === 'web'
+                ? ['http://*/*', 'https://*/*']
+                : [...PLATFORM_URL_PATTERNS[platform]],
           });
         } catch {
           tabs = [];

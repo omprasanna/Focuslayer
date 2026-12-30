@@ -238,4 +238,94 @@ describe('zapper', () => {
 
     zapper.destroy();
   });
+
+  it('zaps and applies elements globally on arbitrary non-social websites with platform "web"', async () => {
+    document.body.innerHTML = `<div id="newsletter-popup">Subscribe</div>`;
+    const store = createStorageStore(fakeBrowser.storage.local);
+    await store.initializeStorage();
+
+    const zapper = createElementZapper({
+      platform: 'web',
+      hostname: 'news.ycombinator.com',
+      doc: document,
+      win: window,
+      storageStore: store,
+    });
+    zapper.activate();
+    document
+      .getElementById('newsletter-popup')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const saved = await store.getZappedElements();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.platform).toBe('web');
+    expect(saved[0]?.hostname).toBe('news.ycombinator.com');
+
+    // Does NOT leak onto an unrelated website
+    clearZappedStyles(document);
+    const otherHidden = applyZappedElements({
+      platform: 'web',
+      hostname: 'unrelated.example',
+      zapped: saved,
+      doc: document,
+    });
+    expect(otherHidden).toBe(0);
+    expect(document.getElementById(ZAPPED_STYLES_ID)).toBeNull();
+
+    // Applies cleanly on matching domain
+    const matchingHidden = applyZappedElements({
+      platform: 'web',
+      hostname: 'www.news.ycombinator.com',
+      zapped: saved,
+      doc: document,
+    });
+    expect(matchingHidden).toBe(1);
+    expect(document.getElementById(ZAPPED_STYLES_ID)?.textContent).toContain(
+      '#newsletter-popup',
+    );
+
+    zapper.destroy();
+  });
+
+  it('falls back safely when crypto.randomUUID is unavailable on insecure http:// pages', async () => {
+    document.body.innerHTML = `<div id="http-banner">Banner</div>`;
+    const sendSpy = vi
+      .spyOn(fakeBrowser.runtime, 'sendMessage')
+      .mockRejectedValueOnce(new Error('Background unavailable'));
+    const origRandomUUID = crypto.randomUUID;
+    Object.defineProperty(crypto, 'randomUUID', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    const zapper = createElementZapper({
+      platform: 'web',
+      hostname: 'intranet.local',
+      doc: document,
+      win: window,
+    });
+    try {
+      zapper.activate();
+      document
+        .getElementById('http-banner')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 35));
+
+      const raw = await fakeBrowser.storage.local.get('fl:zapped');
+      const saved = raw['fl:zapped'] as Array<{ id: string; platform: string; hostname: string }>;
+      expect(saved).toHaveLength(1);
+      expect(saved[0]?.id).toMatch(/^zap-\d+-/);
+      expect(saved[0]?.platform).toBe('web');
+      expect(saved[0]?.hostname).toBe('intranet.local');
+    } finally {
+      zapper.destroy();
+      Object.defineProperty(crypto, 'randomUUID', {
+        value: origRandomUUID,
+        configurable: true,
+        writable: true,
+      });
+      sendSpy.mockRestore();
+    }
+  });
 });

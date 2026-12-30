@@ -679,8 +679,13 @@ export function PopupApp({
     }
   };
 
+  const isZappableTab =
+    activeTab.tabId !== null &&
+    typeof activeTab.url === 'string' &&
+    /^https?:\/\//i.test(activeTab.url);
+
   const handleZapElement = async () => {
-    if (activeTab.tabId === null || activeTab.platform === null) return;
+    if (!isZappableTab || activeTab.tabId === null) return;
     setNotice(null);
     setBusyKey('zap');
     try {
@@ -1707,12 +1712,7 @@ export function PopupApp({
 
           <button
             type="button"
-            disabled={
-              loading ||
-              activeTab.tabId === null ||
-              activeTab.platform === null ||
-              busyKey === 'zap'
-            }
+            disabled={loading || !isZappableTab || busyKey === 'zap'}
             onClick={() => void handleZapElement()}
             className="flex h-8 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
             style={{

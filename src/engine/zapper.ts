@@ -1,14 +1,12 @@
+import { browser } from 'wxt/browser';
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
-import { sendRequest } from '../messaging/bus.ts';
-import {
-  storageStore as defaultStorageStore,
-  type StorageStore,
-} from '../storage/store.ts';
+import type { StorageStore } from '../storage/store.ts';
 import type {
   ContentType,
-  PlatformId,
   ZappedElement,
+  ZappedPlatform,
 } from '../types/index.ts';
+import { STORAGE_KEYS } from '../types/storage.ts';
 import { clearCountedByRule, markElementCounted } from './counting.ts';
 import type { MediaGuard } from './mediaGuard.ts';
 import {
@@ -17,7 +15,7 @@ import {
   SITE_BLOCKED_OVERLAY_HOST_NAME,
   mountShadowElementUi,
   type MountedShadowUi,
-} from './overlays/shadowMount.ts';
+} from './overlays/shadowElement.ts';
 
 export const ZAPPED_STYLES_ID = 'focuslayer-zapped-elements';
 export const ZAPPER_RULE_KEY = 'zapped_element';
@@ -250,14 +248,19 @@ function normalizeHostname(hostname: string): string {
 
 function getMatchingZappedEntries(
   zapped: readonly ZappedElement[],
-  platform: PlatformId,
+  platform: ZappedPlatform,
   hostname: string,
 ): ZappedElement[] {
   const host = hostname.trim().toLowerCase();
   const bareHost = normalizeHostname(host);
 
   return zapped.filter((entry) => {
-    if (!entry.enabled || entry.platform !== platform) return false;
+    if (
+      !entry.enabled ||
+      (entry.platform !== platform && entry.platform !== 'web')
+    ) {
+      return false;
+    }
     const entryHost = entry.hostname.trim().toLowerCase();
     const bareEntry = normalizeHostname(entryHost);
     return (
@@ -273,7 +276,7 @@ function getStyleParent(doc: Document): Element | null {
 }
 
 export interface ApplyZappedOptions {
-  platform: PlatformId;
+  platform: ZappedPlatform;
   hostname: string;
   zapped: readonly ZappedElement[];
   doc?: Document;
@@ -479,13 +482,70 @@ function truncateLabel(selector: string, el: Element): string {
   return `${tag} (${compact})`;
 }
 
+export type ZapperStorageLike = Pick<
+  StorageStore,
+  'getZappedElements' | 'saveZappedElements' | 'addZappedElement'
+>;
+
+function generateZappedId(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  return `zap-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function createDirectZappedStorage(): ZapperStorageLike {
+  async function getZappedElements(): Promise<ZappedElement[]> {
+    const raw = await browser.storage.local.get(STORAGE_KEYS.ZAPPED);
+    const list = raw[STORAGE_KEYS.ZAPPED];
+    return Array.isArray(list) ? (list as ZappedElement[]) : [];
+  }
+
+  async function saveZappedElements(
+    entries: ZappedElement[],
+  ): Promise<ZappedElement[]> {
+    await browser.storage.local.set({ [STORAGE_KEYS.ZAPPED]: entries });
+    return entries;
+  }
+
+  async function addZappedElement(input: {
+    platform: ZappedPlatform;
+    hostname: string;
+    cssSelector: string;
+    label: string;
+  }): Promise<ZappedElement> {
+    const entry: ZappedElement = {
+      id: generateZappedId(),
+      platform: input.platform,
+      hostname: input.hostname,
+      cssSelector: input.cssSelector,
+      label: input.label,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+    };
+    const list = await getZappedElements();
+    list.push(entry);
+    await saveZappedElements(list);
+    return entry;
+  }
+
+  return {
+    getZappedElements,
+    saveZappedElements,
+    addZappedElement,
+  };
+}
+
 export interface ElementZapperOptions {
-  platform: PlatformId;
+  platform: ZappedPlatform;
   hostname?: string;
   doc?: Document;
   win?: Window;
   ctx?: ContentScriptContext;
-  storageStore?: StorageStore;
+  storageStore?: ZapperStorageLike;
   mediaGuard?: Pick<MediaGuard, 'silenceMediaInContainer'>;
   recordHidden?: (contentType: ContentType, count?: number) => void;
   getZapped?: () => readonly ZappedElement[];
@@ -500,7 +560,7 @@ export interface ElementZapperOptions {
 export function createElementZapper(options: ElementZapperOptions) {
   const doc = options.doc ?? document;
   const win = options.win ?? window;
-  const store = options.storageStore ?? defaultStorageStore;
+  const store = options.storageStore ?? createDirectZappedStorage();
   const getHostname = () => options.hostname ?? win.location.hostname;
 
   let active = false;
@@ -568,13 +628,17 @@ export function createElementZapper(options: ElementZapperOptions) {
   ): Promise<ZappedElement> {
     const hostname = getHostname();
     try {
-      const res = await sendRequest('SAVE_ZAPPED_ELEMENT', {
-        platform: options.platform,
-        hostname,
-        cssSelector,
-        label,
-      });
-      if (res.ok) {
+      const res = (await browser.runtime.sendMessage({
+        kind: 'FL_REQUEST',
+        type: 'SAVE_ZAPPED_ELEMENT',
+        payload: {
+          platform: options.platform,
+          hostname,
+          cssSelector,
+          label,
+        },
+      })) as { ok?: boolean; data?: ZappedElement } | undefined;
+      if (res?.ok && res.data) {
         return res.data;
       }
     } catch {
